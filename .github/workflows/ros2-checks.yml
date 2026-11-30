@@ -44,6 +44,7 @@ jobs:
           rosdep update --rosdistro humble
           rosdep install --from-paths ros2_ws/src --ignore-src --rosdistro humble -y \
             --skip-keys "ros_gz_bridge ros_gz_sim"
+          python3 -m pip install --no-deps shapely==2.1.2
       - name: Build Release and run acceptance checks
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"

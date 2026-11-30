@@ -12,6 +12,7 @@ int main()
 {
   auto model = std::make_shared<hybrid_ros::Decoded>();
   model->context.id = 1;
+  model->context.ids = {1, 2, 3};
   auto & request = model->context.request;
   std::vector<std::uint8_t> cells(60 * 60);
   for (int row = 28; row <= 31; ++row) {

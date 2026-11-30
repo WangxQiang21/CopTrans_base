@@ -19,6 +19,7 @@ int main(int argc, char **argv) {
   request.limits.yaw_rate = request.limits.spin_speed = .4;
   request.limits.yaw_acceleration = request.limits.spin_acceleration = .5;
   model->context.id = 1;
+  model->context.ids = {1};
   hj::Phase motion;
   motion.mode = hj::Mode::O;
   motion.duration = 8.;
