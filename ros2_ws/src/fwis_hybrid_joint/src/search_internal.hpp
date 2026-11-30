@@ -1,5 +1,6 @@
 #pragma once
 #include "fwis_hybrid_joint/model.hpp"
+#include "seed_geometry.hpp"
 #include <cmath>
 
 namespace fwis_hybrid_joint::search_detail {
@@ -11,7 +12,12 @@ inline double distance(Point a,Point b){return std::hypot(a.x-b.x,a.y-b.y);}
 struct Run {
   Clock::time_point end;
   const Cancel& cancel;
+  SeedGeometry* geometry{};
   bool stop()const{return Clock::now()>=end || (cancel && cancel());}
+  Run until(Clock::time_point limit)const{return {std::min(end,limit),cancel,geometry};}
+  Audit check(const Request& r,const Plan& plan)const{
+    return geometry?geometry->check(r,plan,end,cancel):certify(r,plan,end,cancel);
+  }
 };
 Point interpolate(const Route&,double fraction);
 double central_tangent(const Route&);

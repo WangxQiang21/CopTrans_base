@@ -9,8 +9,12 @@ mkdir -p "$out"
 mkdir -p "$out/ros2_ws/src"
 git -C "$root" archive "$sha:ros2_ws/src" | tar -x -C "$out/ros2_ws/src"
 # Sparse clones can omit legacy archives under scripts. Extract only the tracked executable entry points.
-for script in scripts/test.sh scripts/interactive.sh scripts/source_fingerprint.py; do
-    mkdir -p "$out/scripts"
+entry=(scripts/test.sh scripts/interactive.sh)
+if git -C "$root" cat-file -e "$sha:test" 2>/dev/null; then
+    entry=(test scripts/cts_plan_only.sh)
+fi
+for script in "${entry[@]}" scripts/source_fingerprint.py; do
+    mkdir -p "$out/$(dirname "$script")"
     git -C "$root" show "$sha:$script" > "$out/$script"
     chmod +x "$out/$script"
 done

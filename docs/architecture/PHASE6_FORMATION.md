@@ -62,7 +62,7 @@ cd /home/wq/Whut/CopTrans_base
 (
   set -e
   for layout in critical too_narrow; do
-    ./scripts/test.sh --task multi --scenario factory_indoor_01 \
+    bash test --task multi --scenario factory_indoor_01 \
       --scene-variant "$layout" --experiment full_route \
       --architecture-profile optimized --multi-native-frontier \
       --multi-convex-corridor --multi-reachable-clock \

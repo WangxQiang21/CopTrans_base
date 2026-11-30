@@ -14,7 +14,7 @@ bash scripts/check.sh
 
 用 `scripts/record_acceptance.py` 包装验收命令。每轮使用一个新输出目录。可多次传入 `--input` 保存固定参数或原始输入的字节及 SHA-256。命令从仓库根目录运行，使用 `COPTRANS_EVIDENCE_DIR` 写入原始样本和结果。清单包含 Git 提交和树 SHA、工作区状态、原命令、依赖版本、CPU governor 和进程退出码。性能统计至少预热 5 次，正式采样至少 30 次。报告 P99 时保留至少 100 个正式样本。同次复测的环境、参数、墙钟原始采样和闭环指标应一并保留。
 
-常规闭环由 `scripts/test.sh` 自动写入本地 `reports/runs`。验收基准、压力原始数据和 CI 复现输出放在本地 `reports/acceptance`。这两个目录由 Git 忽略。
+常规闭环由 `bash test` 自动写入本地 `reports/runs`。验收基准、压力原始数据和 CI 复现输出放在本地 `reports/acceptance`。这两个目录由 Git 忽略。
 
 ## 2026-11-25 本机证据
 
@@ -42,8 +42,8 @@ bash scripts/check.sh
 常规入口上的完整回退使用同一条命令。交互测试支持单独回退到 Python 跟踪器。
 
 ```bash
-./scripts/test.sh --task multi --architecture-profile baseline --tracker-implementation python --no-build
-./scripts/interactive.sh --tracker-implementation python --no-build
+bash test --task multi --experiment full_route --planner-backend legacy --architecture-profile baseline --tracker-implementation python --no-build
+bash test --task multi --interactive --planner-backend legacy --tracker-implementation python --no-build
 ```
 
 场景验收、规划剖析和控制时序见 [三车规划与共同时间轴](PHASE6_FORMATION.md) · [规划热点](PLANNER_HOTSPOTS.md) · [C++ 跟踪器](CONTROLLER_CPP.md)。

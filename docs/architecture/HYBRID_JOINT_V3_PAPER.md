@@ -333,8 +333,8 @@ $$
 从仓库根目录可复跑完整 CTS 离线测试。附加 `--case CTS_S3` 可选择一组。闭环示例会自动执行集结、运输规划与控制，仿真一次运行一条。
 
 ```bash
-./scripts/test.sh --planner-only
-./scripts/test.sh --task multi --case CTS_S3 --headless
+bash scripts/cts_plan_only.sh --suite historical
+bash test CTS_S3
 ```
 
 离线日志的 `transport_s` 是求解墙钟耗时，`transport_duration_s` 是规划轨迹时长。闭环日志的 `result.yaml` 记录求解、完成、终点和挂点误差。建议将 Git 提交、模型与地图摘要、求解预算、模式序列、样本数和计时定义一并写入论文实验表。 [测试命令](../../README.md) · [离线测试与日志写入](../../ros2_ws/src/fwis_bringup/fwis_bringup/cts_offline.py)

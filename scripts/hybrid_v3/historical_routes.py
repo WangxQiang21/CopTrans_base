@@ -69,7 +69,7 @@ def historical_fixture(archive_id, task, profile, *, directory=None, archive_roo
         raise ValueError("unsupported historical task or profile")
     run, manifest, src, old, meta, endpoints = _route(archive_id, archive_root=archive_root)
     scenario, variant = meta["scenario"], meta["variant"]
-    args = [ROOT/"scripts/test.sh","--dry-run","--planner-backend","hybrid_joint","--task",
+    args = ["bash", ROOT/"test","--dry-run","--planner-backend","hybrid_joint","--task",
             "multi" if task=="formation" else "single","--speed-profile",profile,"--scenario",scenario,
             "--scene-variant",variant,"--experiment","full_route"]
     cfg = yaml.safe_load(subprocess.check_output(args,text=True))

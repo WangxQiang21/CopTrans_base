@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -116,6 +117,39 @@ TEST(Collision, PairAndCargoWitnessesFollowOldDiagnosticOrder)
   EXPECT_EQ(cargo_result.reason, CollisionReason::cargo_map);
   EXPECT_EQ(cargo_result.map_queries, 1U);
   EXPECT_EQ(cargo_result.pair_queries, 0U);
+}
+
+TEST(Collision, RigidLayoutShortcutsRespectPaddingAndIndependentVehicleHeadings)
+{
+  std::vector<std::uint8_t> cells(120*120);
+  std::fill_n(cells.begin()+89*120,120,100);
+  GridSnapshot grid(120,120,.05,{0,0},cells);
+  const std::vector<Footprint> cars{{0,1,.838,.6},{0,-1,.838,.6},{1,0,.838,.6}};
+  const Footprint cargo{.5,0,2.05,2.8};
+  CollisionKernel full(grid,cars,cargo), reduced(grid,cars,cargo,true);
+  const auto open=reduced.check({3,2.5,0.},{0.,0.,0.});
+  EXPECT_EQ(open.map_queries,3u);EXPECT_EQ(open.pair_queries,0u);
+  for(double pad:{0.,.009,.1,.24,.60})for(int i=0;i<90;++i){
+    const Pose2d q{3,2.5+.01*i,i*.033};
+    const std::vector<double> headings{i*.09,-i*.07,i*.11};
+    auto a=full.check(q,headings,pad), b=reduced.check(q,headings,pad);
+    EXPECT_EQ(a.reason,b.reason);EXPECT_EQ(a.first,b.first);EXPECT_EQ(a.second,b.second);
+  }
+}
+TEST(Collision, TranslatedHullUsesTheTravelNormalAndIncludesInteriorObstacles)
+{
+  std::vector<std::uint8_t> cells(120*120);
+  const std::vector<Footprint> car{{0,0,.24,.10}};
+  const double yaw=.3;
+  cells[74*120+45]=100; // inside the swept AABB, outside the diagonal strip
+  auto hit=[&](){
+    GridSnapshot grid(120,120,.05,{0,0},cells);
+    CollisionKernel kernel(grid,car);
+    return kernel.check_translation({3,3,0},&yaw,1,{1.5,1.5},0.).reason;
+  };
+  EXPECT_EQ(hit(),CollisionReason::clear);
+  cells[74*120+74]=100;
+  EXPECT_EQ(hit(),CollisionReason::vehicle_map);
 }
 
 TEST(Collision, ConservativeSweepingFindsInteriorCargoContact)

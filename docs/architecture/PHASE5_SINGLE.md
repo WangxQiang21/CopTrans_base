@@ -1,6 +1,6 @@
 # Phase 5 单车 State Lattice 与认证定时
 
-`state_lattice` 是单车优化配置的默认后端。基线配置或显式 `--planner-backend continuous_mode_path` 可选择原后端。两者共用 `TimedTrajectory`、启动话题和跟踪器预检接口。[测试入口](../../scripts/test.sh)
+`state_lattice` 是单车优化配置的默认后端。基线配置或显式 `--planner-backend continuous_mode_path` 可选择原后端。两者共用 `TimedTrajectory`、启动话题和跟踪器预检接口。[测试入口](../../test)
 
 ## 搜索、竞争与发布
 
@@ -50,6 +50,6 @@
 ```bash
 colcon build --base-paths ros2_ws/src --packages-up-to fwis_bringup
 PYTHONPATH=ros2_ws/src/fwis_backends python3 -m pytest -q ros2_ws/src/fwis_backends/test/test_path_reachability.py ros2_ws/src/fwis_backends/test/test_state_lattice.py
-./scripts/test.sh --task single --scenario factory_indoor_01 --experiment full_route --planner-backend state_lattice --speed-profile standard --no-build
+bash test --task single --scenario factory_indoor_01 --experiment full_route --planner-backend state_lattice --speed-profile standard --no-build
 python3 reports/architecture_phase5/portfolio_ros.py --backend single_state_lattice --repeat-case off_grid_turn --warmups 5 --repeat 30 --output reports/architecture_phase5/portfolio_matrix_best_of.json
 ```

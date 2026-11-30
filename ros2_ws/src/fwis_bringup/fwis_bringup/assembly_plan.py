@@ -1,9 +1,9 @@
 """Plan and certify the approach to three stationary cargo mounts."""
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from itertools import combinations, groupby, permutations, product
 import json
-from math import atan2, cos, hypot, isfinite, sin
+from math import atan2, ceil, cos, hypot, isfinite, sin
 import os
 from pathlib import Path
 import subprocess
@@ -202,40 +202,46 @@ def pair_clearance(first, second, shape):
     """
     half_length, half_width = shape[0] / 2, shape[1] / 2
     radius = hypot(half_length, half_width)
-    begins = [first.get("delay_s", 0.), second.get("delay_s", 0.)]
-    ends = [track["duration_s"] + begin for track, begin in zip((first, second), begins)]
-    rates = []
+    windows = []
+    times = {0.}
     for track in (first, second):
         limits = track["request"]["limits"]
-        rates.append(limits["speed"] + radius * max(limits["spin_speed"], limits["yaw_rate"]))
-    times = sorted({0., *begins, *ends})
+        start = track.get("delay_s", 0.)
+        times.add(start)
+        for phase in track["plan"]:
+            end = start + phase["duration"]
+            if phase["kind"] == "motion":
+                mode = phase["mode"]
+                rate = (radius * limits["spin_speed"] if mode == "S" else
+                        limits["speed"] + radius * (limits["yaw_rate"] if mode == "A" else 0.))
+                windows.append((start, end, rate))
+            times.add(end)
+            start = end
+    times = sorted(times)
     lower = float("inf")
-    intervals = list(zip(times, times[1:])) or [(0., 0.)]
+    intervals = [(left, right, sum(rate for start, end, rate in windows if start < (left + right) / 2 < end))
+                 for left, right in zip(times, times[1:])] or [(0., 0., 0.)]
     checked = 0
     while intervals:
-        left, right = intervals.pop()
+        left, right, bound = intervals.pop()
         mid = (left + right) / 2
         a, b = (sample_track(track, mid)["pose"] for track in (first, second))
         gap = _rectangle_gap(a, b, half_length, half_width)
         checked += 1
         if gap <= 1e-9:
             return dict(passed=False, reason="vehicle_footprint_overlap", time_s=mid, intervals=checked)
-        bound = sum(rate for begin, end, rate in zip(begins, ends, rates) if begin < mid < end)
         clearance = gap - (right - left) * .5 * bound - 1e-9
         if clearance > 0:
             lower = min(lower, clearance)
         elif right - left <= .008:
             return dict(passed=False, reason="continuous_clearance_unresolved", time_s=mid, intervals=checked)
         else:
-            intervals.extend(((mid, right), (left, mid)))
+            intervals.extend(((mid, right, bound), (left, mid, bound)))
     return dict(passed=True, min_separating_gap_m=lower, intervals=checked)
 
 
-def _schedule(tracks, shape, pair_cache, time_limit=float("inf")):
+def _schedule_releases(tracks, shape, pair_cache, priority, weights, time_limit):
     ids = sorted(tracks)
-    priority = sorted(ids, key=lambda i: (tracks[i].get("length_m", float("inf")), i))
-    weights = {i: .5 ** rank for rank, i in enumerate(priority)}
-
     def check(first, second, delta):
         if first > second:
             first, second, delta = second, first, -delta
@@ -292,42 +298,136 @@ def _schedule(tracks, shape, pair_cache, time_limit=float("inf")):
     return best, rejected
 
 
+def _timing_options(track, time_limit, release):
+    """Keep the path and its modes, changing only the time spent on a moving phase."""
+    spare = min(time_limit, track["request"]["task_duration_cap"]) - track["duration_s"]
+    options = [dict(track, delay_s=0.)]
+    if release > 0.:
+        options.append(dict(track, delay_s=release))
+    if spare <= 0.:
+        return options
+    translation = [i for i, p in enumerate(track["plan"]) if p["kind"] == "motion" and p["mode"] != "S"]
+    if not translation:
+        return options
+    # An approach with multiple legs can slow its first leg or its longest leg.
+    phases = sorted({translation[0], max(translation, key=lambda i: track["plan"][i]["duration"])})
+    steps = min(12, ceil(spare / .5))
+    times = [(0., spare * (step / steps)**2) for step in range(1, steps + 1)]
+    if release > 0.:
+        times.extend((release * (1 - fraction), release * fraction) for fraction in (.25, .5, .75, 1.))
+    for index, (delay, extension) in product(phases, dict.fromkeys(times)):
+        plan = track["plan"][:]
+        phase = plan[index]
+        plan[index] = dict(phase, duration=phase["duration"] + extension)
+        options.append(dict(track, plan=plan, delay_s=delay, duration_s=track["duration_s"] + extension,
+                            retimed_phase=index, added_motion_time_s=extension))
+    return options
+
+
+def _schedule(tracks, shape, pair_cache, time_limit=float("inf")):
+    """Coordinate speeds on individually certified paths, with release waits as a fallback."""
+    if max(t["duration_s"] for t in tracks.values()) > time_limit + 1e-9:
+        return None, []
+    ids = sorted(tracks)
+    priority = sorted(ids, key=lambda i: (tracks[i].get("length_m", float("inf")), i))
+    weights = {i: .5 ** rank for rank, i in enumerate(priority)}
+    pairs = tuple(combinations(ids, 2))
+    nominal = {i: dict(track, delay_s=0.) for i, track in tracks.items()}
+    direct = [dict(first=i, second=j, **pair_clearance(nominal[i], nominal[j], shape)) for i, j in pairs]
+    conflicts = [row for row in direct if not row["passed"]]
+
+    def result(timed, checks):
+        delays = {i: t["delay_s"] for i, t in timed.items()}
+        extensions = {i: t["added_motion_time_s"] for i, t in timed.items() if "added_motion_time_s" in t}
+        return dict(tracks=timed, duration_s=max(t["duration_s"] + delays[i] for i, t in timed.items()),
+                    delays=delays, pair_checks=checks, priority=priority,
+                    weighted_wait_s=sum(weights[i] * delay for i, delay in delays.items()),
+                    motion_extensions_s=extensions, simultaneous_conflicts=conflicts)
+
+    if not conflicts:
+        return result(nominal, direct), []
+
+    fallback, rejected = _schedule_releases(tracks, shape, pair_cache, priority, weights, time_limit)
+    if fallback:
+        time_limit = min(time_limit, fallback["duration_s"])
+        releases = fallback["delays"]
+    else:
+        time_limit = min(time_limit, max(t["request"]["task_duration_cap"] for t in tracks.values()))
+        releases = dict.fromkeys(ids, 0.)
+
+    # Each option is either a previously certified phase clock or a slowdown
+    # of that same analytic motion. A uniform stretch within a rest-to-rest
+    # phase preserves the static sweep and reduces all motion rate bounds.
+    choices = {i: _timing_options(nominal[i], time_limit, releases[i]) for i in ids}
+    checks = {}
+
+    def rank(group):
+        ends = [t["duration_s"] + t["delay_s"] for t in group]
+        wait = sum(weights[i] * t["delay_s"] for i, t in zip(ids, group))
+        return (max(ends), wait, sum(ends))
+
+    for group in sorted(product(*(choices[i] for i in ids)), key=rank):
+        if max(t["duration_s"] + t["delay_s"] for t in group) > time_limit + 1e-9:
+            break
+        timed = dict(zip(ids, group))
+        audits = []
+        for i, j in pairs:
+            key = (id(timed[i]), id(timed[j]))
+            if key not in checks:
+                checks[key] = dict(first=i, second=j, **pair_clearance(timed[i], timed[j], shape))
+            audits.append(checks[key])
+            if not audits[-1]["passed"]:
+                break
+        else:
+            return result(timed, audits), rejected
+
+    if fallback is None:
+        return None, rejected or conflicts
+    timed = {i: dict(track, delay_s=releases[i]) for i, track in tracks.items()}
+    return result(timed, fallback["pair_checks"]), rejected
+
+
 def _boundary(pose):
     return dict(reference=pose, heading=[pose[2], 0., 0.], constrain_reference_yaw=True,
                 constrain_heading=[True, False, False])
 
 
 def _retime_approach(executable, request, plan):
-    """Use a compact, certified acceleration ramp on long assembly motions."""
-    phases = [p for p in plan if p["kind"] == "motion" and p["mode"] != "S"]
-    if not phases or phases[0]["mode"] != "A" or phases[0]["duration"] < 24.:
+    """Find a shorter native-certified clock for the longest translation."""
+    long_motion = [i for i, p in enumerate(plan)
+                   if p["kind"] == "motion" and p["mode"] != "S" and p["duration"] >= 24.]
+    if not long_motion:
         return plan
-    first = phases[0]
-    if 0. < first.get("cruise_ramp_fraction", 0.) <= 1 / 32:
-        return plan
-    station, _ = _ramp(0.08, first.get("cruise_ramp_fraction", 0.))
-    index = next(i for i, phase in enumerate(plan) if phase is first)
-    # The onset test also handles an imported trajectory which already had
-    # a compact ramp. Keep the speed/jerk/clearance decision in the native audit.
-    for ramp in (1 / 32, 1 / 16, 1 / 8):
-        earlier, _ = _ramp(0.08, ramp)
-        if ramp < .125:
-            shoulder, _ = _ramp(0.08, .125)
-            earlier = .875 * earlier + .125 * shoulder
-        if earlier <= station + 1e-9:
+    index = max(long_motion, key=lambda i: plan[i]["duration"])
+    phase = plan[index]
+    limits = request["limits"]
+    minimum = max(limits.get("min_motion_duration", .30), track_length([phase]) / limits["speed"])
+    best = plan
+    for ramp in dict.fromkeys((phase.get("cruise_ramp_fraction", 0.), 1 / 32, 1 / 16, 1 / 8, 1 / 64, 0.)):
+        shorter = best[index]["duration"] - .25
+        if shorter <= minimum:
             continue
-        tested = [*plan]
-        audited = None
-        for scale in (1., .78, .61):
-            tested[index] = dict(first, cruise_ramp_fraction=ramp, duration=scale * first["duration"])
-            if not native_call(executable, "certify", request, .35, plan=tested).get("executable"):
-                if audited is not None:
-                    return audited
+
+        def certify(duration):
+            trial = list(best)
+            trial[index] = dict(phase, duration=duration, cruise_ramp_fraction=ramp)
+            return trial if native_call(executable, "certify", request, .6, plan=trial).get("executable") else None
+
+        shortened = certify(shorter)
+        if shortened is None:
+            continue
+        best = shortened
+        lo, hi = minimum, shorter
+        for _ in range(7):
+            if hi - lo < .25:
                 break
-            audited = list(tested)
-        if audited is not None:
-            return audited
-    return plan
+            mid = (lo + hi) / 2
+            shortened = certify(mid)
+            if shortened is None:
+                lo = mid
+            else:
+                hi, best = mid, shortened
+    return best
 
 
 def _guide_track(guide, executable, request, budget):
@@ -405,26 +505,23 @@ def plan_assembly(scene, grid, cargo_pose, *, fixed=None, starts=None, profile="
         for i, slot in (tuple(fixed.items()) if fixed is not None else product(ids, slots))
     }
 
-    def solve(key, request=None, *, solve_budget=budget, retry_general=True):
+    def solve(key, request=None, *, solve_budget=budget, operation="docking"):
         request = requests[key] if request is None else request
-        result = native_call(executable, "docking", request, solve_budget)
-        docking_timeout = result.get("status") == "NO_CERTIFIED_SOLUTION_WITHIN_BUDGET"
-        if docking_timeout and retry_general:
-            # The forward-first search reserves only part of its deadline
-            # for general motion. Give that search its normal full budget
-            # before accepting a stop-and-turn guide through a long aisle.
-            result = native_call(executable, "solve", request, solve_budget)
+        result = native_call(executable, operation, request, solve_budget, assembly_compact=True)
+        docking_timeout = operation == "docking" and result.get("status") == "NO_CERTIFIED_SOLUTION_WITHIN_BUDGET"
         plan = result.get("plan")
         entry = dict(vehicle=key[0], dock=key[1], status=result.get("status"), reason=result.get("reason"),
                      wall_s=result.get("wall_s"), modes=(result.get("metrics") or {}).get("mode_sequence"),
-                     docking_timeout=docking_timeout)
+                     docking_timeout=docking_timeout, budget_s=solve_budget, operation=operation)
         track = None
         if plan and sum(p["duration"] for p in plan) <= duration_cap:
-            audit = native_call(executable, "certify", request, 4., plan=plan)
+            audit = result.get("audit")
+            if audit is None:
+                audit = native_call(executable, "certify", request, 4., plan=plan)
             entry["certificate"] = audit
             if audit.get("executable") is True:
                 compact = _retime_approach(executable, request, plan)
-                entry["retimed_start"] = compact is not plan
+                entry["retimed_motion"] = compact is not plan
                 plan = compact
                 track = dict(plan=plan, request=request, duration_s=sum(p["duration"] for p in plan),
                              start=starts[key[0]], goal=slots[key[1]], source="native")
@@ -435,34 +532,57 @@ def plan_assembly(scene, grid, cargo_pose, *, fixed=None, starts=None, profile="
     assignments = [tuple(fixed[i] for i in ids)] if fixed is not None else list(permutations(slots))
     resolution = base_request["grid"]["resolution"]
     tracks, evidence, conflicts, pair_cache = {}, [], [], {}
-    guide = best = best_score = None
-    nearest_certified_band = None
+    best = best_score = best_paths = None
+    nearest = {}
+    stage_times = {}
     # Offsets of less than one chassis length do not justify a slower
     # certified assembly. Preserve the nearest feasible distance as a bound.
     distance_slack = int(length / resolution)
     shape = (length + 2 * max(margin, .08), width + 2 * max(margin, .08))
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        for key, entry, track in pool.map(solve, sorted(requests)):
-            evidence.append(entry)
-            if track is None:
-                if guide is None:
-                    guide = DockingGuide(grid, (length + 2 * margin, width + 2 * margin))
-                track, entry["guided_candidates"] = _guide_track(guide, executable, requests[key], budget)
-            if track is not None and track["duration_s"] <= duration_cap:
-                track["length_m"] = track_length(track["plan"])
-                entry["length_m"] = track["length_m"]
-                tracks[key] = track
+    workers = min(len(requests), len(os.sched_getaffinity(0)), 6)
 
-    nearest = {i: min(((track["length_m"], slot) for (j, slot), track in tracks.items() if i == j),
-                      default=None) for i in ids}
+    def add_track(key, entry, track):
+        evidence.append(entry)
+        if track is not None and track["duration_s"] <= duration_cap:
+            track["length_m"] = track_length(track["plan"])
+            entry["length_m"] = track["length_m"]
+            tracks[key] = track
+
+    def unresolved_paths(allow_guide):
+        return [(row["vehicle"], row["dock"], row["docking_timeout"]) for row in evidence
+                if row.get("operation") == "docking" and "reserved_docks" not in row
+                and (row["vehicle"], row["dock"]) not in tracks and (allow_guide or row["docking_timeout"])]
+
+    def finish_missing_paths(missing, allow_guide):
+        if not missing:
+            return False
+
+        def extend(item):
+            i, slot, timed_out = item
+            if timed_out:
+                return solve((i, slot), operation="solve")
+            return (i, slot), {}, None
+
+        guide = None
+        found = False
+        with ThreadPoolExecutor(max_workers=min(workers, len(missing))) as pool:
+            for key, entry, track in pool.map(extend, missing):
+                if track is None and allow_guide:
+                    if guide is None:
+                        guide = DockingGuide(grid, (length + 2 * margin, width + 2 * margin))
+                    track, audits = _guide_track(guide, executable, requests[key], budget)
+                    entry.update(vehicle=key[0], dock=key[1], guided_candidates=audits)
+                add_track(key, entry, track)
+                found |= track is not None
+        return found
 
     def consider(assignment, candidate):
-        nonlocal best, best_score
+        nonlocal best, best_score, best_paths
         # Collision certificates are calculated on each candidate schedule,
         # including the footprints of vehicles waiting or already docked.
         pair_cache.clear()
-        schedule, rejected = _schedule(candidate, shape, pair_cache)
+        schedule, rejected = _schedule(candidate, shape, pair_cache, best_score[0] if best_score else float("inf"))
         if schedule is None:
             return rejected
         network_lengths = {i: tracks[i, slot]["length_m"] for i, slot in zip(ids, assignment)}
@@ -473,16 +593,16 @@ def plan_assembly(scene, grid, cargo_pose, *, fixed=None, starts=None, profile="
             max_extra_distance_m=max(chosen_lengths[i] - nearest[i][0] for i in ids),
             nearest_feasible={i: nearest[i][1] for i in ids},
         )
-        score = (round(schedule["duration_s"] + schedule["weighted_wait_s"], 9),
-                 round(schedule["duration_s"], 9), int(extra / resolution + 1e-7),
+        score = (round(schedule["duration_s"], 9), round(schedule["weighted_wait_s"], 9),
+                 int(extra / resolution + 1e-7),
                  cost["total_distance_m"])
         if best_score is None or score < best_score:
             best_score = score
+            best_paths = candidate
             best = dict(
                 schedule, assignment=dict(zip(ids, assignment)), assignment_cost=cost,
                 docks={i: slots[slot] for i, slot in zip(ids, assignment)},
                 offsets={i: scene.offsets[slot - 1] for i, slot in zip(ids, assignment)},
-                tracks={i: dict(track, delay_s=schedule["delays"][i]) for i, track in candidate.items()},
             )
         return None
 
@@ -514,59 +634,150 @@ def plan_assembly(scene, grid, cargo_pose, *, fixed=None, starts=None, profile="
         extra = max(tracks[i, slot]["length_m"] - nearest[i][0] for i, slot in zip(ids, assignment))
         return int(extra / resolution + 1e-7)
 
-    def repair_nearest_schedule():
+    def blocked_approaches():
+        reserved_by_car = {i: set() for i in ids}
+        for conflict in best["simultaneous_conflicts"]:
+            first, second = conflict["first"], conflict["second"]
+            for moving, parked in ((first, second), (second, first)):
+                if best_paths[parked]["duration_s"] <= conflict["time_s"] < best_paths[moving]["duration_s"]:
+                    reserved_by_car[moving].update(i for i in ids if i != moving)
         near = best["priority"][0]
-        if best["delays"][near] == 0.:
-            return
-        # Two individually valid approaches can both be needed to remove
-        # the same wait. Search them in parallel with one budget per car,
-        # then certify each combination against the incumbent schedule.
-        cars = [i for i in ids if i != near]
-        base = best["tracks"]
+        if best["delays"][near] > 0.:
+            for i in ids:
+                if i != near:
+                    reserved_by_car[i].add(near)
         slots_by_car = best["assignment"]
-        assignment = tuple(slots_by_car[i] for i in ids)
-        reserved = _parking_reservations(grid, [best["docks"][near]], shape)
-        occupied = encode_grid(reserved)
+        return {i: (slots_by_car[i], tuple(sorted(slots_by_car[j] for j in reserved)))
+                for i, reserved in reserved_by_car.items() if reserved}
 
-        def approach(car):
-            key = (car, slots_by_car[car])
-            return solve(key, dict(requests[key], grid=occupied),
-                         solve_budget=.3 * budget, retry_general=False)
+    def solve_parked_approach(car, slot, reserved):
+        occupied = encode_grid(_parking_reservations(grid, [slots[i] for i in reserved], shape))
+        key = (car, slot)
+        _, entry, alternative = solve(key, dict(requests[key], grid=occupied), solve_budget=.7 * budget)
+        return dict(entry, reserved_docks=list(reserved)), alternative
 
+    def repair_blocked_approaches(pool, pending):
+        base = best_paths
+        assignment = tuple(best["assignment"][i] for i in ids)
+        candidates = blocked_approaches()
+        cars = tuple(candidates)
+        futures = {}
+        for car, (slot, reserved) in candidates.items():
+            future = pending.get((car, slot, reserved))
+            futures[car] = future if future is not None else pool.submit(solve_parked_approach, car, slot, reserved)
         choices = {car: [base[car]] for car in cars}
-        with ThreadPoolExecutor(max_workers=len(cars)) as pool:
-            for key, entry, alternative in pool.map(approach, cars):
-                car = key[0]
-                evidence.append(dict(entry, reserved_docks=[slots_by_car[near]]))
-                if alternative is None:
-                    continue
-                alternative["length_m"] = track_length(alternative["plan"])
-                if alternative["length_m"] <= base[car]["length_m"] + length:
-                    alternative["request"] = requests[key]
-                    choices[car].append(alternative)
+        for car, future in futures.items():
+            entry, alternative = future.result()
+            evidence.append(entry)
+            if alternative is None:
+                continue
+            alternative["length_m"] = track_length(alternative["plan"])
+            if alternative["length_m"] <= base[car]["length_m"] + length:
+                alternative["request"] = requests[car, candidates[car][0]]
+                choices[car].append(alternative)
         for routes in product(*(choices[car] for car in cars)):
             if any(track is not base[car] for car, track in zip(cars, routes)):
                 consider(assignment, {**base, **dict(zip(cars, routes))})
 
-    reachable = [assignment for assignment in assignments if all(key in tracks for key in zip(ids, assignment))]
-    for extra_band, band in groupby(sorted(reachable, key=distance_band), distance_band):
-        if nearest_certified_band is not None and extra_band > nearest_certified_band + distance_slack:
-            break
-        rejected_assignments = []
-        for assignment in band:
-            candidates = {i: tracks[i, slot] for i, slot in zip(ids, assignment)}
-            rejected = consider(assignment, candidates)
-            if rejected is not None:
-                conflicts.append(dict(assignment=assignment, conflicts=rejected))
-                rejected_assignments.append(assignment)
+    def schedule_candidates(allow_reserved=False):
+        nearest.update({i: min(((track["length_m"], slot) for (j, slot), track in tracks.items() if i == j),
+                               default=None) for i in ids})
+        reachable = [assignment for assignment in assignments if all(key in tracks for key in zip(ids, assignment))]
+        nearest_certified_band = None
+        for extra_band, band in groupby(sorted(reachable, key=distance_band), distance_band):
+            if nearest_certified_band is not None and extra_band > nearest_certified_band + distance_slack:
+                break
+            rejected_assignments = []
+            found_schedule = False
+            for assignment in band:
+                candidates = {i: tracks[i, slot] for i, slot in zip(ids, assignment)}
+                rejected = consider(assignment, candidates)
+                if rejected is None:
+                    found_schedule = True
+                else:
+                    conflicts.append(dict(assignment=assignment, conflicts=rejected))
+                    rejected_assignments.append(assignment)
+            if allow_reserved and best is None:
+                try_reserved_approaches(rejected_assignments)
+                found_schedule = best is not None
+            if nearest_certified_band is None and found_schedule:
+                nearest_certified_band = extra_band
+
+    stage_times["speed_coordination"] = 0.
+
+    def check_schedules():
+        tick = monotonic()
+        schedule_candidates()
+        stage_times["speed_coordination"] += monotonic() - tick
+
+    def try_docking_graphs(pool, missing):
+        tick = monotonic()
+        jobs = [pool.submit(solve, (i, slot), operation="docking_graph", solve_budget=min(budget, 3.2))
+                for i, slot, _ in missing]
+        found = False
+        for future in jobs:
+            key, entry, track = future.result()
+            add_track(key, entry, track)
+            found |= track is not None
+        if found:
+            schedule_candidates()
+        stage_times["docking_graph_alternatives"] = monotonic() - tick
+
+    tick = monotonic()
+    pending_repairs = {}
+    provisional_size = None
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        unfinished = {pool.submit(solve, key) for key in sorted(requests)}
+        for job in as_completed(tuple(unfinished)):
+            unfinished.remove(job)
+            key, entry, track = job.result()
+            add_track(key, entry, track)
+            if fixed is None and len(unfinished) == 1 and not next(iter(unfinished)).done():
+                # Prepare one likely repair while the last initial path is
+                # still searching. Its result can only enter final ranking
+                # if the selected vehicle, mount and reserved docks match.
+                check_schedules()
+                provisional_size = len(tracks)
+                if best is not None:
+                    repairs = blocked_approaches()
+                    if repairs:
+                        car, (slot, reserved) = next(iter(repairs.items()))
+                        pending_repairs[car, slot, reserved] = pool.submit(solve_parked_approach, car, slot, reserved)
+        stage_times["independent_paths"] = monotonic() - tick
+        evidence.sort(key=lambda row: (row["vehicle"], row["dock"]))
+        if provisional_size != len(tracks):
+            best = best_score = best_paths = None
+            conflicts.clear()
+            check_schedules()
         if best is None:
-            try_reserved_approaches(rejected_assignments)
-        if best is not None and nearest_certified_band is None:
-            nearest_certified_band = extra_band
-            repair_nearest_schedule()
+            # Expand unresolved pairs when the first pass cannot cover all
+            # three cars with a certified schedule.
+            tick = monotonic()
+            finish_missing_paths(unresolved_paths(allow_guide=True), allow_guide=True)
+            schedule_candidates(allow_reserved=True)
+            stage_times["fallback_paths_and_coordination"] = monotonic() - tick
+        if best is not None:
+            missing = unresolved_paths(allow_guide=False) if "fallback_paths_and_coordination" not in stage_times else []
+            # A car waiting longer than its own approach may benefit more
+            # from another mount than from rerouting to the current one.
+            if missing and any(delay > max(budget, best_paths[i]["duration_s"]) for i, delay in best["delays"].items()):
+                try_docking_graphs(pool, missing)
+            tick = monotonic()
+            repair_blocked_approaches(pool, pending_repairs)
+            stage_times["parked_dock_alternatives"] = monotonic() - tick
+            if (missing and max(best["delays"].values()) > budget
+                    and "docking_graph_alternatives" not in stage_times):
+                try_docking_graphs(pool, missing)
+            # Keep the full generic search if the graph proposals cannot
+            # resolve the wait. The current certified schedule remains a fallback.
+            if missing and max(best["delays"].values()) > budget:
+                tick = monotonic()
+                if finish_missing_paths(missing, allow_guide=False):
+                    schedule_candidates()
+                stage_times["long_wait_alternatives"] = monotonic() - tick
     common = dict(reference=reference, wall_s=monotonic() - started, evidence=evidence, conflicts=conflicts,
                   assignment_policy="specified" if fixed else "nearest_feasible_path_minimax",
-                  assignment_distance_resolution_m=resolution)
+                  assignment_distance_resolution_m=resolution, planning_stages_s=stage_times)
     if best is None:
         reason = "assembly_schedule_conflict" if conflicts else "assembly_dock_assignment_unreachable"
         return dict(common, status="failed", reason=reason)

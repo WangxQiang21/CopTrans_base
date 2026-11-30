@@ -20,7 +20,7 @@ from source_fingerprint import RUNTIME_ARTIFACTS, receipt_fingerprint
 
 
 ENTRY_FLAGS = {
-    "single": [],
+    "single": ["--task", "single"],
     "multi": ["--task", "multi", "--experiment", "full_route"],
     "interactive": ["--task", "multi", "--interactive", "--experiment", "full_route"],
 }
@@ -32,13 +32,16 @@ def observed_install(entry, archive):
     env = dict(line.split("=", 1) for line in env_file.read_text().splitlines() if "=" in line)
     argv = shlex.split(command_file.read_text())
     accepted_flags = [ENTRY_FLAGS[entry]]
+    legacy = bool(argv and Path(argv[0]).parts[-2:] == ("scripts", "test.sh"))
+    if legacy and entry == "single":
+        accepted_flags.append([])
     if entry == "multi":
         # Older automatic runs used this command before the interactive default.
         # collect() also verifies the resolved run was automatic.
         accepted_flags.append(["--task", "multi"])
     artifacts = json.loads(env.get("coptrans_installed_files", "{}"))
     digests = {f"{pkg}/{name}" for pkg, names in RUNTIME_ARTIFACTS.items() for name in names}
-    valid = bool(argv and Path(argv[0]).parts[-2:] == ("scripts","test.sh") and argv[1:] in accepted_flags
+    valid = bool(argv and (legacy or Path(argv[0]).name == "test") and argv[1:] in accepted_flags
                  and env.get("coptrans_build_type") == "Release" and set(artifacts) == digests
                  and all(re.fullmatch("[0-9a-f]{64}", v) for v in artifacts.values())
                  and receipt_fingerprint(artifacts) == env.get("coptrans_install_sha256")
@@ -46,7 +49,7 @@ def observed_install(entry, archive):
                  and re.fullmatch("[0-9a-f]{40}", env.get("git_commit","")))
     return dict(valid=valid, source_commit=env.get("git_commit"), source_sha256=env.get("coptrans_source_sha256"),
                 install_sha256=env.get("coptrans_install_sha256"), installed_files=artifacts,
-                argv=["scripts/test.sh", *argv[1:]] if argv else [],
+                argv=["scripts/test.sh" if legacy else "test", *argv[1:]] if argv else [],
                 environment_sha256=sha256(env_file.read_bytes()).hexdigest(),
                 command_sha256=sha256(command_file.read_bytes()).hexdigest())
 
@@ -78,7 +81,7 @@ def operate(run_id):
     from rclpy.qos import QoSProfile, DurabilityPolicy
     from std_msgs.msg import String
     fixture=yaml.safe_load(subprocess.check_output(
-        [ROOT/"scripts/test.sh","--task","multi","--experiment","full_route","--dry-run"],text=True))
+        ["bash", ROOT/"test","--task","multi","--experiment","full_route","--dry-run"],text=True))
     active = yaml.safe_load((ROOT / "reports" / "runs" / run_id / "resolved_config.yaml").read_text())
     if active.get("assembly"):
         cases = yaml.safe_load((ROOT / "ros2_ws/src/fwis_bringup/config/cts_long_routes.yaml").read_text())
@@ -159,8 +162,7 @@ def test_entry(entry,destination):
     runs=ROOT/"reports/runs"
     runs.mkdir(parents=True,exist_ok=True)
     before=set(p.name for p in runs.iterdir() if p.is_dir())
-    command = (["scripts/interactive.sh"] if entry == "interactive" else
-               ["scripts/test.sh", *ENTRY_FLAGS[entry]])
+    command = ["bash", "test", *ENTRY_FLAGS[entry]]
     resolved=yaml.safe_load(subprocess.check_output([*command,"--dry-run"],text=True,cwd=ROOT))
     expected=("single" if entry=="single" else "formation")+"_hybrid_joint_cpp"
     if resolved["planner_backend"]!=expected:

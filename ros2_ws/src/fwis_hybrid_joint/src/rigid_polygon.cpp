@@ -99,8 +99,8 @@ std::pair<double,double> slab_extent(const Triangle& triangle, double lower, dou
 }
 } // namespace
 
-FormationCollision::FormationCollision(const Request& r, const CargoPolygon& polygon)
-: bodies_(*r.grid,r.vehicles,polygon.empty()?r.cargo:std::nullopt),origin_(r.grid->origin()),
+FormationCollision::FormationCollision(const Request& r, const CargoPolygon& polygon,bool use_rigid_layout)
+: bodies_(*r.grid,r.vehicles,polygon.empty()?r.cargo:std::nullopt,use_rigid_layout),origin_(r.grid->origin()),
   resolution_(r.grid->resolution()),right_(origin_.x+r.grid->width()*resolution_),
   top_(origin_.y+r.grid->height()*resolution_)
 {
@@ -158,6 +158,12 @@ fwis_planning_core::CollisionResult FormationCollision::check(
   auto result=bodies_.check(reference,headings,count,padding);
   result.map_queries+=!triangles_.empty();
   return result;
+}
+
+bool FormationCollision::rectangular_translation_clear(Pose2d midpoint,const Headings& heads,
+    std::size_t count,Point2d half_travel,double padding) const {
+  return triangles_.empty() && bodies_.check_translation(midpoint,heads.data(),count,half_travel,padding).reason==
+    fwis_planning_core::CollisionReason::clear;
 }
 
 const char* FormationCollision::reason(fwis_planning_core::CollisionReason collision) const noexcept {

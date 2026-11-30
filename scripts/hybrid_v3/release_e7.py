@@ -257,10 +257,11 @@ def run_smoke(clone, output, snapshot):
     # rcutils embeds __FILE__ in diagnostics. Bind its source spelling to the
     # frozen compile while the public launcher still builds and runs normally.
     env["CMAKE_CXX_COMPILER_LAUNCHER"]=str(configure_source_location(clone,snapshot))
+    launcher = ["bash", clone / "test"] if (clone / "test").is_file() else [clone / "scripts/test.sh"]
     for task in ("single","multi"):
         for arch in ("optimized","baseline"):
-            cmd=[clone/"scripts/test.sh","--dry-run","--task",task,"--architecture-profile",arch,
-                 "--experiment","full_route"]
+            cmd = [*launcher, "--dry-run", "--task", task, "--architecture-profile", arch,
+                   "--experiment", "full_route"]
             for override in ([],["--planner-backend","legacy"]):
                 resolved = yaml.safe_load(subprocess.check_output([*cmd,*override],cwd=clone,env=env,text=True))
                 expected = ("single" if task=="single" else "formation")+"_hybrid_joint_cpp"

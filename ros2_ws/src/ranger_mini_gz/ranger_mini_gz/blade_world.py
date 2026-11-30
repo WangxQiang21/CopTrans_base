@@ -168,6 +168,18 @@ def house(mesh, poly, road, index, height):
             mesh.surface(face, top, roof)
 
 
+def workshop(mesh, footprint, road, height):
+    footprint = sg.orient_polygons(footprint)
+    for ring in (footprint.exterior, *footprint.interiors):
+        coords = np.array(ring.coords)
+        for a, b in zip(coords, coords[1:]):
+            facing_road = road.distance(sg.Point((a+b)/2)) < 2.
+            facade(mesh, a, b, height, "brick", facing_road)
+    roof = footprint.buffer(-.18, join_style="mitre")
+    mesh.prism(footprint.difference(roof), height, height+.32, "cream")
+    mesh.surface(roof, lambda x, y: height, "slate")
+
+
 def buildings(site, bounds):
     specs = site.config["buildings"]
     protected = site.road if site.island is None else site.road.union(site.island)
@@ -176,10 +188,11 @@ def buildings(site, bounds):
     width, depth, gap = (specs[key] for key in ("width_m", "depth_m", "gap_m"))
     heights = specs["height_options_m"]
     center = tuple(site.config["road"].get("center", (0, 0)))
+    corner = specs.get("corner_workshop")
     result = Mesh()
     footprints = []
     for angle in specs.get("rotations_deg", (0,)):
-        for row in specs["rows"]:
+        for row_index, row in enumerate(specs["rows"]):
             a, b = np.asarray(row).reshape(2, 2)
             length = np.linalg.norm(b-a)
             count = int((length + gap) / (width + gap))
@@ -192,11 +205,17 @@ def buildings(site, bounds):
                 p = a + (margin + index*(width+gap))*along
                 q = p + width*along
                 lot = rotate(sg.Polygon([p, q, q+across, p+across]), angle, origin=center)
+                is_corner = corner and (row_index, index) == tuple(corner["replaces"])
+                if is_corner:
+                    lot = sg.box(*corner["bounds"])
                 for footprint in polygons(lot.intersection(available)):
                     if footprint.area < .65*width*depth:
                         continue
                     i = len(footprints)
-                    house(result, footprint, site.road, i, heights[i % len(heights)])
+                    if is_corner:
+                        workshop(result, footprint, site.road, corner["height_m"])
+                    else:
+                        house(result, footprint, site.road, i, heights[i % len(heights)])
                     footprints.append(footprint)
     return result, footprints
 
@@ -293,7 +312,8 @@ def write_blade_environment(world, scene, output, placement, plant=None, body_ya
         required = site.config["terrain"]
         install("rock_massif", terrain, minimum_setback=required["min_rock_xy_setback_from_road_m"])
         install("outer_guardrail", rail, minimum_setback=required["min_guardrail_xy_setback_from_road_m"])
-        verge.prism(site.road.buffer(.42).difference(site.road), -.12, .045, "kerb")
+        kerb_width = required.get("kerb_width_m", .42)
+        verge.prism(site.road.buffer(kerb_width).difference(site.road), -.12, .045, "kerb")
     else:
         curb = bounds.difference(site.road)
         if site.island is not None:

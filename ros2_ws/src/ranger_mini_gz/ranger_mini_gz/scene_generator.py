@@ -17,7 +17,8 @@ from ranger_mini_gz.scene_geometry import (
 from ranger_mini_gz.scene_world import STYLE_COLORS, write_gui_config, write_world
 
 
-SCENARIOS = ("factory_indoor_01", "port_01", "factory_outdoor_01", "v3_multibend", "v3_auxiliary", "paper_yard")
+SCENARIOS = ("factory_indoor_01", "port_01", "factory_outdoor_01", "paper_yard")
+QUALIFICATION_SCENARIOS = ("v3_multibend", "v3_auxiliary")
 BLADE_SCENES = ("blade_mountain_01", "blade_right_angle_01", "blade_roundabout_01")
 BLADE_HARD_SCENES = ("blade_mountain_hard", "blade_right_angle_hard", "blade_roundabout_hard")
 ALL_BLADE_SCENES = (*BLADE_SCENES, *BLADE_HARD_SCENES)
@@ -99,7 +100,7 @@ def boundary_rows(size, height):
 
 
 def load_scene(name, variant=None, resolution=None, paths=None):
-    if name not in (*SCENARIOS, *ALL_BLADE_SCENES):
+    if name not in (*SCENARIOS, *QUALIFICATION_SCENARIOS, *ALL_BLADE_SCENES):
         raise ValueError(f"unknown scene {name!r}")
     sim, common, backends = paths or installed_paths()
     raw = read_yaml(sim / "scenarios" / f"{name}.yaml")

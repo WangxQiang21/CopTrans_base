@@ -36,6 +36,22 @@ def test_vehicle_that_finished_is_still_an_obstacle():
     assert sample_track(first, 6.)["pose"] == first["goal"]
 
 
+def test_speed_coordination_resolves_crossing_without_waiting_at_spawn():
+    first = straight((-1., 0.), (1., 0.))
+    second = straight((0., -1.), (0., 1.))
+    third = straight((5., 5.), (9., 5.))
+    third["duration_s"] = third["plan"][0]["duration"] = 8.
+    shape = (.50, .34)
+    assert not pair_clearance(first, second, shape)["passed"]
+    schedule, _ = _schedule({1: first, 2: second, 3: third}, shape, {})
+    assert schedule["duration_s"] == 8.
+    assert schedule["delays"] == {1: 0., 2: 0., 3: 0.}
+    assert schedule["motion_extensions_s"][2] > 0.
+    assert schedule["tracks"][2]["plan"][0]["pieces"] == second["plan"][0]["pieces"]
+    assert second["duration_s"] == 4.
+    assert all(row["passed"] for row in schedule["pair_checks"])
+
+
 def test_shorter_approach_leads_when_both_paths_cross():
     longer = dict(straight((-2., 0.), (2., 0.)), length_m=4.)
     nearer = dict(straight((0., -1.), (0., 1.)), length_m=2.)
@@ -76,7 +92,10 @@ def test_nearest_reachable_mounts_and_fixed_override(monkeypatch, fixed, slow_ve
     grid = (dict(resolution=.05, origin=[0., 0.]), np.zeros((4, 4)))
     monkeypatch.setattr(assembly, "single_model", lambda *_: (.04, dict(speed=1.0)))
     monkeypatch.setattr(assembly, "pair_clearance", lambda *_: dict(passed=True))
-    monkeypatch.setattr(assembly, "_guide_track", lambda *_: (None, []))
+    def unexpected_guide(*_):
+        pytest.fail("a missing optional dock route should not trigger the fallback")
+
+    monkeypatch.setattr(assembly, "_guide_track", unexpected_guide)
     solves = set()
 
     def native(executable, operation, request, budget, **fields):
@@ -111,11 +130,12 @@ def test_nearby_mounts_are_compared_by_time_to_finish(monkeypatch):
     monkeypatch.setattr(assembly, "pair_clearance", lambda *_: dict(passed=True))
 
     def native(executable, operation, request, budget, **fields):
-        if operation == "certify":
-            return {"executable": True}
         start, goal = (request[key]["reference"] for key in ("start", "goal"))
+        duration = 45. if start == starts[0] and goal[1] > 0. else 10.
+        if operation == "certify":
+            return {"executable": fields["plan"][0]["duration"] >= duration}
         plan = straight(start[:2], goal[:2])["plan"]
-        plan[0]["duration"] = 45. if start == starts[0] and goal[1] > 0. else 10.
+        plan[0]["duration"] = duration
         return dict(plan=plan)
 
     monkeypatch.setattr(assembly, "native_call", native)

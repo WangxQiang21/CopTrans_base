@@ -30,7 +30,7 @@ colcon test --packages-select fwis_control
 colcon test-result --verbose
 ```
 
-统一试验可选 `./scripts/test.sh --task multi --tracker-implementation cpp --no-build`。单车将任务设为 `single`。复现本文旧速度合同的闭环试验时，统一入口加 `--speed-profile baseline`。使用 `--tracker-implementation python` 切回原跟踪器。独立 Gazebo 跟踪演示支持 `ros2 launch fwis_control tracking.launch.py tracker_implementation:=cpp gui:=false rviz:=false`。
+统一试验可选 `bash test --task multi --tracker-implementation cpp --no-build`。单车将任务设为 `single`。复现本文旧速度合同的闭环试验时，统一入口加 `--speed-profile baseline`。使用 `--tracker-implementation python` 切回原跟踪器。独立 Gazebo 跟踪演示支持 `ros2 launch fwis_control tracking.launch.py tracker_implementation:=cpp gui:=false rviz:=false`。
 
 ## 当前验证证据
 

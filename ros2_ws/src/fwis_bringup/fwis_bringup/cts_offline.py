@@ -152,7 +152,7 @@ def main():
     if len(layouts) == 1:
         summary["map_sha256"] = next(iter(layouts.values()))
     for case_id in ids:
-        command = [root / "scripts/test.sh", "--task", "multi", "--case", case_id, "--dry-run",
+        command = ["bash", root / "test", "--task", "multi", "--case", case_id, "--dry-run",
                    "--dock-assignment", args.dock_assignment, "--speed-profile", args.speed_profile]
         import yaml
         config = yaml.safe_load(subprocess.check_output(command, text=True))

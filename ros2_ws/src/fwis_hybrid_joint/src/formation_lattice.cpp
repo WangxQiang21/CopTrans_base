@@ -21,13 +21,16 @@ struct Axis {double x,y,reach;};
 struct Envelope {
   Point offset;
   double hx,hy,radius;
-  explicit Envelope(const Request& r){
+  Envelope(const Request& r,bool any_body_heading){
     const auto& cargo=*r.cargo;
     double left=cargo[0]-cargo[2]/2,right=cargo[0]+cargo[2]/2;
     double bottom=cargo[1]-cargo[3]/2,top=cargo[1]+cargo[3]/2;
-    for(const auto& car:r.vehicles){
-      left=std::min(left,car[0]-car[2]/2);right=std::max(right,car[0]+car[2]/2);
-      bottom=std::min(bottom,car[1]-car[3]/2);top=std::max(top,car[1]+car[3]/2);
+    // Only the cargo is independent of the mode and chassis headings. The
+    // alternate guide encloses each chassis at every possible heading.
+    if(any_body_heading)for(const auto& car:r.vehicles){
+      const double radius=.5*std::hypot(car[2],car[3]);
+      left=std::min(left,car[0]-radius);right=std::max(right,car[0]+radius);
+      bottom=std::min(bottom,car[1]-radius);top=std::max(top,car[1]+radius);
     }
     hx=(right-left)/2;hy=(top-bottom)/2;offset={(right+left)/2,(top+bottom)/2};
     radius=std::hypot(std::max(-left,right),std::max(-bottom,top));
@@ -66,6 +69,8 @@ class Lattice {
   const std::vector<Box>& obstacles_;
   const std::function<bool()>& stop_;
   Envelope envelope_;
+  bool tight_;
+  double margin_;
   double step_,left_,bottom_,right_,top_;
   int width_,height_,plane_;
   Point origin_;
@@ -79,7 +84,7 @@ class Lattice {
     return x-p.axes[0].reach>left_ && x+p.axes[0].reach<right_ &&
            y-p.axes[1].reach>bottom_ && y+p.axes[1].reach<top_;
   }
-  bool line(Point from,Point to,double yaw,double margin=.012)const{
+  bool line(Point from,Point to,double yaw,double margin)const{
     const Placement placement(envelope_,yaw,margin);
     if(!inside(placement,from)||!inside(placement,to))return false;
     for(const auto& b:obstacles_){
@@ -87,6 +92,14 @@ class Lattice {
       if(placement.blocked_interval(b,from,{to.x-from.x,to.y-from.y},lo,hi))return false;
     }
     return true;
+  }
+  bool pivot_clear(Point at,double yaw,double angle,int depth=0)const{
+    const double mid=yaw+angle/2;
+    // Every corner stays within this distance of its midpoint placement.
+    const double pad=2*envelope_.radius*std::sin(std::abs(angle)/4)+margin_;
+    if(line(at,at,mid,pad))return true;
+    if(depth>=12 || stop_() || !line(at,at,mid,margin_))return false;
+    return pivot_clear(at,yaw,angle/2,depth+1) && pivot_clear(at,mid,angle/2,depth+1);
   }
   void paint(Mask& blocked,double yaw,double padding,Point travel={})const{
     const Placement p(envelope_,yaw,padding,travel);
@@ -124,14 +137,15 @@ class Lattice {
     for(int y=std::max(0,y0-2);y<=std::min(height_-1,y0+2);++y)
       for(int x=std::max(0,x0-2);x<=std::min(width_-1,x0+2);++x){
         int xy=y*width_+x;
-        if(!layers_[h][xy] && line({q.x,q.y},point(xy),q.yaw))nodes.push_back(h*plane_+xy);
+        if(!layers_[h][xy] && line({q.x,q.y},point(xy),q.yaw,margin_))nodes.push_back(h*plane_+xy);
       }
     return nodes;
   }
 public:
   Lattice(const Request& r,const std::vector<Box>& obstacles,int headings,double spacing,
-          const std::function<bool()>& stop,bool anchor_at_goal=false):
-    r_(r),obstacles_(obstacles),stop_(stop),envelope_(r),step_(spacing){
+          const std::function<bool()>& stop,bool anchor_at_goal=false,ChannelEnvelope envelope=ChannelEnvelope::Cargo):
+    r_(r),obstacles_(obstacles),stop_(stop),envelope_(r,envelope==ChannelEnvelope::AnyChassisHeading),
+    tight_(envelope==ChannelEnvelope::TightCargo),margin_(tight_?1e-8:.012),step_(spacing){
     const auto& map=*r.grid;
     left_=map.origin().x;bottom_=map.origin().y;
     right_=left_+map.width()*map.resolution();top_=bottom_+map.height()*map.resolution();
@@ -154,11 +168,15 @@ public:
   std::vector<Pose2d> route(){
     if(!plane_ || stop_())return {};
     const auto start=r_.start.reference,goal=r_.goal.reference;
+    const bool can_pivot=std::all_of(r_.vehicles.begin(),r_.vehicles.end(),[&](const Footprint& f){
+      return std::hypot(f[0],f[1])>=r_.limits.radius+1e-8;
+    });
+    if(!can_pivot && std::abs(turn(start.yaw,goal.yaw))>1e-8)return {};
     const int count=angles_.size(),hs=heading(start.yaw),hg=heading(goal.yaw);
     for(int h=0;h<count;++h){
       if(stop_())return {};
       layers_.emplace_back(plane_,0);
-      paint(layers_.back(),angles_[h],.012);
+      paint(layers_.back(),angles_[h],margin_);
       near_wall_.emplace_back(plane_,0);paint(near_wall_.back(),angles_[h],.18);
       // Rasterize each undirected edge family once. Only the extent along
       // that edge grows, so a parallel wall does not narrow a whole aisle.
@@ -166,12 +184,12 @@ public:
       const std::array<Point,4> steps{{{step_,0},{0,step_},{step_,step_},{-step_,step_}}};
       for(std::size_t k=0;k<steps.size();++k){
         auto& edges=translations_.back()[k];edges.resize(plane_);
-        paint(edges,angles_[h],.012,steps[k]);
+        paint(edges,angles_[h],margin_,steps[k]);
       }
       turns_.emplace_back(plane_,0);
       const double d=turn(angles_[h],angles_[(h+1)%count]);
       const int n=std::max(1,int(std::ceil(std::abs(d)/(pi/24))));
-      const double pad=.012+2*envelope_.radius*std::sin(std::abs(d)/(4*n));
+      const double pad=margin_+2*envelope_.radius*std::sin(std::abs(d)/(4*n));
       for(int i=0;i<n;++i)paint(turns_.back(),angles_[h]+d*(i+.5)/n,pad);
     }
     const auto starts=connectors(start,hs),goals=connectors(goal,hg);
@@ -207,12 +225,14 @@ public:
         const int next=xy+dy*width_+dx;
         const int family=dy==0?0:dx==0?1:dx==dy?2:3;
         const int edge=(dy>0 || (dy==0 && dx>0))?xy:next;
-        if(!translations_[h][family][edge] && !layers_[h][next])
+        if(!layers_[h][next] && (!translations_[h][family][edge] ||
+            (tight_ && line(point(xy),point(next),angles_[h],margin_))))
           add(h*plane_+next,id,cost[id]+step_*(dx&&dy?std::sqrt(2.):1.)*(near_wall_[h][next]?1.40:1.));
       }
-      for(int dh:{-1,1}){
+      if(can_pivot)for(int dh:{-1,1}){
         const int next=(h+count+dh)%count,edge=dh>0?h:next;
-        if(!turns_[edge][xy] && !layers_[next][xy])
+        if(!layers_[next][xy] && (!turns_[edge][xy] ||
+            (tight_ && pivot_clear(point(xy),angles_[h],turn(angles_[h],angles_[next])))))
           add(poses+next*plane_+xy,id,cost[id]+(turning?0.:rotation_cost)+rotation_cost*std::abs(turn(angles_[h],angles_[next])));
       }
     }
@@ -243,7 +263,7 @@ public:
         while(last>i && !line({a.x,a.y},{raw[last].x,raw[last].y},a.yaw,.10))--last;
         if(last==i){
           last=limit;
-          while(last>i && !line({a.x,a.y},{raw[last].x,raw[last].y},a.yaw))--last;
+          while(last>i && !line({a.x,a.y},{raw[last].x,raw[last].y},a.yaw,margin_))--last;
         }
         i=last;b=raw[i];b.yaw=a.yaw;
       }
@@ -255,8 +275,8 @@ public:
 };
 } // namespace
 std::vector<Pose2d> formation_channel(const Request& r,const std::vector<Box>& obstacles,
-  int headings,double spacing,const std::function<bool()>& stop){
-  return Lattice(r,obstacles,headings,spacing,stop).route();
+  int headings,double spacing,const std::function<bool()>& stop,ChannelEnvelope envelope){
+  return Lattice(r,obstacles,headings,spacing,stop,false,envelope).route();
 }
 std::vector<Pose2d> formation_channel_on_goal_grid(const Request& r,const std::vector<Box>& obstacles,
   int headings,double spacing,const std::function<bool()>& stop){

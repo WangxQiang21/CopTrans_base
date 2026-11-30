@@ -24,13 +24,10 @@ Jet coordinate(const Quintic& p, double s, double scale) {
 double duration(const Plan& p) {
   double t=0; for (const auto& phase:p.phases) t+=phase.duration; return t;
 }
-Sample evaluate_phase(const Request& r,const Phase& p,double t) {
-  if (!(p.duration>0) || !std::isfinite(t) || p.pieces.empty() ||
+static Sample sample_at_station(const Request& r,const Phase& p,double s,double ds) {
+  if (!std::isfinite(s) || p.pieces.empty() ||
       r.vehicles.empty() || r.vehicles.size()>Sample{}.bodies.size())
     throw std::invalid_argument("invalid hybrid phase or vehicle count");
-  const double u=std::clamp(t/p.duration,0.,1.);
-  const auto law=hybrid_clock::state(u,p.cruise_ramp_fraction);
-  const double s=law[0],ds=law[1]/p.duration;
   const double n=static_cast<double>(p.pieces.size()), pos=std::clamp(s,0.,1.)*n;
   const auto i=std::min(p.pieces.size()-1,static_cast<std::size_t>(pos));
   const auto& piece=p.pieces[i];
@@ -66,6 +63,15 @@ Sample evaluate_phase(const Request& r,const Phase& p,double t) {
   }
   if(r.vehicles.size()==1) sample.reference.yaw=sample.bodies[0].pose.yaw;
   return sample;
+}
+Sample evaluate_geometry(const Request& r,const Phase& p,double station) {
+  return sample_at_station(r,p,station,0.);
+}
+Sample evaluate_phase(const Request& r,const Phase& p,double t) {
+  if (!(p.duration>0) || !std::isfinite(t))
+    throw std::invalid_argument("invalid hybrid phase or vehicle count");
+  const auto law=hybrid_clock::state(std::clamp(t/p.duration,0.,1.),p.cruise_ramp_fraction);
+  return sample_at_station(r,p,law[0],law[1]/p.duration);
 }
 Sample evaluate(const Request& r,const Plan& p,double t) {
   if (!std::isfinite(t) || p.phases.empty())

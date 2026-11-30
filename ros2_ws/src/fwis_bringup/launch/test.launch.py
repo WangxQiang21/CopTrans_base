@@ -55,6 +55,8 @@ def setup(context):
     elif config["coordination"]["implementation"] in ("uniform_v02", "hybrid_joint") and "replay_planner" not in config:
         planner_overrides["cargo_footprint"] = cargo_footprint_parameters(
             scene.cargo.size, scene.cargo.offset)
+    if config.get("workbench"):
+        planner_overrides["operator_confirmation"] = True
     overrides = directory / "planner_parameters.yaml"
     overrides.write_text(yaml.safe_dump(planner_overrides, sort_keys=False))
     planner_args = {"backend": config["planner_backend"], "use_sim_time": "true",
@@ -146,6 +148,9 @@ def setup(context):
             topics.extend(f"/robot{index}/trajectory" for index in robots)
         else:
             topics += ["/plan/timed_trajectory", "/plan/status", "/plan/search_status"]
+        if config.get("workbench"):
+            topics += ["/coptrans/operator/start_pose", "/coptrans/operator/goal_pose", "/coptrans/operator/action",
+                       "/hybrid_joint/preview", "/hybrid_joint/release_preview", "/formation/interactive_status"]
         actions.append(ExecuteProcess(
             cmd=["ros2", "bag", "record", "-o", str(directory / "bag"), *topics], output="screen"))
     actions.append(runner)

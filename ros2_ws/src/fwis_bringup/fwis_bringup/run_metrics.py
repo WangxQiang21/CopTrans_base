@@ -18,6 +18,10 @@ class RunMetrics:
         self.motion = (directory / "metrics" / "motion.jsonl").open("w", buffering=1)
         self.motion_log_period = motion_log_period
         self.last_logged_stamp = -float("inf")
+        self.reset()
+
+    def reset(self):
+        """Start a fresh measurement round while keeping the same telemetry log."""
         self.minimum_clearance = {}
         self.first_tracking_s = {}
         self.errors = {}

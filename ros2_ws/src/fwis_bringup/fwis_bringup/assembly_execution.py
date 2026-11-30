@@ -23,6 +23,7 @@ DURABLE = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
 MODES = {"A": 0, "O": 1, "S": 2}
 KINDS = {"motion": 0, "prepare": 1, "hold": 2}
 START_TRANSLATION_MPS = .05
+START_ROTATION_RADPS = .05
 
 
 def stamp(ns):
@@ -118,7 +119,7 @@ class AssemblyExecution:
         self.fault = self.epoch = self.docked_since = None
         self.last_ui_wall = self.started
         owner.phase = "assembly_planning"
-        owner.ui(owner.phase, detail="正在规划三车集结路线并检查时序冲突")
+        owner.ui(owner.phase, detail="分别规划到挂点的路线，再协调三车的速度和通过顺序")
 
     def on_controller(self, index, row):
         if self.epoch is None or row.get("plan_id") != self.plan_id:
@@ -212,12 +213,16 @@ class AssemblyExecution:
             elapsed = stamp_s - self.epoch / NSEC
             if elapsed < 0.:
                 continue
-            if ("first_translation_s" not in timing and
-                    hypot(*velocity[:2]) >= START_TRANSLATION_MPS):
+            speed = hypot(*velocity[:2])
+            if ("first_motion_s" not in timing and
+                    (speed >= START_TRANSLATION_MPS or abs(velocity[2]) >= START_ROTATION_RADPS)):
+                timing["first_motion_s"] = elapsed
+                owner.trace("assembly_vehicle_first_motion", plan_id=self.plan_id, vehicle_id=index,
+                            elapsed_s=elapsed, speed_mps=speed, yaw_rate_radps=velocity[2])
+            if "first_translation_s" not in timing and speed >= START_TRANSLATION_MPS:
                 timing["first_translation_s"] = elapsed
                 owner.trace("assembly_vehicle_first_translation", plan_id=self.plan_id,
-                            vehicle_id=index, elapsed_s=elapsed,
-                            speed_mps=hypot(*velocity[:2]))
+                            vehicle_id=index, elapsed_s=elapsed, speed_mps=speed)
             if index in self.complete and "docked_s" not in timing:
                 target = self.run["docks"][index]
                 if (dist(pose[:2], target[:2]) <= .06 and
@@ -268,7 +273,7 @@ class AssemblyExecution:
                 self.permit(True)
                 owner.phase = "assembly_executing"
                 owner.trace("assembly_permit_enabled", plan_id=self.plan_id, start_ns=self.epoch)
-                owner.ui(owner.phase, detail="三车按已认证的时序独立驶向挂点")
+                owner.ui(owner.phase, detail="三车按已认证的速度和通过顺序驶向挂点")
             return
         if phase == "assembly_executing":
             half_length, half_width = (size / 2 for size in owner.scene.vehicle_size[:2])
@@ -280,16 +285,19 @@ class AssemblyExecution:
                 return
             self.observe_vehicle_timing()
             self.permit(True)
+            elapsed = now - self.epoch / NSEC
             if wall - self.last_ui_wall >= 1.:
                 self.last_ui_wall = wall
-                owner.ui(phase, detail=f"集结已执行 {max(0., now-self.epoch/NSEC):.1f} / "
-                         f"{self.run['duration_s']:.1f} s，已停稳 {len(self.complete)}/3")
+                waiting = [f"robot{i} {delay - elapsed:.1f} s" for i, delay in self.run["delays"].items()
+                           if delay > 0. and delay > elapsed]
+                detail = (f"集结已执行 {max(0., elapsed):.1f} / {self.run['duration_s']:.1f} s，"
+                          f"已停稳 {len(self.complete)}/3")
+                owner.ui(phase, detail=detail + (" · 避碰等待 " + "、".join(waiting) if waiting else ""))
             if self.complete == owner.spawns.keys():
                 owner.phase = "docking"
                 owner.ui("docking", detail="核对挂点位置和三车停稳反馈")
                 self.docking_started = wall
                 return
-            elapsed = now - self.epoch / NSEC
             for index, track in self.run["tracks"].items():
                 if wall - self.last_status[index] > .6:
                     self.recover(f"robot{index}_assembly_controller_status_stale")

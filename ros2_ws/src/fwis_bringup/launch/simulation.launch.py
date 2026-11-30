@@ -18,7 +18,7 @@ from fwis_bringup.experiment_log import read_config
 from ranger_mini_gz.model_launch import body_bridges, model_actions
 from ranger_mini_gz.rviz_layout import rviz_config
 from ranger_mini_gz.scene_generator import (
-    SCENARIOS, SCENE_VARIANTS, TASKS, generate_scene, installed_paths, load_scene,
+    QUALIFICATION_SCENARIOS, SCENARIOS, SCENE_VARIANTS, TASKS, generate_scene, installed_paths, load_scene,
 )
 
 
@@ -32,7 +32,7 @@ def setup(context):
     body_twist = args["body_twist"] == "true"
     plant_overrides = {}
     replay_plant = None
-    show_corridor = interactive = assembly = False
+    show_corridor = interactive = assembly = workbench = False
     show_cargo_trace = True
     experiment_id = ""
     if args["experiment_file"]:
@@ -45,6 +45,7 @@ def setup(context):
         show_cargo_trace = config.get("planner_backend") == "formation_hybrid_joint_cpp"
         interactive = bool(config.get("interactive"))
         assembly = bool(config.get("assembly"))
+        workbench = bool(config.get("workbench"))
         experiment = {key: config[key] for key in ("start", "goal", "waypoints")}
         scene = replace(scene, experiments={**scene.experiments, task: experiment})
     actions = []
@@ -56,7 +57,7 @@ def setup(context):
         actions.append(RegisterEventHandler(OnShutdown(
             on_shutdown=[OpaqueFunction(function=lambda _context: temporary.cleanup())])))
     template = paths[0] / "config" / "ranger.gui.config"
-    spawns = (dict(zip(scene.vehicle_ids, scene.assembly_starts, strict=True)) if assembly else
+    spawns = (dict(zip(scene.vehicle_ids, scene.assembly_starts, strict=True)) if assembly and scene.assembly_starts else
               scene.spawn_poses(task))
     generate_scene(scene, directory, task, template, audit=False, spawn_poses=spawns)
     body_settings = None
@@ -124,7 +125,7 @@ def setup(context):
         config = rviz_config(description, directory, scene, task,
                              tracking_dashboard=tracking_dashboard, show_corridor=show_corridor,
                              show_cargo_trace=show_cargo_trace,
-                             interactive=interactive, assembly=assembly, experiment_id=experiment_id)
+                             interactive=interactive, assembly=assembly, workbench=workbench, experiment_id=experiment_id)
         simulator_process("RViz2", Node(package="rviz2", executable="rviz2",
                             arguments=["-d", str(config)], remappings=hud_remaps,
                             parameters=[{"use_sim_time": True}]))
@@ -133,7 +134,7 @@ def setup(context):
 
 def generate_launch_description():
     return LaunchDescription([
-        DeclareLaunchArgument("scenario", default_value=SCENARIOS[0], choices=SCENARIOS),
+        DeclareLaunchArgument("scenario", default_value=SCENARIOS[0], choices=(*SCENARIOS, *QUALIFICATION_SCENARIOS)),
         DeclareLaunchArgument("variant", default_value="auto", choices=SCENE_VARIANTS),
         DeclareLaunchArgument("task", default_value="formation", choices=TASKS),
         DeclareLaunchArgument("resolution", default_value=""),

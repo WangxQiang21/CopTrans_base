@@ -1,6 +1,6 @@
 # 本地实验日志与复现
 
-`scripts/interactive.sh` 和 `scripts/test.sh` 都保存紧凑的本地实验日志。编号形如 `20261125_000000_aB1cDe`，包含本机日期、时间和短后缀。RViz 的「规划与执行」面板和终端都显示编号。遇到问题时，把编号和观察到的现象发给开发人员即可定位这一轮。
+`bash test` 都保存紧凑的本地实验日志。编号形如 `20261125_000000_aB1cDe`，包含本机日期、时间和短后缀。RViz 的「规划与执行」面板和终端都显示编号。遇到问题时，把编号和观察到的现象发给开发人员即可定位这一轮。
 
 ## 保存内容
 
@@ -27,7 +27,7 @@ cd /home/wq/Whut/CopTrans_base
 id=20261125_000000_aB1cDe  # 换成面板显示的编号
 cat "reports/runs/$id/experiment.json"
 gzip -cd "reports/runs/$id/planner.log.gz"
-./scripts/interactive.sh --replay "$id" --no-build
+bash test --task multi --interactive --replay "$id" --no-build
 ```
 
 复跑创建新编号，并在 `replay_of` 字段登记原编号。脚本自动载入当时的选点与参数，核对地图和场景摘要，再走正常规划和三车准入链。它用当前安装的算法重新求解，因此可以验证修改是否修复问题。检测到不同 Git 提交时会提示。原日志继续可查。提交规划请求前中断的实验可检查状态和选点事件。

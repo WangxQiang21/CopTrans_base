@@ -1,5 +1,5 @@
 #include "fwis_hybrid_joint/model.hpp"
-#include "rigid_polygon.hpp"
+#include "seed_geometry.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -212,9 +212,9 @@ I signed_arc_rate(I tx,I ty,I ax,I ay,I norm2) {return (tx*ay-ty*ax)/norm2;}
 // double evaluator. These bounds apply to the exact Bernstein model, including
 // its reference rotation and atan2 at vehicle tangents. Inflating footprints
 // covers the rounding error and also the motion on either half interval.
-double reconstruction_padding(const Request &r,const Phase &ph,std::size_t j,double t,
+double reconstruction_padding(const Request &r,const Phase &ph,std::size_t j,I s,
     const Sample &sample,double polygon_radius) {
-  const auto n=double(ph.pieces.size()); const auto s=progress_at(t,ph.cruise_ramp_fraction);
+  const auto n=double(ph.pieces.size());
   const auto local=s*I(n)-I(double(j));
   const double a=std::clamp(local.l,0.,1.), b=std::clamp(local.h,0.,1.);
   const auto& c=ph.pieces[j];
@@ -256,6 +256,85 @@ double reconstruction_padding(const Request &r,const Phase &ph,std::size_t j,dou
   scale+=polygon_radius;
   return up(displacement+angular+128*std::numeric_limits<double>::epsilon()*scale);
 }
+// All rates below are derivatives with respect to local Bernstein progress.
+Audit sweep_piece(const Request& r,const FormationCollision& map,const Phase& ph,std::size_t j,
+                  double a,double b,int depth,Clock::time_point deadline,const Cancel& cancel) {
+  const double n=ph.pieces.size(), m=(a+b)/2.;
+  auto failure=[&](std::string why,std::size_t car=0){
+    return Audit{false,std::move(why),0,car,(j+a)/n,(j+b)/n};
+  };
+  if(Clock::now()>=deadline || (cancel && cancel()))return failure("CERTIFICATION_BUDGET");
+  const auto& p=ph.pieces[j];
+  const auto station=(I(double(j))+I(m))/I(n);
+  const auto sample=evaluate_geometry(r,ph,(j+m)/n);
+  Headings headings{};
+  for(std::size_t i=0;i<r.vehicles.size();++i)headings[i]=sample.bodies[i].pose.yaw;
+  const auto mid=map.check(sample.reference,headings.data(),r.vehicles.size());
+  if(mid.reason!=fwis_planning_core::CollisionReason::clear)return failure(map.reason(mid.reason),mid.first);
+  CheckFailure uncertain{"SWEPT_CLEARANCE_INCONCLUSIVE",0};
+  try {
+    const auto x=polynomial<2>(p.x,a,b),y=polynomial<2>(p.y,a,b),yaw=polynomial<2>(p.yaw,a,b);
+    const auto sc=sin_cos<2>(yaw);
+    const double reference_rate=up(std::hypot(magnitude(x.c[1]),magnitude(y.c[1])));
+    const auto& cargo=*r.cargo;
+    const double reach=up(up(std::hypot(cargo[0],cargo[1]))+up(.5*std::hypot(cargo[2],cargo[3])));
+    double corner_rate=up(reference_rate+up(reach*magnitude(yaw.c[1]))),body_turn_rate=0.;
+    for(std::size_t i=0;i<r.vehicles.size();++i){
+      const auto& f=r.vehicles[i];
+      const auto mx=x+scale(sc.second,I(f[0]))-scale(sc.first,I(f[1]));
+      const auto my=y+scale(sc.first,I(f[0]))+scale(sc.second,I(f[1]));
+      const auto vx=mx.c[1],vy=my.c[1];
+      const double center_rate=up(std::hypot(magnitude(vx),magnitude(vy)));
+      double angular_rate=0.;
+      if(ph.kind==Kind::Motion && ph.mode!=Mode::S){
+        const I norm2=square(vx)+square(vy),norm=root(norm2);
+        if(norm.l*n<=1e-10)throw CheckFailure{"SINGULAR_MOUNT_TANGENT",i};
+        const I tangent_rate=signed_arc_rate(vx,vy,I(2)*mx.c[2],I(2)*my.c[2],norm2);
+        if(ph.mode==Mode::A){
+          angular_rate=magnitude(tangent_rate);
+          const auto k=I(ph.gear[i])*tangent_rate/norm;
+          below(k,1/r.limits.radius,"ACKERMANN_CURVATURE",i);
+          const double forward=down(1.-up(r.limits.track*.5*magnitude(k)));
+          if(forward<=0)throw CheckFailure{"WHEEL_FORWARD_SINGULARITY",i};
+          below(I(up(std::atan2(up(r.limits.wheelbase*.5*magnitude(k)),forward))),r.limits.steer_angle,"WHEEL_ANGLE",i);
+        }else if(std::abs(sample.bodies[i].oblique_angle)+up(magnitude(tangent_rate)*(b-a))>r.limits.steer_angle+2e-13){
+          throw CheckFailure{"OBLIQUE_ANGLE",i};
+        }
+      }else if(ph.kind==Kind::Motion){
+        angular_rate=magnitude((I(ph.heading1[i])-I(ph.heading0[i]))/I(n));
+        below(I(up(std::atan2(r.limits.wheelbase,r.limits.track))),r.limits.steer_angle,"SPIN_WHEEL_ANGLE",i);
+      }
+      const double turning=up(up(.5*std::hypot(f[2],f[3]))*angular_rate);
+      body_turn_rate=std::max(body_turn_rate,turning);
+      corner_rate=std::max(corner_rate,up(center_rate+turning));
+    }
+    const auto roundoff=reconstruction_padding(r,ph,j,station,sample,0.);
+    if(a==0. && b==1. && ph.kind==Kind::Motion && ph.mode!=Mode::S &&
+       std::all_of(p.yaw.begin(),p.yaw.end(),[&](double psi){return psi==p.yaw.front();})){
+      // The chord and the curve use the same Bernstein basis. The largest
+      // control-point residual bounds their separation over the whole piece.
+      const I dx=I(p.x.back())-I(p.x.front()),dy=I(p.y.back())-I(p.y.front());
+      double departure=0.;
+      for(int k=1;k<5;++k){
+        const auto u=I(k)/I(5);
+        const auto ex=I(p.x[k])-I(p.x.front())-u*dx,ey=I(p.y[k])-I(p.y.front())-u*dy;
+        departure=std::max(departure,up(std::hypot(magnitude(ex),magnitude(ey))));
+      }
+      const fwis_planning_core::Point2d half{.5*(p.x.back()-p.x.front()),.5*(p.y.back()-p.y.front())};
+      const Pose2d center{p.x.front()+half.x,p.y.front()+half.y,p.yaw.front()};
+      const auto pad=up(up(departure+up(body_turn_rate*.5))+roundoff);
+      if(map.rectangular_translation_clear(center,headings,r.vehicles.size(),half,pad))return {true,"CERTIFIED"};
+    }
+    const auto hit=map.check(sample.reference,headings.data(),r.vehicles.size(),up(up(corner_rate*(b-a)/2)+roundoff));
+    if(hit.reason==fwis_planning_core::CollisionReason::clear)return {true,"CERTIFIED"};
+    uncertain.vehicle=hit.first;
+  }catch(const std::domain_error& e){uncertain={e.what(),0};}
+   catch(const CheckFailure& e){uncertain=e;}
+  if(depth>=22)return failure(uncertain.reason,uncertain.vehicle);
+  const auto left=sweep_piece(r,map,ph,j,a,m,depth+1,deadline,cancel);
+  if(!left.executable)return left;
+  return sweep_piece(r,map,ph,j,m,b,depth+1,deadline,cancel);
+}
 struct IntervalAudit {
   const Request &r;
   const Phase &ph;
@@ -263,6 +342,8 @@ struct IntervalAudit {
   Clock::time_point deadline;
   const Cancel &cancel;
   std::size_t index;
+  bool spatial_proof=false;
+  double* time_ratio=nullptr;
   Audit result{true,"CERTIFIED",0,0,0,0};
   bool stopped() const {return Clock::now()>=deadline || (cancel&&cancel());}
   void fail(const std::string &why,std::size_t body,double a,double b) {
@@ -279,13 +360,23 @@ bool IntervalAudit::visit(std::size_t piece,double a,double b,double ta,double t
   const auto point=evaluate_phase(r,ph,tm*ph.duration);
   double head[3]{};
   for (std::size_t i=0;i<r.vehicles.size();++i) head[i]=point.bodies[i].pose.yaw;
-  const auto exact=map.check(point.reference,head,r.vehicles.size());
-  if(exact.reason!=fwis_planning_core::CollisionReason::clear) {
-    fail(map.reason(exact.reason),exact.first,normalized(a),normalized(b));
-    return false;
+  if(!spatial_proof){
+    const auto exact=map.check(point.reference,head,r.vehicles.size());
+    if(exact.reason!=fwis_planning_core::CollisionReason::clear) {
+      fail(map.reason(exact.reason),exact.first,normalized(a),normalized(b));
+      return false;
+    }
   }
   CheckFailure uncertainty{"CERTIFICATION_INCONCLUSIVE",0};
   try {
+    double ratio=0.;
+    auto timed=[&](I value,double limit,int order,const char* name,std::size_t vehicle){
+      below(value,limit,name,vehicle);
+      if(time_ratio){
+        const double fraction=magnitude(value)/limit;
+        ratio=std::max(ratio,order==1?fraction:order==2?std::sqrt(fraction):std::cbrt(fraction));
+      }
+    };
     const auto x=polynomial(p.x,a,b),y=polynomial(p.y,a,b),psi=polynomial(p.yaw,a,b);
     const auto law=time_derivatives(ta,tb,ph.cruise_ramp_fraction);
     const I T(ph.duration);
@@ -306,7 +397,7 @@ bool IntervalAudit::visit(std::size_t piece,double a,double b,double ta,double t
       if(l.cargo_center_speed>0 && ph.kind==Kind::Motion && ph.mode!=Mode::S){
         const auto cx=x+scale(sc.second,I(f[0]))-scale(sc.first,I(f[1]));
         const auto cy=y+scale(sc.first,I(f[0]))+scale(sc.second,I(f[1]));
-        below(root(square(cx.c[1])+square(cy.c[1]))*z.z1,l.cargo_center_speed,"CARGO_CENTER_SPEED",0);
+        timed(root(square(cx.c[1])+square(cy.c[1]))*z.z1,l.cargo_center_speed,1,"CARGO_CENTER_SPEED",0);
       }
     }
     for (std::size_t i=0;i<r.vehicles.size();++i) {
@@ -317,12 +408,12 @@ bool IntervalAudit::visit(std::size_t piece,double a,double b,double ta,double t
       if (ph.kind==Kind::Motion && ph.mode==Mode::S) {
         const auto angle=I(ph.heading1[i])-I(ph.heading0[i]);
         omega=angle*z.z1/I(n);
-        below(omega,l.spin_speed,"SPIN_SPEED",i);
-        below(angle*z.z2/I(n),l.spin_acceleration,"SPIN_ACCELERATION",i);
-        below(angle*z.z3/I(n),l.spin_jerk,"SPIN_JERK",i);
-        below(omega*I(up(.5*std::hypot(l.wheelbase,l.track))),l.wheel_speed,"WHEEL_SPEED",i);
+        timed(omega,l.spin_speed,1,"SPIN_SPEED",i);
+        timed(angle*z.z2/I(n),l.spin_acceleration,2,"SPIN_ACCELERATION",i);
+        timed(angle*z.z3/I(n),l.spin_jerk,3,"SPIN_JERK",i);
+        timed(omega*I(up(.5*std::hypot(l.wheelbase,l.track))),l.wheel_speed,1,"WHEEL_SPEED",i);
         const double spin_steer=std::atan2(l.wheelbase,l.track);
-        below(I(up(spin_steer)),l.steer_angle,"SPIN_WHEEL_ANGLE",i);
+        if(!spatial_proof)below(I(up(spin_steer)),l.steer_angle,"SPIN_WHEEL_ANGLE",i);
       } else if(ph.kind==Kind::Motion) {
         const auto tx=mx.c[1],ty=my.c[1],ax=I(2)*mx.c[2],ay=I(2)*my.c[2];
         const auto jx=I(6)*mx.c[3],jy=I(6)*my.c[3],sx=I(24)*mx.c[4],sy=I(24)*my.c[4];
@@ -334,23 +425,23 @@ bool IntervalAudit::visit(std::size_t piece,double a,double b,double ta,double t
         speed=norm*z.z1;
         const auto acceleration=dnorm*z1sq+norm*z.z2;
         const auto jerk=d2norm*z1cube+I(3)*dnorm*z.z1*z.z2+norm*z.z3;
-        below(speed,l.speed,"BODY_SPEED",i);
-        below(acceleration,l.acceleration,"PATH_ACCELERATION",i);
-        below(jerk,l.jerk,"PATH_JERK",i);
+        timed(speed,l.speed,1,"BODY_SPEED",i);
+        timed(acceleration,l.acceleration,2,"PATH_ACCELERATION",i);
+        timed(jerk,l.jerk,3,"PATH_JERK",i);
         const auto h1=signed_arc_rate(tx,ty,ax,ay,q);
         const auto h2=(tx*jy-ty*jx-I(2)*norm*dnorm*h1)/q;
         const auto h3=(ax*jy-ay*jx+tx*sy-ty*sx
             -I(2)*(square(dnorm)+norm*d2norm)*h1-I(4)*norm*dnorm*h2)/q;
         const auto tangent_w=h1*z.z1;
-        below(speed*tangent_w,l.lateral_acceleration,"LATERAL_ACCELERATION",i);
+        timed(speed*tangent_w,l.lateral_acceleration,2,"LATERAL_ACCELERATION",i);
 
         if (ph.mode==Mode::A) {
           omega=tangent_w;
-          below(omega,l.yaw_rate,"YAW_RATE",i);
-          if (l.yaw_acceleration>0) below(h2*z1sq+h1*z.z2,l.yaw_acceleration,"YAW_ACCELERATION",i);
-          if (l.yaw_jerk>0) below(h3*z1cube+I(3)*h2*z.z1*z.z2+h1*z.z3,l.yaw_jerk,"YAW_JERK",i);
+          timed(omega,l.yaw_rate,1,"YAW_RATE",i);
+          if (l.yaw_acceleration>0) timed(h2*z1sq+h1*z.z2,l.yaw_acceleration,2,"YAW_ACCELERATION",i);
+          if (l.yaw_jerk>0) timed(h3*z1cube+I(3)*h2*z.z1*z.z2+h1*z.z3,l.yaw_jerk,3,"YAW_JERK",i);
           const auto k=I(ph.gear[i])*h1/norm;
-          below(k,1/l.radius,"ACKERMANN_CURVATURE",i);
+          if(!spatial_proof)below(k,1/l.radius,"ACKERMANN_CURVATURE",i);
           const auto dk=(I(ph.gear[i])*h2-k*dnorm)/norm;
           const auto ddk=(I(ph.gear[i])*h3-I(2)*dk*dnorm-k*d2norm)/norm;
           const auto kdot=dk*z.z1,kddot=ddk*z1sq+dk*z.z2;
@@ -358,15 +449,15 @@ bool IntervalAudit::visit(std::size_t piece,double a,double b,double ta,double t
             const auto forward=I(1)-I(wy)*k,side=I(wx)*k;
             if (forward.l<=0) throw CheckFailure{"WHEEL_FORWARD_SINGULARITY",i};
             const auto steer=up(std::atan2(magnitude(side),forward.l));
-            below(I(steer),l.steer_angle,"WHEEL_ANGLE",i);
+            if(!spatial_proof)below(I(steer),l.steer_angle,"WHEEL_ANGLE",i);
             if(l.high_steer_speed>0 && steer>l.high_steer_angle)
-              below(speed,l.high_steer_speed,"HIGH_STEER_BODY_SPEED",i);
+              timed(speed,l.high_steer_speed,1,"HIGH_STEER_BODY_SPEED",i);
             const auto denom=square(forward)+square(side);
             const auto angle_k=I(wx)/denom;
             const auto ddenom=I(2)*(I(-wy)*forward+I(wx)*side);
-            below(angle_k*kdot,l.steer_rate,"STEER_RATE",i);
-            below(angle_k*kddot-angle_k*ddenom*square(kdot)/denom,l.steer_acceleration,"STEER_ACCELERATION",i);
-            below(speed*root(denom),l.wheel_speed,"WHEEL_SPEED",i);
+            timed(angle_k*kdot,l.steer_rate,1,"STEER_RATE",i);
+            timed(angle_k*kddot-angle_k*ddenom*square(kdot)/denom,l.steer_acceleration,2,"STEER_ACCELERATION",i);
+            timed(speed*root(denom),l.wheel_speed,1,"WHEEL_SPEED",i);
           }
         } else {
           // Physical steering in [-pi/2,+pi/2]. A projected tangent may be
@@ -375,18 +466,22 @@ bool IntervalAudit::visit(std::size_t piece,double a,double b,double ta,double t
           const double midangle=point.bodies[i].oblique_angle;
           const double span=up(magnitude(h1)*(b-a));
           // Mid-angle plus arc variation is conservative, including at zero speed.
-          if (std::abs(midangle)+span>l.steer_angle+2e-13) throw CheckFailure{"OBLIQUE_ANGLE",i};
+          if (!spatial_proof && std::abs(midangle)+span>l.steer_angle+2e-13) throw CheckFailure{"OBLIQUE_ANGLE",i};
           if(l.high_steer_speed>0 && std::abs(midangle)+span>l.high_steer_angle)
-            below(speed,l.high_steer_speed,"HIGH_STEER_BODY_SPEED",i);
-          below(tangent_w,l.steer_rate,"STEER_RATE",i);
-          below(h2*z1sq+h1*z.z2,l.steer_acceleration,"STEER_ACCELERATION",i);
-          below(speed,l.wheel_speed,"WHEEL_SPEED",i);
+            timed(speed,l.high_steer_speed,1,"HIGH_STEER_BODY_SPEED",i);
+          timed(tangent_w,l.steer_rate,1,"STEER_RATE",i);
+          timed(h2*z1sq+h1*z.z2,l.steer_acceleration,2,"STEER_ACCELERATION",i);
+          timed(speed,l.wheel_speed,1,"WHEEL_SPEED",i);
         }
       }
       const double rho=up(.5*std::hypot(f[2],f[3]));
       corner_rate=std::max(corner_rate,up(magnitude(speed)+rho*magnitude(omega)));
     }
-    const double eval_bound=reconstruction_padding(r,ph,piece,tm,point,map.polygon_radius());
+    if(spatial_proof){
+      if(time_ratio)*time_ratio=std::max(*time_ratio,ratio);
+      return true;
+    }
+    const double eval_bound=reconstruction_padding(r,ph,piece,progress_at(tm,ph.cruise_ramp_fraction),point,map.polygon_radius());
     const double pad=up(corner_rate*up((tb-ta)*ph.duration/2)+eval_bound);
     const auto sweep=map.check(point.reference,head,r.vehicles.size(),pad);
     if (sweep.reason==fwis_planning_core::CollisionReason::clear) return true;
@@ -452,8 +547,9 @@ bool constant(const Quintic &p) {
 }
 } // namespace
 
-Audit certify_polygon(const Request& r,const Plan& plan,const CargoPolygon& polygon,
-                      Clock::time_point deadline,const Cancel& cancel) {
+static Audit check_plan(const Request& r,const Plan& plan,const CargoPolygon& polygon,
+                        Clock::time_point deadline,const Cancel& cancel,SeedGeometry* geometry,
+                        const FormationCollision* shared_map,std::vector<double>* duration_bounds) {
   const auto n=r.vehicles.size();
   if (!r.grid || n<1 || n>Sample{}.bodies.size() || (n>1 && !r.cargo) ||
       (n==1 && (r.cargo || !polygon.empty() || r.vehicles[0][0]!=0 || r.vehicles[0][1]!=0)) ||
@@ -469,7 +565,10 @@ Audit certify_polygon(const Request& r,const Plan& plan,const CargoPolygon& poly
       !std::isfinite(l.yaw_acceleration)||l.yaw_acceleration<0||!std::isfinite(l.yaw_jerk)||l.yaw_jerk<0)
     return {false,"INVALID_LIMITS"};
   try {
-    const FormationCollision map(r,polygon);
+    std::optional<FormationCollision> own_map;
+    if(!shared_map)own_map.emplace(r,polygon);
+    const auto& map=shared_map?*shared_map:*own_map;
+    if(duration_bounds)duration_bounds->assign(plan.phases.size(),0.);
     double total=0,prepare=0;
     Sample prev_end,last_motion;
     last_motion.mode=Mode::A;
@@ -527,7 +626,7 @@ Audit certify_polygon(const Request& r,const Plan& plan,const CargoPolygon& poly
       if ((!idx&&!boundary(r.start,start,n)) || (idx && !same_pose(prev_end,start,n)))
         return {false,idx?"PHASE_JOIN":"START_ENDPOINT",idx};
       if (idx+1==plan.phases.size() && !boundary(r.goal,end,n)) return {false,"GOAL_ENDPOINT",idx};
-      for(const auto &s:{start,end}) {
+      if(!geometry)for(const auto &s:{start,end}) {
         double h[3]{};
         for(std::size_t i=0;i<n;++i) h[i]=s.bodies[i].pose.yaw;
         const auto hit=map.check(s.reference,h,n);
@@ -551,7 +650,8 @@ Audit certify_polygon(const Request& r,const Plan& plan,const CargoPolygon& poly
           return {false,"UNNECESSARY_INTERNAL_A_STOP",idx};
         prepare=0; last_motion=end; last_gear=ph.gear; have_motion=true;
       }
-      IntervalAudit audit{r,ph,map,deadline,cancel,idx};
+      double ratio=0.;
+      IntervalAudit audit{r,ph,map,deadline,cancel,idx,geometry!=nullptr,duration_bounds?&ratio:nullptr};
       const auto count=ph.pieces.size();
       auto left=inverse_clock(0.,ph.cruise_ramp_fraction);
       for(std::size_t j=0;j<count;++j) {
@@ -560,9 +660,55 @@ Audit certify_polygon(const Request& r,const Plan& plan,const CargoPolygon& poly
         left=right;
       }
       prev_end=end;
+      if(duration_bounds)(*duration_bounds)[idx]=ph.kind==Kind::Motion?
+        std::max(l.min_motion_duration,ph.duration*ratio):ph.duration;
     }
     return {true,"CERTIFIED"};
   } catch(const std::exception &e) {return {false,e.what()};}
+}
+Audit certify_polygon(const Request& r,const Plan& plan,const CargoPolygon& polygon,
+                      Clock::time_point deadline,const Cancel& cancel) {
+  return check_plan(r,plan,polygon,deadline,cancel,nullptr,nullptr,nullptr);
+}
+SeedGeometry::SeedGeometry(const Request& request):request_(request),map_(request,{},true) {}
+
+Audit SeedGeometry::sweep(const Phase& phase,Clock::time_point deadline,const Cancel& cancel) {
+  if(Clock::now()>=deadline || (cancel && cancel()))return {false,"CERTIFICATION_BUDGET"};
+  if(!request_.cargo || phase.pieces.empty())return {false,"INVALID_PHASE"};
+  for(const auto& p:phase.pieces)
+    if(!finite_coeff(p.x) || !finite_coeff(p.y) || !finite_coeff(p.yaw))return {false,"NONFINITE_COEFFICIENT"};
+  // Exact, request-local key. The two clocks may differ arbitrarily as long as
+  // they traverse the same complete station interval. S includes winding.
+  std::string key;
+  auto append=[&](const auto& array){
+    key.append(reinterpret_cast<const char*>(array.data()),sizeof(array[0])*array.size());
+  };
+  key.push_back(static_cast<char>(phase.kind)); key.push_back(static_cast<char>(phase.mode));
+  append(phase.gear);append(phase.heading0);append(phase.heading1);
+  for(const auto& p:phase.pieces){append(p.x);append(p.y);append(p.yaw);}
+  const auto found=phases_.find(key);
+  if(found!=phases_.end()){++hits_;return found->second;}
+  ++sweeps_;
+  Audit result{true,"CERTIFIED"};
+  try {
+    for(std::size_t j=0;j<phase.pieces.size() && result.executable;++j)
+      result=sweep_piece(request_,map_,phase,j,0.,1.,0,deadline,cancel);
+  }catch(const std::exception& e){result={false,e.what()};}
+  if(result.reason!="CERTIFICATION_BUDGET")phases_.emplace(std::move(key),result);
+  return result;
+}
+
+Audit SeedGeometry::check(const Request& r,const Plan& plan,Clock::time_point deadline,
+                         const Cancel& cancel,std::vector<double>* bounds) {
+  if(r.grid!=request_.grid || r.cargo!=request_.cargo || r.vehicles!=request_.vehicles ||
+     r.limits.radius!=request_.limits.radius || r.limits.steer_angle!=request_.limits.steer_angle ||
+     r.limits.wheelbase!=request_.limits.wheelbase || r.limits.track!=request_.limits.track)
+    throw std::invalid_argument("seed geometry belongs to a different layout or map");
+  for(std::size_t i=0;i<plan.phases.size();++i){
+    auto proof=sweep(plan.phases[i],deadline,cancel);
+    if(!proof.executable){proof.phase=i;return proof;}
+  }
+  return check_plan(r,plan,{},deadline,cancel,this,&map_,bounds);
 }
 Audit certify(const Request& r,const Plan& plan,Clock::time_point deadline,const Cancel& cancel) {
   return certify_polygon(r,plan,{},deadline,cancel);

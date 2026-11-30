@@ -8,7 +8,7 @@ import yaml
 
 def rviz_config(description, directory, scene, task, *, tracking_dashboard=False, show_corridor=False,
                 show_cargo_trace=True, interactive=False, assembly=False, experiment_id="",
-                config_path=None):
+                config_path=None, workbench=False):
     vehicles = scene.spawn_poses(task)
     count = len(vehicles)
     blade = task == "blade_pair"
@@ -48,21 +48,23 @@ def rviz_config(description, directory, scene, task, *, tracking_dashboard=False
                 "Class": "rviz_default_plugins/MarkerArray", "Name": "Convex corridor guide",
                 "Enabled": True, "Topic": {"Value": "/formation/convex_corridor_guide", **qos},
             })
-        if interactive or blade:
-            manager["Displays"].append({
-                "Class": "rviz_default_plugins/MarkerArray", "Name": "编队起终点",
-                "Enabled": True, "Topic": {"Value": "/formation/interactive_endpoints", **qos},
-            })
-        if interactive:
-            tool_qos = {**qos, "Durability Policy": "Volatile"}
-            manager.setdefault("Tools", []).extend([
-                {"Class": "rviz_default_plugins/SetInitialPose", "Topic": {"Value": "/initialpose", **tool_qos}},
-                {"Class": "rviz_default_plugins/SetGoal", "Topic": {"Value": "/move_base_simple/goal", **tool_qos}},
-            ])
-        if interactive or assembly or blade:
-            data.setdefault("Panels", []).append({"Class": "fwis_rviz_plugins/PlanningPanel", "Name": "规划与执行"})
     else:
         paths = [("Single-vehicle plan", "/plan/path", "36; 127; 176")]
+    if interactive or blade:
+        manager["Displays"].append({
+            "Class": "rviz_default_plugins/MarkerArray", "Name": "起终点与车位",
+            "Enabled": True, "Topic": {"Value": "/formation/interactive_endpoints", **qos},
+        })
+    if interactive:
+        tool_qos = {**qos, "Durability Policy": "Volatile"}
+        start = "/coptrans/operator/start_pose" if workbench else "/initialpose"
+        goal = "/coptrans/operator/goal_pose" if workbench else "/move_base_simple/goal"
+        manager.setdefault("Tools", []).extend([
+            {"Class": "rviz_default_plugins/SetInitialPose", "Topic": {"Value": start, **tool_qos}},
+            {"Class": "rviz_default_plugins/SetGoal", "Topic": {"Value": goal, **tool_qos}},
+        ])
+    if interactive or assembly or blade:
+        data.setdefault("Panels", []).append({"Class": "fwis_rviz_plugins/PlanningPanel", "Name": "规划与执行"})
     for name, topic, color in paths:
         manager["Displays"].append({
             "Class": "rviz_default_plugins/Path", "Name": name, "Enabled": True,

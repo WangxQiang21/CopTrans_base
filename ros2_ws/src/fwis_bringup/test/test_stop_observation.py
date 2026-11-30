@@ -32,6 +32,8 @@ def runner(monkeypatch, *, interactive=False):
     r.plan_started, r.arm_stamp, r.plan_wall = 1., None, .2
     r.config, r.plan_keys = {"observation_s": 1.2}, {1: (1, 0)}
     r.result = r.end_wall = r.final_observation = r.native_cancel = None
+    r.assembly = r.workbench = None
+    r.ui_enabled = interactive
     r.phase, r.interactive, r.solver_outcome, r.solver_elapsed_s = "running", interactive, "verified", .2
     r.now = lambda: clock.ros
     r.get_logger = lambda: SimpleNamespace(info=lambda *_: None)

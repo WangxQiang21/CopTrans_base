@@ -82,6 +82,10 @@ const char * reason_name(CollisionReason reason) noexcept
 
 CollisionKernel::CollisionKernel(
   const GridSnapshot & grid, std::vector<Footprint> vehicles, std::optional<Footprint> cargo)
+: CollisionKernel(grid, std::move(vehicles), cargo, false) {}
+
+CollisionKernel::CollisionKernel(const GridSnapshot & grid, std::vector<Footprint> vehicles,
+  std::optional<Footprint> cargo, bool use_rigid_layout)
 : resolution_(grid.resolution()), origin_x_(grid.origin().x), origin_y_(grid.origin().y),
   right_(origin_x_ + grid.width() * resolution_), top_(origin_y_ + grid.height() * resolution_),
   vehicles_(std::move(vehicles)), cargo_(cargo), occupied_columns_(grid.height()),
@@ -96,6 +100,31 @@ CollisionKernel::CollisionKernel(
   }
   if (cargo_) {
     validate_shape(*cargo_);
+  }
+  if (use_rigid_layout && vehicles_.size() <= 3) {
+    // Inflating a rectangle by p on each side increases its corner radius by
+    // at most sqrt(2)*p. The cargo's inscribed clearance grows by p instead.
+    const double diagonal = std::sqrt(2.);
+    double scale = 1. + std::abs(origin_x_) + std::abs(origin_y_) + std::abs(right_) + std::abs(top_);
+    for (const auto & f : vehicles_) for (double x : f) scale += std::abs(x);
+    if (cargo_) for (double x : *cargo_) scale += std::abs(x);
+    const double guard = 256 * std::numeric_limits<double>::epsilon() * scale;
+    contained_until_.resize(vehicles_.size(), -1.);
+    separated_until_.resize(vehicles_.size()*vehicles_.size(), -1.);
+    for (std::size_t i=0; i<vehicles_.size(); ++i) {
+      const auto & f = vehicles_[i];
+      const double radius = .5 * std::hypot(f[2], f[3]);
+      if (cargo_) {
+        const auto & c = *cargo_;
+        const auto clearance = std::min(.5*c[2]-std::abs(f[0]-c[0]), .5*c[3]-std::abs(f[1]-c[1]));
+        contained_until_[i] = (clearance-radius-guard)/(diagonal-1.);
+      }
+      for (std::size_t j=0; j<i; ++j) {
+        const auto & g = vehicles_[j];
+        const auto gap = std::hypot(f[0]-g[0],f[1]-g[1])-radius-.5*std::hypot(g[2],g[3]);
+        separated_until_[j*vehicles_.size()+i] = (gap-guard)/(2.*diagonal);
+      }
+    }
   }
   for (std::size_t row = 0; row < grid.height(); ++row) {
     auto & columns = occupied_columns_[row];
@@ -134,7 +163,8 @@ bool CollisionKernel::overlap(const Rectangle & first, const Rectangle & second,
   return true;
 }
 
-bool CollisionKernel::map_clear(const Rectangle & pose, const Footprint & shape, double padding) const
+template<bool moving>
+bool CollisionKernel::map_clear(const Rectangle & pose, const Footprint & shape, double padding, Point2d travel) const
 {
   // Map and vehicle-pair extents use the same operation order as their
   // respective Python checks, including rejection of contact at map edges.
@@ -142,8 +172,8 @@ bool CollisionKernel::map_clear(const Rectangle & pose, const Footprint & shape,
   const double hw = (shape[3] + 2.0 * padding) / 2.0;
   const double abs_c = std::abs(pose.c);
   const double abs_s = std::abs(pose.s);
-  const double rx = hl * abs_c + hw * abs_s;
-  const double ry = hl * abs_s + hw * abs_c;
+  double rx = hl * abs_c + hw * abs_s, ry = hl * abs_s + hw * abs_c;
+  if constexpr(moving){rx+=std::abs(travel.x);ry+=std::abs(travel.y);}
   if (!std::isfinite(rx) || !std::isfinite(ry) ||
     pose.x - rx - origin_x_ <= 0.0 || pose.y - ry - origin_y_ <= 0.0 ||
     right_ - pose.x - rx <= 0.0 || top_ - pose.y - ry <= 0.0)
@@ -163,6 +193,15 @@ bool CollisionKernel::map_clear(const Rectangle & pose, const Footprint & shape,
   const auto last_row = bounded_index(pose.y + ry, origin_y_, 1.0, centers_y_.size());
   const double cell_half = resolution_ / 2.0;
   const double pad = cell_half * (abs_c + abs_s);
+  double along=hl+pad, across=hw+pad, normal_reach=0.;
+  if constexpr(moving){
+    const double longitudinal=std::abs(pose.c*travel.x+pose.s*travel.y);
+    const double lateral=std::abs(-pose.s*travel.x+pose.c*travel.y);
+    along+=longitudinal;across+=lateral;
+    // The convex hull of the two endpoint rectangles has one extra separating
+    // axis perpendicular to travel. Static queries keep their four original axes.
+    normal_reach=hl*lateral+hw*longitudinal+cell_half*(std::abs(travel.x)+std::abs(travel.y));
+  }
   for (auto row = first_row; row <= last_row; ++row) {
     const double dy = centers_y_[row] - pose.y;
     if (std::abs(dy) > cell_half + ry) {
@@ -174,8 +213,9 @@ bool CollisionKernel::map_clear(const Rectangle & pose, const Footprint & shape,
     {
       const double dx = centers_x_[*col] - pose.x;
       if (std::abs(dx) <= cell_half + rx &&
-        std::abs(dx * pose.c + dy * pose.s) <= hl + pad &&
-        std::abs(-dx * pose.s + dy * pose.c) <= hw + pad)
+        std::abs(dx * pose.c + dy * pose.s) <= along &&
+        std::abs(-dx * pose.s + dy * pose.c) <= across &&
+        (!moving || std::abs(dy*travel.x-dx*travel.y) <= normal_reach))
       {
         return false;
       }
@@ -186,6 +226,20 @@ bool CollisionKernel::map_clear(const Rectangle & pose, const Footprint & shape,
 
 CollisionResult CollisionKernel::check(
   Pose2d reference, const double * headings, std::size_t count, double padding_m) const
+{
+  return check_rectangles<false>(reference,headings,count,{},padding_m);
+}
+
+CollisionResult CollisionKernel::check_translation(
+  Pose2d reference, const double * headings, std::size_t count, Point2d travel, double padding_m) const
+{
+  if(!std::isfinite(travel.x) || !std::isfinite(travel.y))throw std::invalid_argument("nonfinite translation");
+  return check_rectangles<true>(reference,headings,count,travel,padding_m);
+}
+
+template<bool moving>
+CollisionResult CollisionKernel::check_rectangles(
+  Pose2d reference, const double * headings, std::size_t count, Point2d travel, double padding_m) const
 {
   if (headings == nullptr || count != vehicles_.size()) {
     throw std::invalid_argument("one heading is required per vehicle");
@@ -216,15 +270,16 @@ CollisionResult CollisionKernel::check(
     ++result.map_queries;
     const auto cargo = place(*cargo_, transform, reference.yaw);
     if (!std::isfinite(cargo.x) || !std::isfinite(cargo.y) ||
-      !map_clear(cargo, *cargo_, padding_m))
+      !map_clear<moving>(cargo, *cargo_, padding_m,travel))
     {
       result.reason = CollisionReason::cargo_map;
       return result;
     }
   }
   for (std::size_t i = 0; i < count; ++i) {
+    if (!contained_until_.empty() && padding_m < contained_until_[i]) continue;
     ++result.map_queries;
-    if (!map_clear(poses[i], vehicles_[i], padding_m)) {
+    if (!map_clear<moving>(poses[i], vehicles_[i], padding_m,travel)) {
       result.reason = CollisionReason::vehicle_map;
       result.first = i;
       return result;
@@ -232,6 +287,7 @@ CollisionResult CollisionKernel::check(
   }
   for (std::size_t i = 0; i < count; ++i) {
     for (std::size_t j = i + 1; j < count; ++j) {
+      if (!separated_until_.empty() && padding_m < separated_until_[i*count+j]) continue;
       ++result.pair_queries;
       if (overlap(poses[i], poses[j], padding_m)) {
         result.reason = CollisionReason::vehicle_pair;

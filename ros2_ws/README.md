@@ -6,11 +6,11 @@
 
 ```bash
 cd /home/wq/Whut/CopTrans_base
-./scripts/test.sh
-./scripts/test.sh --task multi --formation wedge
-./scripts/test.sh --task multi --experiment full_route --scenario factory_indoor_01
-./scripts/test.sh --scenario port_01 --planner-backend hybrid_astar
-./scripts/test.sh --task multi --controller-backend pid --record on
+bash test --task single
+bash test --task multi --formation wedge
+bash test --task multi --experiment full_route --scenario factory_indoor_01
+bash test --scenario port_01 --planner-backend hybrid_astar
+bash test --task multi --controller-backend pid --record on
 ```
 
 默认在室内厂房跑单车 State Lattice 短弯，使用优化配置和 C++ 非线性反馈跟踪。多车默认使用楔形队形与 `uniform_v02` 组合运动搜索，启用原生前沿、凸走廊和共同时间轴。标准档的规划线速度上限为单车 0.60 m/s、三车带货每车 0.50 m/s。每次仿真同时打开 Gazebo 和 RViz2，固定用例结束后保留两窗五秒。按 Ctrl+C 可结束本次测试。
@@ -199,7 +199,7 @@ python3 src/fwis_bringup/test/probe_scene_plan.py factory_indoor_01 formation --
 
 ```bash
 cd /home/wq/Whut/CopTrans_base
-./scripts/interactive.sh
+bash test --task multi --interactive
 ```
 
 脚本自动启动 Gazebo 和 RViz。已有最新 ROS 2 构建时可加 `--no-build`。默认使用室内厂房、`uniform_v02` 的 C++ 搜索、凸走廊、共同 jerk 时间轴和 C++ 跟踪器。

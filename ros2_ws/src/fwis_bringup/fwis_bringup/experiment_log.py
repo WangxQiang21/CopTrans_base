@@ -108,7 +108,7 @@ def collect(spool, destination, *, final=False):
 
     for name in ("result.yaml", "selected_endpoints.yaml", "resolved_config.yaml", "environment.txt", "command.txt",
                  "planner_parameters.yaml", "controller_parameters.yaml", "scene/body_twist_parameters.yaml",
-                 "scene/map.yaml", "scene/scene_meta.yaml"):
+                 "scene/map.yaml", "scene/scene_meta.yaml", "workbench_setup.yaml", "assembly_snapshot.yaml"):
         persist(name, essential=True)
     map_digest = _digest_file(spool / "scene" / "map.pgm")
     scene_digest = _digest_file(spool / "scene" / "scene_meta.yaml")
@@ -227,7 +227,9 @@ def retest_route(root, experiment_id):
 
 def replay_config(root, experiment_id):
     directory, manifest, config = _archived_experiment(root, experiment_id)
-    if config.get("interactive"):
+    if config.get("workbench"):
+        config["workbench_setup"] = read_config(directory / "workbench_setup.yaml")
+    elif config.get("interactive"):
         config["replay_endpoints"] = {key: manifest[key] for key in ("start", "goal")}
     else:
         config.update(start=manifest["start"], goal=manifest["goal"])

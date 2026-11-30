@@ -67,7 +67,7 @@ Phase translation_spline(const Route& route,double yaw,int spans){
 
 Audit timed_audit(const Request& r,const Plan& plan,const Run& run,double& seconds){
   const auto start=Clock::now();
-  auto audit=certify(r,plan,run.end,run.cancel);
+  auto audit=run.check(r,plan);
   seconds+=std::chrono::duration<double>(Clock::now()-start).count();
   return audit;
 }
@@ -260,6 +260,15 @@ Plan choose_channel_gears(const Request& r,const Plan& source,const Run& run){
   std::vector<std::vector<Label>> layers;
   Sample initial;initial.reference=r.start.reference;
   for(std::size_t v=0;v<3;++v)initial.bodies[v].pose.yaw=r.start.heading[v];
+  auto turns_clear=[&](const Plan& link,std::size_t first){
+    if(!run.geometry)return true;
+    for(std::size_t k=first;k<link.phases.size();++k){
+      const auto& ph=link.phases[k];
+      if(ph.kind==Kind::Motion && ph.mode==Mode::S &&
+         !run.geometry->sweep(ph,run.end,run.cancel).executable)return false;
+    }
+    return true;
+  };
   for(const auto& original:source.phases){
     if(run.stop())return source;
     if(original.kind!=Kind::Motion || original.mode==Mode::S)continue;
@@ -273,6 +282,7 @@ Plan choose_channel_gears(const Request& r,const Plan& source,const Run& run){
         motion.gear[v]*=-1;
         if(motion.mode==Mode::O)motion.heading0[v]=motion.heading1[v]=original.heading0[v]+pi;
       }
+      if(run.geometry && !run.geometry->sweep(motion,run.end,run.cancel).executable)continue;
       const auto first=evaluate_phase(r,motion,0.);
       Headings headings{};
       for(int v=0;v<3;++v)headings[v]=first.bodies[v].pose.yaw;
@@ -286,13 +296,15 @@ Plan choose_channel_gears(const Request& r,const Plan& source,const Run& run){
           const auto& prev=layers.back()[j];link.phases.push_back(prev.motion);
           rest=prev.end;cost=prev.cost-prev.motion.duration;
         }
+        const auto join_begin=link.phases.size();
         match_headings(r,link,rest,headings,motion.mode==Mode::A);
         append_motion(r,link,motion);
         cost+=duration(link);
-        if(cost<label.cost){label.cost=cost;label.parent=j;}
+        if(cost<label.cost && turns_clear(link,join_begin)){label.cost=cost;label.parent=j;}
       }
-      layer.push_back(std::move(label));
+      if(std::isfinite(label.cost))layer.push_back(std::move(label));
     }
+    if(layer.empty())return {};
     layers.push_back(std::move(layer));
   }
   if(layers.empty())return source;
@@ -302,15 +314,29 @@ Plan choose_channel_gears(const Request& r,const Plan& source,const Run& run){
       align?r.goal.reference.yaw:rest.bodies[v].pose.yaw;
     return target;
   };
-  int best=0;
+  int best=-1;
+  Headings best_target{};
+  bool aligned_best=false;
   double lowest=std::numeric_limits<double>::infinity();
   for(std::size_t i=0;i<layers.back().size();++i){
     const auto& label=layers.back()[i];
     auto rest=label.end;Plan tail{{label.motion}};
-    match_headings(r,tail,rest,goal_headings(rest,r.align_terminal_chassis));
+    auto target=goal_headings(rest,r.align_terminal_chassis);
+    match_headings(r,tail,rest,target);
+    bool aligned=turns_clear(tail,1);
+    if(!aligned){
+      if(!r.align_terminal_chassis)continue;
+      rest=label.end;tail.phases.resize(1);
+      target=goal_headings(rest,false);
+      match_headings(r,tail,rest,target);
+      if(!turns_clear(tail,1))continue;
+    }
     const double cost=label.cost+duration(tail)-label.motion.duration;
-    if(cost<lowest){lowest=cost;best=int(i);}
+    if(best<0 || (aligned && !aligned_best) || (aligned==aligned_best && cost<lowest)){
+      lowest=cost;best=int(i);best_target=target;aligned_best=aligned;
+    }
   }
+  if(best<0)return {};
   std::vector<int> motion_indices(layers.size());
   for(std::size_t i=layers.size();i-->0;){
     motion_indices[i]=best;best=layers[i][best].parent;
@@ -324,7 +350,7 @@ Plan choose_channel_gears(const Request& r,const Plan& source,const Run& run){
     match_headings(r,plan,rest,headings,label.motion.mode==Mode::A);append_motion(r,plan,label.motion);
     rest=label.end;
   }
-  match_headings(r,plan,rest,goal_headings(rest,false));
+  match_headings(r,plan,rest,best_target);
   return plan;
 }
 
@@ -732,10 +758,6 @@ bool moving_turn(const Request& r,const std::vector<channel_repair::Box>& boxes,
 
 std::optional<Plan> search_formation_channel(const Request& r,const Run& run,Result& result,Clock::time_point& first_proof){
   const auto stopped=[&](){return run.stop();};
-  // A pivot about F requires a nonzero admissible Ackermann radius for
-  // every mount. Other formations still have the ordinary joint search.
-  for(const auto& car:r.vehicles)
-    if(std::hypot(car[0],car[1])<r.limits.radius+1e-8)return {};
   const auto boxes=channel_repair::rectangles(*r.grid,stopped);
   if(boxes.empty())return {};
   for(const auto& [angles,step]:{std::pair<int,double>{4,.20},{16,.15},{72,.10}}){
@@ -745,47 +767,73 @@ std::optional<Plan> search_formation_channel(const Request& r,const Run& run,Res
     double proof_s=0.;
     std::string status="NO_CHANNEL";
     std::optional<Plan> solution;
-    if(path.size()>=2 && !stopped()){
-      PolicyScore best;
+    auto realize=[&](){
+      bool best_aligned=false;
+      std::optional<PolicyScore> best_rank;
       for(bool smooth:{false,true}){
         // Retain a ranked, certified incumbent while rounding corners. If
         // refinement expires it cannot evict an executable segmented plan.
         const auto now=Clock::now();
-        const Run trial{solution?now+(run.end-now)/2:run.end,run.cancel};
+        const Run trial=run.until(solution?now+(run.end-now)/2:run.end);
         auto candidate=realize_channel(r,path,trial,smooth,proof_s);
         auto optimized=choose_channel_gears(r,candidate,trial);
         for(Plan* variant:{&optimized,&candidate}){
           if(trial.stop())break;
+          if(variant->phases.empty())continue;
           const auto audit=timed_audit(r,*variant,trial,proof_s);
           if(audit.executable){
             if(first_proof==Clock::time_point{})first_proof=Clock::now();
-            try{
-              auto rank=score_policy(r,*variant,trial.end,trial.cancel);
-              if(!solution || rank.better_than(best)){best=rank;solution=std::move(*variant);}
-            }catch(const std::runtime_error&){if(!trial.stop())throw;}
-            break;
+            Result complete;complete.plan=std::move(*variant);
+            if(r.align_terminal_chassis)align_terminal(r,trial,complete);
+            const bool aligned=!r.align_terminal_chassis || complete.terminal_alignment=="aligned" ||
+                               complete.terminal_alignment=="already_aligned";
+            if(!solution || (aligned && !best_aligned)){
+              best_aligned=aligned;best_rank.reset();solution=std::move(complete.plan);
+            }else if(aligned==best_aligned){
+              // Rank the entire mission, including the final chassis alignment.
+              // Keep the certified incumbent if the soft-cost budget expires.
+              try{
+                if(!best_rank)best_rank=score_policy(r,*solution,trial.end,trial.cancel);
+                auto rank=score_policy(r,*complete.plan,trial.end,trial.cancel);
+                if(rank.better_than(*best_rank)){best_rank=rank;solution=std::move(complete.plan);}
+              }catch(const std::runtime_error&){if(!trial.stop())throw;}
+            }
+            continue;
           }
           status=audit.reason+"@"+std::to_string(audit.phase);
         }
         if(!solution)result.trace.push_back("FORMATION_LATTICE_"+std::to_string(angles)+
           (smooth?":SPLINE:":":SEGMENTS:")+status+":duration_s="+std::to_string(duration(candidate)));
       }
+    };
+    if(path.size()>=2 && !stopped()){
+      realize();
+      // A cargo-only passage can force a side chassis into a wall for every
+      // gear branch. Seek a different guide clear for arbitrary chassis yaw.
+      if(!solution && !stopped()){
+        path=formation_channel(r,boxes,angles,step,stopped,ChannelEnvelope::AnyChassisHeading);
+        if(path.size()>=2)realize();
+      }
+    }
+    if(!solution && angles==72 && !stopped()){
+      path=formation_channel(r,boxes,angles,step,stopped,ChannelEnvelope::TightCargo);
+      if(path.size()>=2)realize();
     }
     if(solution && !stopped()){
       const auto previous=duration(*solution);
       const auto polish_end=std::min(run.end,Clock::now()+std::chrono::milliseconds(2600));
-      refine_cruise(r,boxes,{polish_end,run.cancel},*solution,proof_s);
+      refine_cruise(r,boxes,run.until(polish_end),*solution,proof_s);
       const auto turn_end=std::min(run.end-(run.end-Clock::now())/8,
                                   Clock::now()+std::chrono::milliseconds(1500));
       const auto join=aisle_join(*solution,r.limits.radius,path);
-      bool cruising=moving_turn(r,boxes,path,{turn_end,run.cancel},*solution,proof_s);
+      bool cruising=moving_turn(r,boxes,path,run.until(turn_end),*solution,proof_s);
       // The start-anchored yaw bins can pick an unnecessarily long turn
       // when the measured start yaw changes slightly. Keep that certified
       // fallback and try a different angular discretization.
       if(!cruising && std::abs(path.back().yaw-path.front().yaw)>pi){
         const auto retry_end=std::min(run.end-(run.end-Clock::now())/8,
                                       Clock::now()+std::chrono::milliseconds(1900));
-        const Run retry{retry_end,run.cancel};
+        const Run retry=run.until(retry_end);
         auto alternate=formation_channel_on_goal_grid(r,boxes,angles,step,[&](){return retry.stop();});
         if(alternate.size()>=2 && std::abs(alternate.back().yaw-alternate.front().yaw)<=pi)
           cruising=moving_turn(r,boxes,alternate,retry,*solution,proof_s,true);
@@ -794,7 +842,7 @@ std::optional<Plan> search_formation_channel(const Request& r,const Run& run,Res
       if(cruising)result.trace.push_back("CERTIFIED_MOVING_CARGO_TURN");
       if(join && !stopped() && std::any_of(solution->phases.begin(),solution->phases.end(),
           [](const Phase& phase){return phase.kind==Kind::Motion && phase.mode!=Mode::A;})){
-        const Run local{std::min(run.end-(run.end-Clock::now())/8,Clock::now()+std::chrono::milliseconds(420)),run.cancel};
+        const auto local=run.until(std::min(run.end-(run.end-Clock::now())/8,Clock::now()+std::chrono::milliseconds(420)));
         if(aisle_cruise(r,boxes,*join,angles,step,local,*solution,proof_s))
           result.trace.push_back("CERTIFIED_C3_AISLE_CRUISE");
       }

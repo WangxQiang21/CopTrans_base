@@ -43,12 +43,12 @@
 ```bash
 source /opt/ros/humble/setup.bash
 source ros2_ws/install/setup.bash
-./scripts/test.sh --task single --scenario factory_indoor_01 --experiment short_turn --no-build
-./scripts/test.sh --task single --scenario factory_indoor_01 --experiment short_straight --no-build
-./scripts/test.sh --task single --scenario factory_indoor_01 --experiment full_route --no-build
-./scripts/test.sh --task single --scenario factory_indoor_01 --experiment short_turn --controller-backend pid --no-build
-./scripts/test.sh --task multi --scenario factory_indoor_01 --experiment short_turn --no-build
-./scripts/test.sh --task multi --scenario factory_indoor_01 --experiment full_route --no-build
+bash test --task single --scenario factory_indoor_01 --experiment short_turn --no-build
+bash test --task single --scenario factory_indoor_01 --experiment short_straight --no-build
+bash test --task single --scenario factory_indoor_01 --experiment full_route --no-build
+bash test --task single --scenario factory_indoor_01 --experiment short_turn --controller-backend pid --no-build
+bash test --task multi --scenario factory_indoor_01 --experiment short_turn --no-build
+bash test --task multi --scenario factory_indoor_01 --experiment full_route --no-build
 ```
 
 用 `capture.py` 包裹试验时记录 DDS 交付、事件单调时钟和资源采样。`summarize.py` 可索引同一版本的多个运行目录。三车短弯纯内核回放用固定的存档、配置和模型，默认 5 次预热和 30 次正式样本。优化 overlay 可用同一命令及同一存档，支持时追加 `--base-only --reuse`。闭环测量另外涵盖消息、控制跟踪和仿真时钟。

@@ -81,6 +81,8 @@ struct Sample {
 // Single A ignores reference yaw polynomial; reference yaw equals its body's tangent heading.
 // A stationary single S keeps reference XY only and follows the spinning body in reference yaw.
 Sample evaluate_phase(const Request&, const Phase&, double seconds);
+// Spatial pose, tangent and steering at normalized phase progress, independent of the clock.
+Sample evaluate_geometry(const Request&, const Phase&, double station);
 Sample evaluate(const Request&, const Plan&, double seconds);
 double duration(const Plan&);
 struct Audit {
@@ -128,4 +130,7 @@ Result solve(const Request&, Clock::time_point deadline, const Cancel& cancel = 
 // Single vehicle driving to a stationary cargo mount. The complete path,
 // including final chassis alignment, is certified against the input request.
 Result solve_docking(const Request&, Clock::time_point deadline);
+// Try a certified Ackermann tangent-graph approach to a stationary mount.
+// An empty result leaves nonlinear docking approaches available to the caller.
+Result solve_docking_graph(const Request&, Clock::time_point deadline);
 } // namespace fwis_hybrid_joint

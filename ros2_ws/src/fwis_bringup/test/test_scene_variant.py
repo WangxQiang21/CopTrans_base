@@ -13,7 +13,7 @@ REGISTRY = ROOT / "ros2_ws/src/fwis_bringup/config/test_defaults.yaml"
 
 def dry_run(*args):
     return subprocess.run(
-        ["bash", str(ROOT / "scripts/test.sh"), "--dry-run", *args],
+        ["bash", str(ROOT / "test"), "--dry-run", *args],
         cwd=ROOT, check=False, capture_output=True, text=True,
     )
 
@@ -90,7 +90,7 @@ def test_interactive_entry_gets_the_same_optimized_defaults():
     assert default["scene_variant"] == "cts_assembly"
     assert "replay_endpoints" not in default
     process = subprocess.run(
-        ["bash", str(ROOT / "scripts/interactive.sh"), "--dry-run"],
+        ["bash", str(ROOT / "test"), "--task", "multi", "--interactive", "--dry-run"],
         cwd=ROOT, check=True, capture_output=True, text=True,
     )
     config = yaml.safe_load(process.stdout)

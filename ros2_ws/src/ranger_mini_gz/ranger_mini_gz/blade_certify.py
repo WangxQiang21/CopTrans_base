@@ -155,6 +155,18 @@ class BladeCertifier:
     def check_pose(self, cargo_pose, vehicle_yaws=None, *, margin_m=0.):
         return bool(self.check_poses(cargo_pose, vehicle_yaws, margin_m=margin_m)[0])
 
+    def minimum_clearances(self, cargo, yaws):
+        """Minimum road or grid clearance for each complete transport pose."""
+        _, gaps = self._geometry(cargo, yaws, None)
+        return gaps.min(axis=(1, 2))
+
+    def screening_region(self, margin):
+        """Precomputed inset for fast sampling before continuous certification."""
+        region = sg.intersection_all([space.polygon.buffer(-margin, quad_segs=4)
+                                      for space in self._spaces])
+        sg.prepare(region)
+        return region
+
     def _geometry(self, cargo, yaws, centers):
         footprints = self.footprints(cargo, yaws, centers)
         covered = np.stack([space.covers(footprints) for space in self._spaces], axis=1)

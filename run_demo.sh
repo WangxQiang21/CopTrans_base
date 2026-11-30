@@ -3,8 +3,8 @@ set -euo pipefail
 
 demo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 case "${1:-}" in
-  "") exec "$demo_dir/scripts/interactive.sh" ;;
-  --ros2) shift; exec "$demo_dir/scripts/interactive.sh" "$@" ;;
+  "") exec bash "$demo_dir/test" --task multi --interactive --experiment full_route ;;
+  --ros2) shift; exec bash "$demo_dir/test" --task multi --interactive --experiment full_route "$@" ;;
   --ros1) shift ;;
 esac
 

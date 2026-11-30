@@ -87,10 +87,17 @@ buildings:
   width_m: 5.8
   depth_m: 6.4
   gap_m: 3.0
+  # The ground-floor facades parallel the two inside kerbs of the first bend.
+  corner_workshop:
+    replaces: [2, 0]
+    bounds: [34.173, 25.427, 40.573, 31.227]
+    height_m: 4.6
   rows:
     - [39.9, 18.575, 6, 18.575]
     - [6, 25.425, 32.5, 25.425]
-    - [40.575, 25.425, 40.575, 46.575]
+    - [40.575, 25.425, 40.575, 34.225]
+    # Upper inside house ends beside the north kerb and follows the east kerb.
+    - [40.573, 40.573, 40.573, 46.773]
     - [32.5, 46.575, 6, 46.575]
     - [6, 53.425, 39.9, 53.425]
     - [47.425, 52, 47.425, 20]

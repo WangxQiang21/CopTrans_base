@@ -595,7 +595,7 @@ std::optional<Plan> retime_channel(const Request& r,const HJProblem& graph,const
   if(cap<r.limits.min_motion_duration)return {};
   auto test=[&](double trial){
     motion.duration=trial;
-    return certify(r,plan,run.end,run.cancel);
+    return run.check(r,plan);
   };
   double hi=std::min(motion.duration,cap),lo=r.limits.min_motion_duration;
   auto proof=test(hi);
@@ -615,6 +615,7 @@ std::optional<Plan> retime_channel(const Request& r,const HJProblem& graph,const
     if(test(middle).executable)hi=middle;else lo=middle;
   }
   motion.duration=hi;
+  if(run.geometry && !certify(r,plan,run.end,run.cancel).executable)return {};
   return plan;
 }
 // Retime a multi-phase seed without moving its channel or any mode boundary.
@@ -626,9 +627,12 @@ std::optional<Plan> retime_mixed_channel(const Request& r,const HJProblem& graph
   for(int attempt=0;attempt<16 && !run.stop();++attempt){
     const double total=duration(plan);
     if(total>r.task_duration_cap){status="TASK_TIME_CONSTRAINT";return {};}
-    const auto audit=certify(r,plan,run.end,run.cancel);
+    const auto audit=run.check(r,plan);
     status=audit.reason+"@"+std::to_string(audit.phase)+"/"+std::to_string(.5*(audit.u0+audit.u1));
-    if(audit.executable){first_proof=Clock::now();return plan;}
+    if(audit.executable){
+      if(run.geometry && !certify(r,plan,run.end,run.cancel).executable)return {};
+      first_proof=Clock::now();return plan;
+    }
     if(audit.phase>=plan.phases.size() || plan.phases[audit.phase].kind!=Kind::Motion)return {};
     const auto& reason=audit.reason;
     if(reason.find("SPEED")==std::string::npos && reason.find("ACCELERATION")==std::string::npos &&
@@ -922,6 +926,26 @@ std::optional<Plan> stage_backwards(const Request& r,const Route& route,const Ru
   return proof.executable?std::make_optional(std::move(plan)):std::nullopt;
 }
 
+// Start with the zero-switch direct path when the measured chassis headings
+// already realize it. A shared cargo yaw does not imply identical gears.
+std::optional<Plan> direct_formation(const Request& r,const Run& run){
+  const auto a=r.start.reference,b=r.goal.reference;
+  const double dx=b.x-a.x,dy=b.y-a.y;
+  if(std::hypot(dx,dy)<1e-8 || (r.goal.constrain_reference_yaw && std::abs(delta(a.yaw,b.yaw))>1e-8))
+    return {};
+  Phase motion=straight_motion(r,a,b,1);
+  const double tangent=std::atan2(dy,dx);
+  for(std::size_t i=0;i<r.vehicles.size();++i){
+    const double relative=delta(r.start.heading[i],tangent);
+    const int gear=r.allow_reverse && std::cos(relative)<0.?-1:1;
+    if(std::abs(delta(r.start.heading[i],tangent+(gear<0?pi:0.)))>1e-8)return {};
+    motion.gear[i]=gear;
+  }
+  Plan plan;append_motion(r,plan,std::move(motion));
+  if(run.check(r,plan).executable)return plan;
+  return {};
+}
+
 Result solve_route(const Request& r,Clock::time_point deadline,const Cancel& cancel,const SolveOptions& opts,
                    SolvePass pass){
   const auto begin=Clock::now();Run run{deadline,cancel};Result result;
@@ -954,6 +978,46 @@ Result solve_route(const Request& r,Clock::time_point deadline,const Cancel& can
   }
   const double projection=(direct[1].x-direct[0].x)*std::cos(r.start.heading[0])+(direct[1].y-direct[0].y)*std::sin(r.start.heading[0]);
   const int sign=r.allow_reverse && projection<0?-1:1;
+  std::optional<SeedGeometry> geometry;
+  if(pass==SolvePass::Full && r.vehicles.size()==3 && r.cargo && opts.enable_edits &&
+     opts.initial_sequence.empty() && !run.stop()){
+    try{
+      geometry.emplace(r);run.geometry=&*geometry;
+      // Leave a quarter of the request for an independent proof or the joint
+      // solver when the discrete headings cannot produce a feasible channel.
+      const auto search=run.until(deadline-(deadline-begin)/4);
+      Clock::time_point first{};
+      auto candidate=direct_formation(r,search);
+      const bool direct_path=candidate.has_value();
+      if(candidate)first=Clock::now();
+      else candidate=search_formation_channel(r,search,result,first);
+      if(candidate){
+        // Each normalized clock derivative scales as T^-order. Only shorten
+        // from upper bounds on accepted intervals. Keep the original incumbent.
+        std::vector<double> bounds;
+        Plan faster=*candidate;
+        if(geometry->check(r,faster,search.end,cancel,&bounds).executable){
+          for(std::size_t i=0;i<bounds.size();++i)
+            faster.phases[i].duration=std::min(faster.phases[i].duration,bounds[i]*1.00001);
+        }
+        const auto now=Clock::now();
+        if(duration(faster)<duration(*candidate) && certify(r,faster,now+(deadline-now)/2,cancel).executable){
+          candidate=std::move(faster);
+          result.trace.push_back("CERTIFIED_FIXED_SHAPE_RETIMING");
+        }else if(!certify(r,*candidate,deadline,cancel).executable)candidate.reset();
+      }
+      result.trace.push_back("GEOMETRY_SWEEPS:"+std::to_string(geometry->sweeps())+
+                             ":REUSED:"+std::to_string(geometry->hits()));
+      if(candidate){
+        result.plan=std::move(candidate);
+        result.status="CERTIFIED_POLICY_COMPLIANT";
+        result.reason=direct_path?"PURE_A":"CERTIFIED_MULTIMODE_CHANNEL";
+        result.first_certified_s=std::chrono::duration<double>(first-begin).count();
+        result.first_policy_compliant_s=elapsed();
+        return result;
+      }
+    }catch(const std::exception& e){result.trace.push_back(std::string("FORMATION_SEED:")+e.what());}
+  }
   std::vector<Seed> seeds;
   bool sharp_departure=false;
   Route staging_route;
@@ -1240,52 +1304,6 @@ Result solve_route(const Request& r,Clock::time_point deadline,const Cancel& can
     result.status="CERTIFIED_POLICY_COMPLIANT";
     result.reason="CERTIFIED_LOCAL_STAGE";
   };
-  bool tried_formation_channel=false;
-  auto try_formation_channel=[&](){
-    if(tried_formation_channel || result.plan || staging_route.empty() || !opts.enable_edits ||
-       !opts.initial_sequence.empty() || r.vehicles.size()!=3 || run.stop())return false;
-    tried_formation_channel=true;
-    Clock::time_point first_proof{};
-    auto mixed=search_formation_channel(r,run,result,first_proof);
-    if(!mixed)return false;
-    // The per-seed NLP loop used to terminate on this first corridor
-    // certificate, skipping alternate Ackermann charts already generated for
-    // the same request. Test their continuous fits within the caller's budget.
-    const auto refine_start=Clock::now();
-    Run refine{std::min(refine_start+(deadline-refine_start)/2,
-                        refine_start+std::chrono::milliseconds(300)),cancel};
-    bool continuous=false;
-    const bool uses_aux=std::any_of(mixed->phases.begin(),mixed->phases.end(),
-      [](const Phase& ph){return ph.kind==Kind::Motion && ph.mode!=Mode::A;});
-    if(uses_aux && !locked_start && !locked_goal){
-      for(const Seed& seed:seeds){
-        if(refine.stop())break;
-        if(seed.seq!=Sequence{Mode::A} || seed.route.size()<3)continue;
-        try{
-          auto graph=problem(r,seed,opts,refine);
-          Clock::time_point proof;
-          if(auto cruise=retime_channel(r,graph,refine,proof)){
-            if(r.align_terminal_chassis){
-              Result arrival;arrival.plan=*cruise;
-              align_terminal(r,refine,arrival);
-              if(arrival.terminal_alignment!="aligned" && arrival.terminal_alignment!="already_aligned")continue;
-            }
-            mixed=std::move(cruise);continuous=true;
-            result.trace.push_back("CERTIFIED_ACKERMANN_ALTERNATIVE:"+seed.edit);
-            break;
-          }
-        }catch(const std::domain_error&){/* A singular tangent rejects only this chart. */}
-      }
-      result.attempts.push_back({"ALTERNATE_ACKERMANN_CHARTS",continuous?"CERTIFIED":"RETAINED_CHANNEL",
-        0.,0.,0.,std::chrono::duration<double>(Clock::now()-refine_start).count()});
-    }
-    result.plan=std::move(*mixed);
-    result.first_certified_s=std::chrono::duration<double>(first_proof-begin).count();
-    result.first_policy_compliant_s=elapsed();
-    result.status="CERTIFIED_POLICY_COMPLIANT";
-    result.reason=continuous?"PURE_A":"CERTIFIED_MULTIMODE_CHANNEL";
-    return true;
-  };
   for(std::size_t ordinal=0;ordinal<seeds.size();++ordinal) {
     if(ordinal==1 && !single_incumbent && !result.plan && !single_guide.empty() && !run.stop()){
       const auto now=Clock::now();
@@ -1299,7 +1317,6 @@ Result solve_route(const Request& r,Clock::time_point deadline,const Cancel& can
       }
     }
     if(single_incumbent && Clock::now()>=single_polish_end)break;
-    if(ordinal==1 && try_formation_channel())break;
     const auto total_budget=std::chrono::duration<double>(deadline-begin).count();
     const auto rejection=result.attempts.empty()?std::string{}:result.attempts.back().status;
     const bool departure_collision=rejection.find("OBB_COLLISION")!=std::string::npos;
@@ -1468,7 +1485,7 @@ Result solve_route(const Request& r,Clock::time_point deadline,const Cancel& can
       }
       // Keep time for edits after a poor local initialization.
       double slice=seed.route.size()>2?5.6:(seed.seq.size()>2?2.15:2.8);
-      Run trial{std::min(deadline,Clock::now()+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(slice))),cancel};
+      Run trial{std::min(deadline,Clock::now()+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(slice))),cancel,run.geometry};
       if(single_incumbent)trial.end=std::min(trial.end,single_polish_end);
       if(translation!=seeds.end() && !straight_oblique(seed) && Clock::now()<translation_start)
         trial.end=std::min(trial.end,translation_start);
@@ -1478,7 +1495,7 @@ Result solve_route(const Request& r,Clock::time_point deadline,const Cancel& can
       const bool continuous_channel=graph.count==1 && graph.phase[0].mode!=2 && graph.phase[0].spans>1;
       if(!result.plan && (continuous_channel || seed.curved_oblique || aligned_tangent)){
         const auto before=Clock::now();
-        Run timing{std::min(trial.end,before+std::chrono::milliseconds(300)),cancel};
+        auto timing=trial.until(before+std::chrono::milliseconds(300));
         Clock::time_point first_proof;
         std::optional<Plan> timed;
         std::string timing_status;
@@ -1587,12 +1604,6 @@ Result solve_route(const Request& r,Clock::time_point deadline,const Cancel& can
           // candidate its remaining slice, still under the caller's deadline.
           trial.end=std::min(deadline,trial.end+local_time);
         }
-      }
-      if(ordinal==0){
-        const auto before=Clock::now();
-        const bool found=try_formation_channel();
-        finish.staging_s+=std::chrono::duration<double>(Clock::now()-before).count();
-        if(found){metrics.status="DEFERRED_TO_FORMATION_CHANNEL";break;}
       }
       auto active=seed_separators?std::move(*seed_separators):separators(r,graph,run);
       std::vector<HJCurvatureStation> curvature_stations;
@@ -1752,7 +1763,7 @@ void align_terminal(const Request& r,const Run& run,Result& result) {
   }
   auto candidate=*result.plan;
   append_motion(r,candidate,stationary_spin(r,end,Headings{yaw,yaw,yaw}));
-  const auto proof=certify(r,candidate,run.end,run.cancel);
+  const auto proof=run.check(r,candidate);
   if(proof.executable){
     result.plan=std::move(candidate);
     result.terminal_alignment="aligned";
@@ -1768,6 +1779,56 @@ Result solve(const Request& r,Clock::time_point deadline,const Cancel& cancel,co
   if(cancel&&cancel()){
     result.plan.reset();
     result.status=result.reason="CANCELLED";
+  }
+  return result;
+}
+
+Result solve_docking_graph(const Request& request,Clock::time_point deadline){
+  using namespace search_detail;
+  const auto begin=Clock::now();
+  Result result;
+  if(!request.grid || request.vehicles.size()!=1 || request.cargo ||
+     !(request.task_duration_cap>=.1) || !(request.limits.radius>0.) ||
+     !std::isfinite(request.limits.radius)){
+    result.status="INVALID_REQUEST";
+    result.reason="docking graph requires a single vehicle and valid limits and map";
+    return result;
+  }
+  for(const auto* endpoint:{&request.start,&request.goal}){
+    const auto& pose=endpoint->reference;
+    if(!std::isfinite(pose.x) || !std::isfinite(pose.y) || !std::isfinite(pose.yaw) ||
+       !std::isfinite(endpoint->heading[0])){
+      result.status="INVALID_REQUEST";
+      result.reason="NONFINITE_ENDPOINT";
+      return result;
+    }
+    const auto origin=request.grid->origin();
+    const double resolution=request.grid->resolution();
+    const double x=std::floor((pose.x-origin.x)/resolution),y=std::floor((pose.y-origin.y)/resolution);
+    if(x<0 || y<0 || x>=request.grid->width() || y>=request.grid->height() || request.grid->occupied(x,y)){
+      result.status="INVALID_REQUEST";
+      result.reason=endpoint==&request.goal?"OCCUPIED_GOAL_REFERENCE":"OCCUPIED_START_REFERENCE";
+      return result;
+    }
+  }
+  const Cancel no_cancel;
+  const Run run{deadline,no_cancel};
+  if(!run.stop()){
+    auto guide=grid_seed(request,run);
+    if(guide.empty())guide={{request.start.reference.x,request.start.reference.y},
+                            {request.goal.reference.x,request.goal.reference.y}};
+    result.seed_seconds=std::chrono::duration<double>(Clock::now()-begin).count();
+    if(!run.stop())result.plan=single_cruise(request,guide,run);
+  }
+  if(result.plan){
+    result.status="CERTIFIED_POLICY_COMPLIANT";
+    result.reason="CERTIFIED_ACKERMANN_TANGENT_GRAPH";
+    result.trace.push_back(result.reason);
+    result.first_certified_s=result.first_policy_compliant_s=
+      std::chrono::duration<double>(Clock::now()-begin).count();
+  }else{
+    result.status="NO_CERTIFIED_SOLUTION_WITHIN_BUDGET";
+    result.reason=run.stop()?"A_SOLVE_TIMEOUT":"NO_CERTIFIED_TANGENT_GRAPH_CONNECTION";
   }
   return result;
 }

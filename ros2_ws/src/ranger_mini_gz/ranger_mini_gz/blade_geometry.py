@@ -52,6 +52,31 @@ class BladeSite:
         return ~sg.contains_xy(inside, x[None, :], y[:, None])
 
 
+def roundabout_outline(road):
+    """Join each straight approach to the ring with tangent shoulder arcs."""
+    radius = road["outer_radius"]
+    half_width = road["approach_width"] / 2
+    length = road["approach_length_m"]
+    fillet = road["junction_radius_m"]
+    projection = (half_width + fillet) / (radius + fillet)
+    if fillet <= 0 or not 0 < projection < math.sqrt(.5):
+        raise ValueError("roundabout junction arcs overlap")
+    angle = math.asin(projection)
+    tangent_station = (radius + fillet) * math.cos(angle)
+    if length <= tangent_station:
+        raise ValueError("roundabout approach is too short for its junction arc")
+
+    # East approach to north approach, then rotate the same outline into every quadrant.
+    shoulder = arc((tangent_station, half_width + fillet), fillet,
+                   -math.pi / 2, angle - math.pi / 2)[:, :2]
+    ring = arc((0, 0), radius, angle, math.pi / 2 - 2 * angle)[:, :2]
+    quadrant = np.vstack(([length, -half_width], [length, half_width],
+                          shoulder[:-1], ring, shoulder[-2::-1, ::-1]))
+    x, y = quadrant.T
+    outline = np.vstack((quadrant, np.column_stack((-y, x)), -quadrant, np.column_stack((y, -x))))
+    return sg.Polygon(outline + road["center"])
+
+
 def make_site(raw, directory):
     road = raw["road"]
     additions = [*(sg.box(*r) for r in road.get("extra_rectangles", [])),
@@ -66,6 +91,9 @@ def make_site(raw, directory):
     if "geometry_file" not in road:
         center = sg.Point(road["center"])
         island = center.buffer(road["island_radius"], quad_segs=512)
+        if "junction_radius_m" in road:
+            pavement = sg.union_all([roundabout_outline(road), *additions])
+            return BladeSite(raw, pavement.difference(island), island=island)
         circle = center.buffer(road["outer_radius"], quad_segs=512)
         flare = sg.Polygon(road["west_flare_vertices"])
         flares = [rotate(flare, angle, origin=road["center"]) for angle in (0, 90, 180, 270)]
@@ -130,10 +158,51 @@ def world_footprint(body, pose):
     return affine_transform(body, (c, -s, s, c, x, y))
 
 
-def street_witness(scene):
+def chord_reference(scene, start, goal, settings):
+    site = scene.blade_site
+    parts = primitives(site.config["road"]["centerline_primitives"])
+    track = np.vstack((parts[0], *(part[1:] for part in parts[1:])))
+    track[:, 2] = np.unwrap(track[:, 2])
+    distance = np.r_[0., np.linalg.norm(np.diff(track[:, :2], axis=0), axis=1).cumsum()]
+    first, last = (site.centreline.project(sg.Point(pose[:2])) for pose in (start, goal))
+    stations = np.linspace(first, last, math.ceil((last-first)/.55)+1)
+
+    def sample(at):
+        return np.column_stack([np.interp(at, distance, coordinate) for coordinate in track.T])
+
+    span = settings["half_chord_m"]
+    before, after = (sample(stations + sign*span) for sign in (-1, 1))
+    middle = (before[:, :2] + after[:, :2]) / 2
+    dx, dy = (after[:, :2] - before[:, :2]).T
+    yaw = np.unwrap(np.arctan2(dy, dx))
+    tangent = np.column_stack((np.cos(yaw), np.sin(yaw)))
+    normal = np.column_stack((-tangent[:, 1], tangent[:, 0]))
+
+    # Blend steering changes across each join. The chord keeps both mounts
+    # inside a bend and the longitudinal bias balances the two overhangs.
+    kernel = np.exp(-.5*(np.arange(-36, 37)/9.)**2)
+    curvature = np.gradient(sample(stations)[:, 2], stations)
+    curvature = np.convolve(np.pad(curvature, 36, mode="edge"), kernel/kernel.sum(), mode="valid")
+    inward = np.clip(settings["curvature_bias_m2"]*curvature, -.85, .85)
+    longitudinal = settings["longitudinal_bias_m"]*np.clip(abs(curvature)*15, 0., 1.)
+    xy = middle + inward[:, None]*normal + longitudinal[:, None]*tangent
+    reference = np.column_stack((xy, yaw))
+    reference[0], reference[-1] = start, goal
+    return reference
+
+
+def configured_reference(scene):
     experiment = scene.experiments["blade_pair"]
+    config = scene.blade_site.config
     waypoints = [experiment[p] if isinstance(p, str) else vector(p, 3, "reference")
-                 for p in scene.blade_site.config["geometric_reference"]]
+                 for p in config["geometric_reference"]]
+    if "reference_chord" in config:
+        return chord_reference(scene, waypoints[0], waypoints[-1], config["reference_chord"])
+    return np.asarray(waypoints, dtype=float)
+
+
+def street_witness(scene):
+    waypoints = configured_reference(scene)
     road = scene.blade_site.road
     body = local_footprint(scene)
     step, turn = (.02, .003) if scene.blade_site.config.get("tight_bends") else (.05, .01)

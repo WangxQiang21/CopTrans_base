@@ -55,11 +55,19 @@ def fixture_config(family, task, profile):
     import yaml
     task_arg = "multi" if task == "formation" else "single"
     experiment = "full_route" if family == "long" or family in SPECIAL_SCENES else "short_turn"
-    args = [ROOT/"scripts/test.sh", "--task", task_arg, "--planner-backend", "hybrid_joint",
-            "--speed-profile", profile, "--experiment", experiment, "--dry-run"]
+    args = ["--task", task_arg, "--planner-backend", "hybrid_joint",
+            "--speed-profile", profile, "--experiment", experiment]
     if family in SPECIAL_SCENES:
-        args.extend(["--scenario", SPECIAL_SCENES[family]])
-    cfg = yaml.safe_load(subprocess.check_output(args, text=True))
+        from fwis_bringup.test_config import resolve
+
+        source = ROOT / "ros2_ws/src"
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "config.json"
+            resolve([*args, "--scenario", SPECIAL_SCENES[family]], source / "fwis_bringup/config",
+                    source / "ranger_mini_gz/scenarios", output, include_qualification=True)
+            cfg = json.loads(output.read_text())
+    else:
+        cfg = yaml.safe_load(subprocess.check_output(["bash", ROOT/"test", *args, "--dry-run"], text=True))
     if family in EAST_STAGING_FAMILIES:
         cfg["start"] = [20.5, 3.5, 0.]
     if FAMILIES[family] is not None:

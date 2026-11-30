@@ -96,6 +96,9 @@ public:
   CollisionKernel(
     const GridSnapshot & grid, std::vector<Footprint> vehicles,
     std::optional<Footprint> cargo = std::nullopt);
+  // The same rectangular query, with optional per-layout containment proofs.
+  CollisionKernel(const GridSnapshot &, std::vector<Footprint>, std::optional<Footprint>,
+                  bool use_rigid_layout);
 
   std::size_t vehicle_count() const noexcept {return vehicles_.size();}
 
@@ -105,6 +108,9 @@ public:
     Pose2d reference, const double * headings, std::size_t count, double padding_m = 0.0) const;
   CollisionResult check(
     Pose2d reference, const std::vector<double> & headings, double padding_m = 0.0) const;
+  // All centers follow midpoint +/- half_travel at fixed footprint headings.
+  CollisionResult check_translation(Pose2d midpoint, const double * headings, std::size_t count,
+                                    Point2d half_travel, double padding_m) const;
 
   // Exact samples 1..intervals of a stationary reference spin. Body yaw is
   // interpolated over the unwrapped edge length (in rad). The caller checks
@@ -138,11 +144,15 @@ private:
   static Rectangle place(
     const Footprint & footprint, const Transform2d & transform, double heading);
   static bool overlap(const Rectangle & first, const Rectangle & second, double padding);
-  bool map_clear(const Rectangle & pose, const Footprint & shape, double padding) const;
+  template<bool moving>
+  bool map_clear(const Rectangle &, const Footprint &, double padding, Point2d half_travel) const;
+  template<bool moving>
+  CollisionResult check_rectangles(Pose2d, const double *, std::size_t, Point2d, double) const;
 
   double resolution_, origin_x_, origin_y_, right_, top_;
   std::vector<Footprint> vehicles_;
   std::optional<Footprint> cargo_;
+  std::vector<double> contained_until_, separated_until_;
   std::vector<std::vector<std::size_t>> occupied_columns_;
   std::vector<double> centers_x_, centers_y_;
 };

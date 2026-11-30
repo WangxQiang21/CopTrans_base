@@ -11,6 +11,62 @@ import pytest
 from source_fingerprint import RUNTIME_ARTIFACTS, installed_fingerprint
 
 
+@pytest.mark.parametrize("arguments", [("blade_mountain_hard",), ("--blade-plan", "blade_mountain_hard"),
+                                        ("double", "blade_mountain_hard")])
+def test_blade_commands_require_a_graphical_session(arguments):
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(["bash", str(root / "test"), *arguments], cwd=root,
+                            env=dict(os.environ, DISPLAY="", WAYLAND_DISPLAY=""),
+                            capture_output=True, text=True)
+    assert result.returncode == 2
+    assert "Gazebo 和 RViz 需要显示环境" in result.stderr
+    assert not result.stdout
+
+
+def test_numbered_menu_selects_double_map():
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(["bash", str(root / "test")], cwd=root, input="2\n3\n",
+                            env=dict(os.environ, DISPLAY="", WAYLAND_DISPLAY=""),
+                            capture_output=True, text=True)
+    assert result.returncode == 2
+    assert all(name in result.stderr for name in ("1. 单车", "2. 双车", "3. 三车", "3. 环岛收窄"))
+    assert "Gazebo 和 RViz 需要显示环境" in result.stderr
+
+
+@pytest.mark.parametrize(("arguments", "task", "workbench"), [
+    (("single", "port_01"), "single", True),
+    (("multi", "port_01"), "multi", True),
+    (("port_01",), "multi", True),
+    (("multi", "port_01", "--experiment", "full_route"), "multi", False),
+])
+def test_short_map_commands_resolve_to_joint_simulation(arguments, task, workbench):
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(["bash", str(root / "test"), *arguments, "--dry-run"],
+                            cwd=root, check=True, capture_output=True, text=True)
+    config = yaml.safe_load(result.stdout)
+    assert config["task"] == task and config["scenario"] == "port_01"
+    assert config["interactive"] is workbench and config.get("workbench", False) is workbench
+    if workbench and task == "multi":
+        assert config["assembly"]
+    assert config["gazebo_gui"] and config["rviz_gui"]
+
+
+def test_dense_indoor_layout_can_be_run_from_the_map_list():
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    launcher = ["bash", str(root / "test")]
+    maps = subprocess.check_output([*launcher, "--list-maps"], cwd=root, text=True)
+    selection = "factory_indoor_01/paper_cts"
+    assert selection in maps
+    config = yaml.safe_load(subprocess.check_output([*launcher, selection, "--dry-run"], cwd=root, text=True))
+    assert config["scenario"] == "factory_indoor_01" and config["scene_variant"] == "paper_cts"
+    assert config["task"] == "multi" and config["assembly"] and config["interactive"]
+    assert config["gazebo_gui"] and config["rviz_gui"]
+
+
 @pytest.mark.parametrize("merged", [False, True])
 def test_installed_fingerprint_detects_replaced_or_missing_planner(tmp_path, merged):
     for package, names in RUNTIME_ARTIFACTS.items():
@@ -44,10 +100,8 @@ def test_missing_raw_inputs_preserve_published_measurements(tmp_path):
 
 def test_failed_public_start_is_archived(tmp_path):
     root = Path(__file__).resolve().parents[1]
-    scripts = tmp_path / "scripts"
-    scripts.mkdir()
-    entry = scripts / "test.sh"
-    shutil.copy2(root / "scripts/test.sh", entry)
+    entry = tmp_path / "test"
+    shutil.copy2(root / "test", entry)
     (tmp_path / "ros2_ws").mkdir()
     (tmp_path / "ros2_ws/src").symlink_to(root / "ros2_ws/src", target_is_directory=True)
     env = dict(os.environ, DISPLAY="", WAYLAND_DISPLAY="")
@@ -64,11 +118,9 @@ def test_failed_public_start_is_archived(tmp_path):
 def test_shared_log_root_enforces_the_real_quota(tmp_path):
     root=Path(__file__).resolve().parents[1]
     checkout=tmp_path/"checkout"
-    scripts=checkout/"scripts"
-    scripts.mkdir(parents=True)
-    shutil.copy2(root/"scripts/test.sh",scripts/"test.sh")
     src=checkout/"ros2_ws/src"
     src.mkdir(parents=True)
+    shutil.copy2(root/"test", checkout/"test")
     for package in (root/"ros2_ws/src").iterdir():
         if package.name=="fwis_bringup":
             shutil.copytree(package,src/package.name)
@@ -81,7 +133,7 @@ def test_shared_log_root_enforces_the_real_quota(tmp_path):
     (actual/"existing.bin").write_bytes(b"x"*70_000)
     (checkout/"reports").mkdir()
     (checkout/"reports/runs").symlink_to(actual,target_is_directory=True)
-    result=subprocess.run([scripts/"test.sh","--task","single","--no-build"],
+    result=subprocess.run([checkout/"test","--task","single","--no-build"],
                           env=dict(os.environ,DISPLAY="",WAYLAND_DISPLAY=""),capture_output=True,text=True)
     assert result.returncode==2 and "local experiment quota" in result.stderr
     assert not list(actual.glob("*/experiment.json"))

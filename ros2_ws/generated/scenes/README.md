@@ -14,7 +14,7 @@
 
 ```bash
 cd /home/wq/Whut/CopTrans_base
-./scripts/test.sh --task multi --scenario factory_indoor_01
+bash test --task multi --scenario factory_indoor_01
 ```
 
 统一入口会同时打开 Gazebo 和 RViz2，并用当前场景的地图、反馈和规划器输出执行短弯闭环。场景、后端和实验参数见 [ROS 2 工作空间说明](../../README.md)。

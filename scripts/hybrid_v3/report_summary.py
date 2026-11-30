@@ -191,10 +191,10 @@ def release_instructions(defaults):
 从仓库根目录运行以下任一命令。关闭当前 Gazebo 后再开始下一次。
 
 ```bash
-./scripts/test.sh{select}
-./scripts/test.sh --task multi --experiment full_route{select}
-./scripts/interactive.sh{select}
-./scripts/test.sh --task multi --experiment full_route --planner-backend legacy
+bash test --task single{select}
+bash test --task multi --experiment full_route{select}
+bash test --task multi --interactive{select}
+bash test --task multi --experiment full_route --planner-backend legacy
 ```
 
 交互仿真用 RViz 的 **2D Pose Estimate** 和 **2D Goal Pose** 设置起终点。单车与编队的原生后端分别为 `single_hybrid_joint_cpp` 和 `formation_hybrid_joint_cpp`。默认速度档为 standard，低速测试可加 `--speed-profile baseline`。本机 `reports/runs/<实验编号>/` 保存实际端点、结果、权威轨迹、运行环境及安装指纹。

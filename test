@@ -1,0 +1,611 @@
+#!/usr/bin/env bash
+set -e -o pipefail
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+workspace="$root/ros2_ws"
+install_base=$(realpath -m -- "${COPTRANS_INSTALL_BASE:-$workspace/install}")
+source_stamp="$install_base/.coptrans-source.sha256"
+
+usage() {
+    cat <<'EOF'
+Gazebo + RViz 联合调试
+  bash test                                        选择单车、双车或三车，再选地图
+  bash test single port_01                         单车，在 RViz 选择车辆起终点
+  bash test double blade_mountain_hard              双车叶片，自动规划并执行
+  bash test multi factory_indoor_01/paper_cts        三车，逐辆标车位，再标货物起终点
+  bash test CASE [CASE ...]                         运行论文三车闭环
+  bash test --all                                   顺序运行 12 个论文用例
+  bash test --list-maps                             查看可运行的地图
+  bash test --list-cases                             列出 12 个论文用例
+
+直接输入普通地图名时使用三车。在三车命令末尾加 --experiment full_route 可跑预设路线。
+每项仿真都启动 Gazebo 和 RViz。地图布局和起终点的用法见 README.md。
+EOF
+}
+
+case_error() {
+    printf '%s\n' "$1" >&2
+    exit 2
+}
+
+select_item() {
+    local prompt=$1 reply index item
+    shift
+    while true; do
+        printf '%s\n' "$prompt" >&2
+        index=1
+        for item in "$@"; do
+            printf '  %s. %s\n' "$index" "${item#*|}" >&2
+            ((index+=1))
+        done
+        printf '  0. 退出\n输入编号 ' >&2
+        read -r reply || return 1
+        [[ $reply != 0 ]] || return 1
+        if [[ $reply =~ ^[1-9]$ ]] && ((reply <= $#)); then
+            reply=${!reply}
+            printf '%s\n' "${reply%%|*}"
+            return
+        fi
+        printf '请选择列表中的编号。\n' >&2
+    done
+}
+
+select_map() {
+    case "$1" in
+        single) select_item '选择单车地图' \
+            'factory_indoor_01/west_single_lane|室内仓库 · 西侧单车道' \
+            'factory_indoor_01/default|室内仓库 · 基础布局' \
+            'port_01|港口' 'factory_outdoor_01|室外工厂' ;;
+        double) select_item '选择双车叶片地图' \
+            'blade_mountain_hard|山区收窄' 'blade_right_angle_hard|直角街巷收窄' \
+            'blade_roundabout_hard|环岛收窄' ;;
+        multi) select_item '选择三车地图' \
+            'factory_indoor_01/paper_cts|室内仓库 · 障碍加密' 'paper_yard/paper_cts|室外装卸场 · 论文布局' ;;
+    esac
+}
+
+if (($# == 0)); then
+    menu_task=$(select_item '选择 Gazebo + RViz 联调模式' 'single|单车' 'double|双车' 'multi|三车') || exit 0
+    set -- "$menu_task"
+fi
+if (($# == 1)); then
+    case "$1" in
+        single|double|multi)
+            menu_map=$(select_map "$1") || exit 0
+            set -- "$1" "$menu_map" ;;
+    esac
+fi
+
+setup_casadi() {
+    if [[ -d $root/../.coptrans-python/casadi ]]; then
+        export PYTHONPATH="$root/../.coptrans-python${PYTHONPATH:+:$PYTHONPATH}"
+    fi
+    if [[ -z ${COPTRANS_CASADI_ROOT:-} ]]; then
+        local sdk
+        sdk=$(python3 - <<'CASADI_PY'
+from importlib.util import find_spec
+from pathlib import Path
+
+spec = find_spec("casadi")
+for directory in (spec.submodule_search_locations or ()) if spec else ():
+    if (Path(directory) / "cmake" / "casadi-config.cmake").is_file():
+        print(directory)
+        break
+CASADI_PY
+        )
+        if [[ -n $sdk ]]; then export COPTRANS_CASADI_ROOT="$sdk"; fi
+    fi
+}
+
+fingerprint() {
+    python3 "$root/scripts/source_fingerprint.py" "$root"
+}
+
+release_receipt() {
+    python3 "$root/scripts/source_fingerprint.py" --installed-receipt "$install_base"
+}
+
+matching_release() {
+    local saved_source saved_install mode receipt
+    [[ -r $install_base/setup.bash && -r $source_stamp ]] || return 1
+    read -r saved_source saved_install mode < "$source_stamp" || return 1
+    [[ $saved_source == "$1" && $mode == Release && -n $saved_install ]] || return 1
+    receipt=$(release_receipt 2>/dev/null) || return 1
+    [[ ${receipt%%$'\n'*} == "$saved_install" ]] || return 1
+    printf '%s\n' "$receipt"
+}
+
+build_release() (
+    cd -- "$workspace"
+    CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-2}" \
+        colcon build --packages-up-to fwis_bringup --parallel-workers 2 --install-base "$install_base" \
+        --cmake-args -DCMAKE_BUILD_TYPE=Release
+)
+
+stamp_release() {
+    local stamp
+    stamp=$(mktemp "$install_base/.coptrans-source.XXXXXXXX")
+    printf '%s %s Release\n' "$1" "$2" > "$stamp"
+    mv -f -- "$stamp" "$source_stamp"
+}
+
+paper_cases() {
+    local source="$root/ros2_ws/src"
+    PYTHONPATH="$source/fwis_bringup:$source/ranger_mini_gz${PYTHONPATH:+:$PYTHONPATH}" \
+        python3 - "$source/fwis_bringup/config" <<'PAPER_PY'
+from pathlib import Path
+import sys
+
+from fwis_bringup.cts_cases import load_cases
+
+for name, case in load_cases(Path(sys.argv[1])).items():
+    if case["suite"] == "paper":
+        print(name)
+PAPER_PY
+}
+
+for argument in "$@"; do
+    case "$argument" in
+        -h|--help) usage; exit 0 ;;
+        --headless|--headless=*|--gui|--gui=*)
+            case_error 'bash test 统一使用 Gazebo 和 RViz。请去掉只开一个窗口或关闭窗口的选项。' ;;
+    esac
+done
+if [[ ${1:-} == --list-cases && $# == 1 ]]; then
+    paper_cases
+    exit
+fi
+if [[ ${1:-} == --list-maps && $# == 1 ]]; then
+    PYTHONPATH="$root/ros2_ws/src/ranger_mini_gz${PYTHONPATH:+:$PYTHONPATH}" \
+        python3 - "$root/ros2_ws/src/ranger_mini_gz/scenarios" <<'MAPS_PY'
+from pathlib import Path
+import sys
+
+from ranger_mini_gz.scene_generator import ALL_BLADE_SCENES, SCENARIOS, read_yaml
+
+for label, maps in (("双车叶片", ALL_BLADE_SCENES), ("单车和三车", SCENARIOS)):
+    print(label)
+    for name in maps:
+        print(f"  {name}")
+
+labels = {
+    ("factory_indoor_01", "cts_assembly"): "室内集结",
+    ("factory_indoor_01", "paper_cts"): "室内障碍加密",
+    ("paper_yard", "paper_cts"): "室外论文装卸场",
+}
+print("三车障碍布局")
+for name in SCENARIOS:
+    raw = read_yaml(Path(sys.argv[1]) / f"{name}.yaml")
+    for variant, layout in raw.get("obstacle_variants", {}).items():
+        if isinstance(layout, dict) and "assembly_starts" in layout:
+            label = labels.get((name, variant), "三车集结")
+            print(f"  {name}/{variant}  {label}")
+MAPS_PY
+    exit
+fi
+case "${1:-}" in
+    --planner-only|--blade-bends|--scene-only)
+        case_error '请用 bash test 地图名 或 bash test 用例编号 运行联合调试。运行 bash test --help 查看用法。' ;;
+    double)
+        shift
+        [[ ${1:-} == blade_* ]] || case_error '请指定双车叶片地图，例如 bash test double blade_mountain_hard。' ;;
+esac
+if [[ ${1:-} == blade_* || ${1:-} == --blade-run || ${1:-} == --blade-plan ]]; then
+    case "${1:-}" in
+        --blade-run|--blade-plan) shift ;;
+    esac
+    [[ -n ${1:-} && $1 != -* ]] || case_error '请指定双车地图，例如 bash test blade_mountain_hard。'
+    [[ -n ${DISPLAY:-} || -n ${WAYLAND_DISPLAY:-} ]] || case_error '请在图形桌面终端运行，Gazebo 和 RViz 需要显示环境。'
+    export OPENBLAS_NUM_THREADS=${OPENBLAS_NUM_THREADS:-1} OMP_NUM_THREADS=${OMP_NUM_THREADS:-1}
+    source /opt/ros/humble/setup.bash
+    setup_casadi
+    mkdir -p "$root/reports/runs"
+    exec 7>"$root/reports/runs/.test.lock"
+    flock -n 7 || case_error '已有联调正在运行，请先结束当前仿真。'
+    source_digest=$(fingerprint)
+    if ! install_receipt=$(matching_release "$source_digest"); then
+        printf '正在构建当前工作区的 Release。\n'
+        build_release
+        [[ $(fingerprint) == "$source_digest" ]] || case_error '构建期间源码有变化，请重新运行。'
+        install_receipt=$(release_receipt)
+        stamp_release "$source_digest" "${install_receipt%%$'\n'*}"
+    fi
+    source "$install_base/setup.bash"
+    exec 7>&-
+    printf '当前规划器 ranger_mini_gz.blade_planner，跟踪器 blade_tracking，源码 %s\n' "${source_digest:0:12}"
+    source_pkg="$root/ros2_ws/src/ranger_mini_gz"
+    export PYTHONPATH="$source_pkg${PYTHONPATH:+:$PYTHONPATH}"
+    exec python3 -m ranger_mini_gz.blade_experiment --archive "$root/reports/runs" \
+        --scene-package-dir "$source_pkg" run --rviz "$@"
+fi
+case "${1:-}" in
+    --sim) shift ;;
+esac
+task=
+case "${1:-}" in
+    single|multi) task=$1; shift ;;
+esac
+selection=${1:-}
+scene=${selection%%/*}
+if [[ -n $selection && $selection != -* ]] &&
+   { [[ -n $task ]] || [[ $scene =~ ^[[:alnum:]_-]+$ && -f $root/ros2_ws/src/ranger_mini_gz/scenarios/$scene.yaml ]]; }; then
+    shift
+    map_options=(--task "${task:-multi}" --scenario "$scene")
+    if [[ $selection == */* ]]; then
+        variant=${selection#*/}
+        [[ $variant =~ ^[[:alnum:]_-]+$ ]] || case_error '地图布局应写成 地图名/布局名。'
+        map_options+=(--scene-variant "$variant")
+    fi
+    workbench=true
+    for argument in "$@"; do
+        case "$argument" in
+            --experiment|--experiment=*|--retest|--retest=*|--replay|--replay=*|--case|--case=*) workbench=false ;;
+        esac
+    done
+    if [[ $workbench == true ]]; then map_options+=(--workbench); fi
+    set -- "${map_options[@]}" "$@"
+elif [[ -n $task ]]; then
+    set -- --task "$task" "$@"
+fi
+cases=()
+options=()
+all=false
+task_given=false
+while (($#)) && [[ $1 != -* ]]; do
+    cases+=("$1")
+    shift
+done
+while (($#)); do
+    case "$1" in
+        --all) all=true ;;
+        --case)
+            if (($# < 2)) || [[ $2 == -* ]]; then
+                case_error '--case 需要用例编号。运行 bash test --list-cases 查看。'
+            fi
+            shift
+            cases+=("$1")
+            ;;
+        --case=*) cases+=("${1#--case=}") ;;
+        --task|--task=*) task_given=true; options+=("$1") ;;
+        --no-build|--dry-run) options+=("$1") ;;
+        *) options+=("$1") ;;
+    esac
+    shift
+done
+if [[ $all == true ]] && ((${#cases[@]})); then
+    case_error '--all 不能和指定用例同时使用。'
+fi
+for case_id in "${cases[@]}"; do
+    [[ -n $case_id ]] || case_error '--case 需要用例编号。'
+done
+if [[ $all == true ]]; then
+    paper_list=$(paper_cases)
+    mapfile -t cases <<< "$paper_list"
+fi
+if ((${#cases[@]})); then
+    if [[ $task_given == false ]]; then
+        options=(--task multi "${options[@]}")
+    fi
+    if ((${#cases[@]} > 1)); then
+        # Validate the whole selection before opening a graphical session.
+        declare -A checked
+        for case_id in "${cases[@]}"; do
+            if [[ -n ${checked[$case_id]+selected} ]]; then
+                case_error "重复选择用例 $case_id。"
+            fi
+            checked[$case_id]=1
+            bash "$root/test" "${options[@]}" --case "$case_id" --dry-run > /dev/null
+        done
+        status=0
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+        for case_id in "${cases[@]}"; do
+            printf '运行用例 %s\n' "$case_id" >&2
+            bash "$root/test" "${options[@]}" --case "$case_id" || {
+                code=$?
+                if ((code == 130 || code == 143)); then
+                    exit "$code"
+                fi
+                printf '用例 %s 退出，状态码 %s\n' "$case_id" "$code" >&2
+                status=$code
+            }
+        done
+        exit "$status"
+    fi
+    options+=(--case "${cases[0]}")
+fi
+set -- "${options[@]}"
+temporary=$(mktemp "${TMPDIR:-/tmp}/coptrans-test.XXXXXXXX")
+run_root=$(realpath -m -- "$root/reports/runs")
+archive_tool="$workspace/src/fwis_bringup/fwis_bringup/experiment_log.py"
+archive_dir=
+spool_root=
+run_dir=
+launch_pid=
+interrupted=
+
+stop_remaining() {
+    local attempt
+    if [[ -z $launch_pid ]] || ! kill -0 -- "-$launch_pid" 2>/dev/null; then
+        return 0
+    fi
+    kill -TERM -- "-$launch_pid" 2>/dev/null || true
+    for ((attempt=0; attempt<20; attempt++)); do
+        kill -0 -- "-$launch_pid" 2>/dev/null || return 0
+        sleep .1
+    done
+    kill -KILL -- "-$launch_pid" 2>/dev/null || true
+}
+
+cleanup() {
+    local code=$?
+    trap - EXIT
+    rm -f -- "$temporary"
+    stop_remaining
+    if [[ -n $run_dir && ! -f $run_dir/result.yaml ]]; then
+        if [[ -n $interrupted ]]; then
+            printf 'status: cancelled\nreason: operator_interrupt\nexit_code: %s\n' "$code" >"$run_dir/result.yaml"
+        else
+            printf 'status: launch_failed\nreason: startup_or_launch_exited\nexit_code: %s\n' "$code" >"$run_dir/result.yaml"
+        fi
+    fi
+    if [[ -n $run_dir ]]; then
+        if python3 "$archive_tool" collect "$run_dir" "$archive_dir" --final; then
+            rm -rf -- "$spool_root"
+        else
+            printf 'Archive incomplete. Working data retained at %s\n' "$run_dir" >&2
+            [[ $code != 0 ]] || code=2
+        fi
+    elif [[ -n $spool_root ]]; then
+        rmdir -- "$spool_root"
+    fi
+    exit "$code"
+}
+
+interrupt() {
+    interrupted=$1
+    if [[ -n $launch_pid ]]; then
+        # Humble Launch forwards SIGINT to its nodes and awaits their exit.
+        kill -INT "$launch_pid" 2>/dev/null || true
+    else
+        exit "$2"
+    fi
+}
+
+trap cleanup EXIT
+trap 'interrupt INT 130' INT
+trap 'interrupt TERM 143' TERM
+
+COPTRANS_RUN_ROOT="$run_root" COPTRANS_CONFIG_OUT="$temporary" \
+    PYTHONPATH="$workspace/src/fwis_bringup:$workspace/src/ranger_mini_gz${PYTHONPATH:+:$PYTHONPATH}" \
+    python3 "$workspace/src/fwis_bringup/fwis_bringup/test_config.py" "$@"
+[[ -s $temporary ]] || exit 0
+
+mapfile -t config < <(python3 - "$temporary" <<'PY'
+import json, sys
+with open(sys.argv[1]) as handle:
+    config = json.load(handle)
+for key in ("task", "scenario", "planner", "no_build", "record", "experiment", "gazebo_gui", "rviz_gui"):
+    print(config[key])
+PY
+)
+
+mkdir -p -- "$run_root"
+exec 9>"$run_root/.test.lock"
+if ! flock -n 9; then
+    printf 'ERROR: another CopTrans test is already running.\n' >&2
+    exit 2
+fi
+python3 "$archive_tool" reserve "$run_root"
+spool_root=$(mktemp -d "${TMPDIR:-/tmp}/coptrans-run.XXXXXXXX")
+archive_dir=$(mktemp -d "$run_root/$(date +%Y%m%d_%H%M%S)_XXXXXX")
+run_dir="$spool_root/${archive_dir##*/}"
+export COPTRANS_ARCHIVE_DIR="$archive_dir"
+mkdir -p -- "$run_dir"/{metrics,trajectories,screenshots,ros}
+{
+    printf '%q' "$root/test"
+    if (($#)); then
+        printf ' %q' "$@"
+    fi
+    printf '\n'
+} >"$run_dir/command.txt"
+cp -- "$temporary" "$run_dir/resolved_config.yaml"
+python3 "$archive_tool" collect "$run_dir" "$archive_dir"
+printf 'Experiment ID %s\n' "${archive_dir##*/}"
+printf 'Experiment mode %s\n' "${config[5]}"
+printf 'Run directory %s\n' "$archive_dir"
+
+fail() {
+    printf 'ERROR: %s\n' "$1" >&2
+    printf 'status: launch_failed\nreason: %s\nexit_code: 2\n' "$2" >"$run_dir/result.yaml"
+    exit 2
+}
+
+[[ -r /opt/ros/humble/setup.bash ]] || fail 'ROS 2 Humble setup is missing.' ros_setup_missing
+if [[ ${config[6]} == True || ${config[7]} == True ]]; then
+    [[ -n ${DISPLAY:-} || -n ${WAYLAND_DISPLAY:-} ]] || fail 'Gazebo and RViz2 require a graphical display.' display_missing
+fi
+command -v gz >/dev/null || fail 'Gazebo Harmonic command gz is missing.' gazebo_missing
+gazebo_version=$(gz sim --versions) || fail 'Gazebo Sim could not report its version.' gazebo_missing
+[[ $gazebo_version =~ (^|[[:space:]])8\. ]] || fail 'Gazebo Sim 8 (Harmonic) is required.' gazebo_version_mismatch
+source /opt/ros/humble/setup.bash
+
+export ROS_LOG_DIR="$run_dir/ros" ROS_LOCALHOST_ONLY=1
+# Use an unused local DDS port range below the normal Linux ephemeral range.
+if ! ROS_DOMAIN_ID=$(python3 - <<'PY'
+from pathlib import Path
+from random import SystemRandom
+
+occupied = set()
+for table in (Path("/proc/net/udp"), Path("/proc/net/udp6")):
+    if table.exists():
+        for line in table.read_text().splitlines()[1:]:
+            occupied.add(int(line.split()[1].rsplit(":", 1)[1], 16))
+for domain in SystemRandom().sample(range(40, 96), 56):
+    first = 7400 + 250 * domain
+    if not occupied.intersection(range(first, first + 250)):
+        print(domain)
+        break
+else:
+    raise SystemExit(1)
+PY
+); then
+    fail 'No unused local DDS domain was found.' dds_domain_unavailable
+fi
+export ROS_DOMAIN_ID
+export GZ_PARTITION="coptrans_${run_dir##*/}"
+export GZ_IP="${GZ_IP:-127.0.0.1}"
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+setup_casadi
+{
+    printf 'ROS_DISTRO=%s\nROS_DOMAIN_ID=%s\nROS_LOCALHOST_ONLY=%s\nGZ_PARTITION=%s\nGZ_IP=%s\n' \
+        "$ROS_DISTRO" "$ROS_DOMAIN_ID" "$ROS_LOCALHOST_ONLY" "$GZ_PARTITION" "$GZ_IP"
+    printf 'git_commit='
+    git -C "$root" rev-parse HEAD
+    git_state=$(git -C "$root" status --porcelain)
+    if [[ -n $git_state ]]; then
+        printf 'git_dirty=true\n'
+    else
+        printf 'git_dirty=false\n'
+    fi
+    printf 'gazebo_sim=%s\n' "$gazebo_version"
+} >"$run_dir/environment.txt"
+python3 "$archive_tool" collect "$run_dir" "$archive_dir"
+python3 - "$run_dir" <<'PY'
+import json
+from pathlib import Path
+import sys
+run = Path(sys.argv[1])
+config = json.loads((run / "resolved_config.yaml").read_text())
+print(f"Configured planner {config['planner_backend']} | "
+      f"tracker {config.get('tracking_implementation', 'python')}/{config['controller_algorithm']} | "
+      f"profile {config.get('architecture_profile', 'baseline')} | "
+      f"scene {config['scenario']}/{config.get('scene_variant', 'default')}")
+if config.get("replay_of"):
+    print(f"Replay of {config['replay_of']}")
+    recorded = config.get("replay_git_commit")
+    current = dict(line.split("=", 1) for line in (run / "environment.txt").read_text().splitlines())
+    if recorded and recorded != current["git_commit"]:
+        print(f"Replay uses the current code ({current['git_commit'][:8]}). Original used {recorded[:8]}.")
+PY
+printf 'ROS_DOMAIN_ID=%s  GZ_PARTITION=%s\n' "$ROS_DOMAIN_ID" "$GZ_PARTITION"
+
+source_digest=$(fingerprint) || fail 'Could not verify the CopTrans source fingerprint.' source_fingerprint_failed
+rebuilding=false
+if ! install_receipt=$(matching_release "$source_digest"); then
+    if [[ ${config[3]} == True ]]; then
+        fail 'The current source or installed build does not match the verified Release. 请去掉 --no-build 重新运行。' overlay_source_mismatch
+    fi
+    command -v colcon >/dev/null || fail 'Colcon is required to build the workspace.' colcon_missing
+    rm -f -- "$source_stamp"
+    printf '正在构建当前工作区的 Release。\n'
+    build_release 2>&1 | tee "$run_dir/build.log"
+    built_digest=$(fingerprint) || fail 'Could not verify the CopTrans source fingerprint after the build.' source_fingerprint_failed
+    [[ $source_digest == "$built_digest" ]] || fail 'Source changed during the build. Rerun without --no-build.' source_changed_during_build
+    install_receipt=$(release_receipt) || fail 'Required CopTrans runtime files are missing.' overlay_artifact_missing
+    rebuilding=true
+else
+    printf '已核对源码和安装指纹，复用当前 Release。\n'
+fi
+[[ -r $install_base/setup.bash ]] || fail 'Build the Colcon workspace before using --no-build.' overlay_missing
+source "$install_base/setup.bash"
+if ! python3 - "$install_base" <<'PY'
+from importlib.util import find_spec
+from pathlib import Path
+import sys
+
+from ament_index_python.packages import get_package_prefix, PackageNotFoundError
+
+install = Path(sys.argv[1])
+packages = ("fwis_backends", "fwis_bringup", "fwis_common", "fwis_control",
+            "fwis_hybrid_joint", "fwis_hybrid_joint_ros", "fwis_multi_planner_cpp", "fwis_planning_core", "fwis_ros",
+            "fwis_rviz_plugins", "fwis_v3_msgs", "ranger_mini_description", "ranger_mini_gz")
+for package in packages:
+    try:
+        resolved = Path(get_package_prefix(package)).resolve()
+    except PackageNotFoundError:
+        sys.exit(f"Missing CopTrans overlay package: {package}")
+    if resolved not in (install, install / package):
+        sys.exit(f"{package} resolves to {resolved}, outside the selected install {install}")
+for module in ("fwis_backends", "fwis_bringup", "fwis_control", "fwis_ros",
+               "fwis_v3_msgs", "ranger_mini_gz", "fwis_multi_frontier_native",
+               "fwis_planning_core_native"):
+    spec = find_spec(module)
+    if spec is not None and spec.origin and not Path(spec.origin).absolute().is_relative_to(install):
+        sys.exit(f"{module} resolves to {spec.origin}, outside the selected install {install}")
+PY
+then
+    fail 'CopTrans package paths do not match the selected install. Open a fresh shell and rerun without --no-build.' overlay_package_mismatch
+fi
+for package in ros_gz_bridge rviz2; do
+    ros2 pkg prefix "$package" >/dev/null || fail "ROS package $package is unavailable." ros_package_missing
+done
+if [[ ${config[4]} == on ]]; then
+    ros2 pkg prefix rosbag2_transport >/dev/null || fail 'Recording requires rosbag2_transport.' rosbag_missing
+fi
+install_digest=${install_receipt%%$'\n'*}
+installed_files=${install_receipt#*$'\n'}
+if [[ $rebuilding == true ]]; then
+    stamp_release "$source_digest" "$install_digest"
+fi
+printf 'coptrans_source_sha256=%s\ncoptrans_install_sha256=%s\ncoptrans_build_type=Release\nCOPTRANS_INSTALL_BASE=%s\n' \
+    "$source_digest" "$install_digest" "$install_base" >> "$run_dir/environment.txt"
+printf 'coptrans_installed_files=%s\n' "$installed_files" >> "$run_dir/environment.txt"
+printf 'CopTrans Release install %s (source %s, runtime %s)\n' "$install_base" "${source_digest:0:12}" "${install_digest:0:12}"
+python3 "$archive_tool" collect "$run_dir" "$archive_dir"
+
+env --default-signal=INT,TERM setsid ros2 launch --noninteractive fwis_bringup test.launch.py \
+    "run_config:=$run_dir/resolved_config.yaml" > >(tee "$run_dir/launch.log" 9>&-) 2>&1 9>&- &
+launch_pid=$!
+launch_code=0
+wait "$launch_pid" || launch_code=$?
+if [[ -n $interrupted ]]; then
+    # Let Launch stop its own nodes before terminating any survivor in its session.
+    for ((attempt=0; attempt<80; attempt++)); do
+        kill -0 -- "-$launch_pid" 2>/dev/null || break
+        sleep .1
+    done
+    stop_remaining
+    wait "$launch_pid" 2>/dev/null || true
+fi
+
+python3 - "$run_dir" "$archive_dir" "$launch_code" "$interrupted" <<'PY'
+from pathlib import Path
+import sys
+import yaml
+
+folder, archive, launch_code, signal = Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+path = folder / "result.yaml"
+data = yaml.safe_load(path.read_text()) if path.exists() else {}
+config = yaml.safe_load((folder / "resolved_config.yaml").read_text())
+if data.get("status") == "passed" and config["record"] == "on" and not (folder / "bag" / "metadata.yaml").is_file():
+    data.update(status="failed", reason="bag_recording_missing")
+if signal:
+    code = 130 if signal == "INT" else 143
+    if config.get("interactive") and data.get("status") == "passed" and signal == "INT":
+        code = 0
+    data.setdefault("status", "cancelled")
+    if data["status"] == "cancelled":
+        data["reason"] = "operator_interrupt"
+    data["exit_signal"] = signal
+elif data.get("status") == "passed" and launch_code == 0:
+    code = 0
+elif data.get("status") == "timed_out":
+    code = 124
+else:
+    code = launch_code or 1
+    data.setdefault("status", "launch_failed")
+    data.setdefault("reason", "launch_exited_before_result")
+data["exit_code"] = code
+data["launch_exit_code"] = launch_code
+temporary = path.with_suffix(".tmp")
+temporary.write_text(yaml.safe_dump(data, sort_keys=False))
+temporary.replace(path)
+print(f"Result {data['status']} ({data.get('reason', '')})")
+if data.get("planner_source"):
+    print("Observed planner source", data["planner_source"])
+if data.get("model_sha256"):
+    print("Received model SHA-256", data["model_sha256"])
+print(archive / path.name)
+sys.exit(code)
+PY

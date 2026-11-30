@@ -11,7 +11,7 @@ import yaml
 
 from fwis_bringup.cts_cases import cargo_reference, case_poses, dock_assignment, load_cases
 from fwis_bringup.experiment_log import read_config, replay_config, retest_route
-from ranger_mini_gz.scene_generator import SCENARIOS, SCENE_VARIANTS
+from ranger_mini_gz.scene_generator import QUALIFICATION_SCENARIOS, SCENARIOS, SCENE_VARIANTS
 from ranger_mini_gz.scene_geometry import local_pose
 
 
@@ -79,9 +79,9 @@ def identifier(entries, name):
 def parse_arguments(argv, scenarios, registry, experiments):
     defaults = registry["defaults"]
     parser = argparse.ArgumentParser(
-        prog="scripts/test.sh", allow_abbrev=False,
+        prog="bash test", allow_abbrev=False,
         description="Run CopTrans in Gazebo and RViz2. Multi-vehicle runs wait for RViz endpoints by default.",
-        epilog="For an automatic formation run, use ./scripts/test.sh --task multi --experiment full_route")
+        epilog="For an automatic formation run, use bash test --task multi --experiment full_route")
     parser.add_argument("--mode", choices=("sim", "real"), default="sim")
     parser.add_argument("--task", choices=("single", "multi"), default="single")
     parser.add_argument("--scenario", choices=scenarios)
@@ -102,6 +102,7 @@ def parse_arguments(argv, scenarios, registry, experiments):
     parser.add_argument("--multi-reachable-clock", action=argparse.BooleanOptionalAction)
     parser.add_argument("--interactive", action="store_true",
                         help="Choose the formation start and goal in RViz before running the closed loop")
+    parser.add_argument("--workbench", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--case", help="Run a frozen CTS long-route case by ID")
     parser.add_argument("--dock-assignment", default="auto",
                         help="auto or the dock numbers for robot1, robot2, robot3, such as 1,3,2")
@@ -123,6 +124,10 @@ def parse_arguments(argv, scenarios, registry, experiments):
     if any(arg.split("=", 1)[0] in ("--gui", "--rviz") for arg in argv):
         parser.error("Gazebo GUI and RViz2 GUI are always enabled; --gui and --rviz are unavailable")
     args = parser.parse_args(argv)
+    if args.workbench:
+        if args.case or args.experiment or args.replay or args.retest:
+            parser.error("The workbench starts a new interactive route")
+        args.interactive = True
     if args.mode == "real":
         parser.exit(2, REAL_UNAVAILABLE + "\n")
     try:
@@ -151,7 +156,7 @@ def parse_arguments(argv, scenarios, registry, experiments):
     if args.task != "multi" and any(flag is not None for flag in (
             args.multi_native_frontier, args.multi_convex_corridor, args.multi_reachable_clock)):
         parser.error("multi planner options require --task multi")
-    if args.interactive and (args.task != "multi" or args.architecture_profile != "optimized"
+    if args.interactive and ((args.task != "multi" and not args.workbench) or args.architecture_profile != "optimized"
                              or args.without_planning_playback):
         parser.error("Interactive runs require multi, the optimized architecture and planning playback. "
                      "For an automatic run, specify --experiment full_route without --interactive.")
@@ -173,13 +178,18 @@ def parse_arguments(argv, scenarios, registry, experiments):
                                        args.multi_native_frontier, args.multi_convex_corridor,
                                        args.multi_reachable_clock))):
         parser.error("hybrid_joint uses the native tracker and its own joint solver configuration")
+    if args.workbench and (alias != planner_default or alias != "hybrid_joint"):
+        parser.error("The workbench uses the current default C++ joint planner")
+    if args.workbench and (controller != defaults["controller"] or args.speed_profile != defaults["speed_profile"]):
+        parser.error("The workbench uses the current default controller and speed profile")
     return args, alias, backend, controller, algorithm
 
 
-def resolve(argv, config_directory, scenario_directory, output):
+def resolve(argv, config_directory, scenario_directory, output, *, include_qualification=False):
     registry = read_config(config_directory / "test_defaults.yaml")
     experiments = read_config(config_directory / "experiments.yaml")
-    scenarios = tuple(name for name in SCENARIOS if (scenario_directory / f"{name}.yaml").is_file())
+    choices = (*SCENARIOS, *QUALIFICATION_SCENARIOS) if include_qualification else SCENARIOS
+    scenarios = tuple(name for name in choices if (scenario_directory / f"{name}.yaml").is_file())
     if not scenarios:
         raise ValueError("the scene registry contains no scenario files")
     args, alias, backend, controller, algorithm = parse_arguments(argv, scenarios, registry, experiments)
@@ -204,10 +214,9 @@ def resolve(argv, config_directory, scenario_directory, output):
         except (OSError, ValueError) as error:
             raise SystemExit(f"Replay: {error}") from None
         config["no_build"] = args.no_build
-        if args.headless:
-            if config.get("interactive"):
-                raise SystemExit("An interactive replay requires Gazebo and RViz")
-            config.update(gazebo_gui=False, rviz_gui=False)
+        if args.headless and config.get("interactive"):
+            raise SystemExit("An interactive replay requires Gazebo and RViz")
+        config.update(gazebo_gui=not args.headless, rviz_gui=not args.headless)
         if args.timeout is not None:
             config["timeout_s"] = args.timeout
         write_config(output, config, args.dry_run)
@@ -220,7 +229,8 @@ def resolve(argv, config_directory, scenario_directory, output):
         except (OSError, ValueError, KeyError) as error:
             raise SystemExit(f"Historical route: {error}") from None
         args.scenario, args.scene_variant, args.experiment = route["scenario"], route["scene_variant"], "full_route"
-        if args.scenario not in scenarios:
+        archived_scene = scenario_directory / f"{args.scenario}.yaml"
+        if args.scenario not in (*SCENARIOS, *QUALIFICATION_SCENARIOS) or not archived_scene.is_file():
             raise SystemExit(f"Historical scenario {args.scenario!r} is unavailable")
     selected_case = None
     if args.case:
@@ -257,7 +267,7 @@ def resolve(argv, config_directory, scenario_directory, output):
         goal, waypoints = [x, y, start[2] + dyaw], []
     layout = scene.get("obstacle_variants", {}).get(variant)
     assembly = (scene_task == "formation" and alias == "hybrid_joint" and
-                isinstance(layout, dict) and bool(layout.get("assembly_starts")))
+                (args.workbench or isinstance(layout, dict) and bool(layout.get("assembly_starts"))))
     if (args.case or args.dock_assignment) and not assembly:
         raise SystemExit("CTS cases and dock assignments require an assembly layout and the native planner")
     if selected_case:
@@ -323,6 +333,8 @@ def resolve(argv, config_directory, scenario_directory, output):
                   timeout_s=args.timeout or float(experiment.get("wall_timeout_s", registry["defaults"]["timeout_s"])),
                   no_build=args.no_build,
                   observation_s=registry["defaults"]["observation_s"], interactive=args.interactive)
+    if args.workbench:
+        config["workbench"] = True
     if assembly:
         single = registry["profiles"]["single"]
         quality = single["quality"]

@@ -73,15 +73,15 @@ AgileX 手册的性能表和 CAN 指令表给出最高车速 5.4 km/h（1.50 m/s
 
 ```bash
 cd /home/wq/Whut/CopTrans_base
-./scripts/test.sh --task single --scenario factory_indoor_01
-./scripts/test.sh --task multi --scenario factory_indoor_01 --experiment full_route
+bash test --task single --scenario factory_indoor_01
+bash test --task multi --scenario factory_indoor_01 --experiment full_route
 
-./scripts/test.sh --task multi --speed-profile baseline --architecture-profile optimized \
+bash test --task multi --speed-profile baseline --architecture-profile optimized \
   --without-planning-playback --multi-native-frontier --tracker-implementation cpp --no-build
-./scripts/test.sh --task multi --speed-profile baseline --architecture-profile optimized \
+bash test --task multi --speed-profile baseline --architecture-profile optimized \
   --multi-native-frontier --multi-convex-corridor --multi-reachable-clock \
   --tracker-implementation cpp --experiment full_route --no-build
-./scripts/test.sh --task single --planner-backend state_lattice --speed-profile baseline --no-build
+bash test --task single --planner-backend state_lattice --speed-profile baseline --no-build
 ```
 
 可用 `--no-build` 复用与当前源码一致的安装。仿真默认使用 `optimized`、C++ nonlinear 跟踪器和标准速度，单车使用 State Lattice，三车使用 `uniform_v02`。三车优化配置启用原生搜索前沿、凸走廊引导和共同可达时间轴。搜索使用 A/O/S 组合模式策略，并保留 C² 同步和回放状态机。架构回退用 `--architecture-profile baseline --tracker-implementation python`，旧仿真速度另选 `--speed-profile baseline`。[切换验收](ACCEPTANCE.md)

@@ -8,7 +8,7 @@ import numpy as np
 from scipy.interpolate import make_interp_spline
 import shapely as sg
 
-from ranger_mini_gz.blade_geometry import arc, local_footprint, primitives, world_footprint
+from ranger_mini_gz.blade_geometry import arc, configured_reference, local_footprint, primitives, world_footprint
 
 
 @dataclass(frozen=True)
@@ -46,8 +46,7 @@ def seed(scene, offset):
     start, goal = experiment["start"], experiment["goal"]
     site = scene.blade_site
     if "geometric_reference" in site.config:
-        return np.asarray([experiment[p] if isinstance(p, str) else p
-                           for p in site.config["geometric_reference"]], dtype=float)
+        return configured_reference(scene)
     if site.centreline is not None:
         rows = site.config["road"]["centerline_primitives"]
         parts = primitives(rows)
@@ -382,6 +381,133 @@ def local_repairs(scene, certifier, reference, limits, period, allow_oblique):
     return None
 
 
+def transfer_spline_clearance(spline, certifier, region, limits, *, incoming):
+    length = spline.t[-1]
+    start, end = (max(0., length-16.), length) if incoming else (0., min(34., length))
+    stations = np.linspace(start, end, math.ceil((end-start)/.25)+1)
+    cargo, cars, speed, yaw_rate = kinematics(spline, stations, certifier.offsets)
+    if np.any(speed < .25) or np.any(np.abs(yaw_rate) > speed/limits.min_radius):
+        return 0.
+    shapes = certifier.footprints(cargo, cars[:, :, 2])
+    if not sg.covers(region, shapes).all():
+        return 0.
+    return float(certifier.minimum_clearances(cargo, cars[:, :, 2]).min())
+
+
+def transfer_options(scene, certifier, reference, limits, period):
+    """Sample lateral connectors before low-clearance sections of the reference."""
+    station = np.r_[0., np.linalg.norm(np.diff(reference[:, :2], axis=0), axis=1).cumsum()]
+    gaps = certifier.minimum_clearances(reference, np.repeat(reference[:, 2:3], 2, axis=1))
+    bottlenecks = []
+    for index in np.argsort(gaps[1:-1], kind="stable")+1:
+        if gaps[index] >= limits.clearance+.04:
+            break
+        if all(abs(station[index]-other) > 16. for other in bottlenecks):
+            bottlenecks.append(station[index])
+            if len(bottlenecks) == 3:
+                break
+    if not bottlenecks:
+        return []
+
+    stations = np.concatenate([b - np.arange(.6, 11., .7) for b in bottlenecks])
+    pivots = np.unique(np.searchsorted(station, stations[(stations > 8.) & (stations < station[-1]-8.)]))
+    region = certifier.screening_region(limits.clearance+.01)
+    screened = []
+    for pivot in pivots:
+        start = reference[pivot]
+        yaw = start[2]
+        normal = np.array((-math.sin(yaw), math.cos(yaw), 0.))
+        if not sg.covers(region, certifier.footprints(start[None, :], np.full((1, 2), yaw))).all():
+            continue
+        approaches = []
+        for spacing in (1.2, 1.7):
+            spline = fit(reference[:pivot+1], spacing)
+            gap = transfer_spline_clearance(spline, certifier, region, limits, incoming=True)
+            if gap:
+                approaches.append((spacing, spline, gap))
+        if not approaches:
+            continue
+        for lateral in (-.28, -.20, -.15, -.10, .10, .15, .20, .28):
+            offset = lateral*normal
+            positions = np.linspace(start, start+offset, 5)
+            if not sg.covers(region, certifier.footprints(positions, np.full((5, 2), yaw))).all():
+                continue
+            for merge in (10., 16., 22.):
+                blend = np.clip((station[pivot:]-station[pivot])/merge, 0., 1.)
+                weight = 1-blend**3*(10+blend*(-15+6*blend))
+                after = reference[pivot:] + weight[:, None]*offset
+                after[-1] = reference[-1]
+                for spacing, approach, incoming_gap in approaches:
+                    departure = fit(after, spacing)
+                    outgoing_gap = transfer_spline_clearance(departure, certifier, region, limits, incoming=False)
+                    if outgoing_gap:
+                        screened.append((min(incoming_gap, outgoing_gap), pivot, lateral, merge,
+                                         spacing, approach, departure, positions[-1]))
+
+    candidates = []
+    used = set()
+    # Keep distinct connectors after the inexpensive local geometry screen.
+    for gap, pivot, lateral, merge, spacing, approach, departure, destination in sorted(
+            screened, key=lambda row: row[0], reverse=True):
+        key = pivot, lateral
+        if key in used:
+            continue
+        try:
+            incoming, incoming_limits = time_scale(approach, scene.offsets, limits, period)
+            outgoing, outgoing_limits = time_scale(departure, scene.offsets, limits, period)
+            transfer = oblique_segment((reference[pivot], destination), scene.offsets, limits, period)
+            track, events = join_segments([(0, incoming), (1, transfer), (0, outgoing)], period, limits.mode_dwell)
+        except ValueError:
+            continue
+        candidates.append((track, dict(
+            mode_sequence=["Ackermann", "Oblique", "Ackermann"], mode_switches=2,
+            lateral_adjustment_m=lateral, transfer_pose=reference[pivot].tolist(), merge_m=merge,
+            spline_spacing_m=spacing, screen_clearance_m=gap, mode_events=events,
+            cruise_dynamics=[incoming_limits, outgoing_limits]),
+            min(incoming_limits["min_body_turn_radius_m"], outgoing_limits["min_body_turn_radius_m"])))
+        used.add(key)
+        if len(candidates) == 4:
+            break
+    return candidates
+
+
+def rank_corridor_candidates(scene, certifier, reference, limits, period, ackermann, allow_oblique):
+    candidates = [(data, dict(mode_sequence=["Ackermann"], mode_switches=0, dynamics=dynamics,
+                              seed_offset_m=offset, spline_spacing_m=spacing, screen_clearance_m=gap),
+                   dynamics["min_body_turn_radius_m"])
+                  for _, data, dynamics, offset, spacing, gap in ackermann]
+    if allow_oblique:
+        candidates.extend(transfer_options(scene, certifier, reference, limits, period))
+
+    rejected, certified = [], []
+    for data, details, radius in candidates:
+        start = perf_counter()
+        gaps = certifier.minimum_clearances(data["cargo"][::8], data["vehicles"][::8, :, 2])
+        margin = float(gaps.min())
+        if margin < limits.clearance:
+            rejected.append(dict(details, reason="sample_clearance", sampled_clearance_m=margin))
+            continue
+        proof = certify_candidate(certifier, data, limits.clearance)
+        timed = dict(details, certificate=proof, certification_wall_s=perf_counter()-start)
+        if not proof["passed"]:
+            rejected.append(timed)
+            continue
+        clearance = min(proof["swept_road_clearance_lower_bound_m"], proof["swept_grid_clearance_lower_bound_m"])
+        duration = float(data["time"][-1])
+        score = duration + 6/max(.1, clearance) + 8/radius
+        certified.append((score, data, dict(timed, score=score, duration_s=duration)))
+
+    if not certified:
+        return None, dict(status="failed", reason="no corridor candidate passed continuous certification",
+                          feasible_candidates=0, attempts=rejected)
+    ranked = sorted(certified, key=lambda candidate: candidate[0])
+    _, data, chosen = ranked[0]
+    return data, dict(chosen, status="passed", planner="dual_rigid_blade_corridor_candidates",
+                      feasible_candidates=len(ranked),
+                      ranked_candidates=[details for _, _, details in ranked],
+                      attempts=[*rejected, *(details for _, _, details in reversed(ranked))])
+
+
 def plan(scene, occupied, period=.025, *, ackermann_only=False):
     from ranger_mini_gz.blade_certify import BladeCertifier
 
@@ -395,7 +521,13 @@ def plan(scene, occupied, period=.025, *, ackermann_only=False):
     rejections = []
     candidates = ackermann_options(scene, limits, period, reference, rejected=rejections)
     tried = []
-    for _, data, dynamics, offset, spacing, gap in candidates:
+    corridor = reference is not None and scene.blade_site.centreline is not None
+    if corridor:
+        data, report = rank_corridor_candidates(scene, certifier, reference, limits, period, candidates, not ackermann_only)
+        if data is not None:
+            return data, dict(report, limits=vars(limits), rejected_candidates=rejections, wall_s=perf_counter()-begin)
+        tried = report["attempts"]
+    for _, data, dynamics, offset, spacing, gap in (() if corridor else candidates):
         cert_start = perf_counter()
         report = certify_candidate(certifier, data, limits.clearance)
         tried.append(dict(seed_offset_m=offset, spline_spacing_m=spacing, screen_clearance_m=gap,

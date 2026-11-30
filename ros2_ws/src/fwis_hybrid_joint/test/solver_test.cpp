@@ -1,4 +1,5 @@
 #include "fwis_hybrid_joint/model.hpp"
+#include "../src/formation_lattice.hpp"
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <cmath>
@@ -22,6 +23,17 @@ hj::Request request(bool formation=false){
   return r;
 }
 auto deadline(){return hj::Clock::now()+std::chrono::seconds(8);}
+TEST(NativeSolver, TightCargoGuideRecoversAClearSubcentimetrePassage) {
+  auto r=request(true);r.cargo=hj::Footprint{0,0,.8,1.};
+  r.start.reference={-2,0,0};r.goal.reference={2,0,0};
+  const std::vector<std::array<double,4>> walls{{0,.755,7.5,.25},{0,-.755,7.5,.25}};
+  auto stop=[](){return false;};
+  EXPECT_TRUE(hj::formation_channel(r,walls,4,.20,stop).empty());
+  const auto path=hj::formation_channel(r,walls,4,.20,stop,hj::ChannelEnvelope::TightCargo);
+  ASSERT_GE(path.size(),2u);
+  EXPECT_DOUBLE_EQ(path.front().x,r.start.reference.x);
+  EXPECT_DOUBLE_EQ(path.back().x,r.goal.reference.x);
+}
 TEST(NativeSolver,RepeatedRequestsRebindEndpointsAndCanonicalInactiveGears){
   auto r=request();
   for(int i=0;i<3;++i){

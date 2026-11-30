@@ -8,6 +8,7 @@ import json
 import math
 import os
 from pathlib import Path
+from shlex import quote
 import signal
 import subprocess
 import sys
@@ -150,7 +151,7 @@ def preview(case, scene, trajectory):
 
 def offline(package, archive, names, ackermann_only):
     run = Path(tempfile.mkdtemp(prefix=datetime.now().strftime("%Y%m%d_%H%M%S_blade_"), dir=archive))
-    print(f"Offline results {run}", flush=True)
+    print(f"轨迹与认证记录 {run}", flush=True)
     results = {}
     for name in names:
         case = run / name
@@ -175,7 +176,7 @@ def offline(package, archive, names, ackermann_only):
         results[name] = report
         print(f"{name}: {report['status']}  {report['wall_s']:.3f} s", flush=True)
     save_json(run / "summary.json", results)
-    return 0 if all(r["status"] == "passed" for r in results.values()) else 1
+    return run, all(r["status"] == "passed" for r in results.values())
 
 
 def existing_gazebo():
@@ -254,6 +255,8 @@ def closed_loop(package, archive, case, gui, rviz, factor):
             raise ValueError(f"Gazebo is already running (PID {pid})")
         trial = Path(tempfile.mkdtemp(prefix="gazebo_", dir=case))
         print(f"Gazebo results {trial}", flush=True)
+        if rviz:
+            print("正在准备 Gazebo 场景，生成后将打开 Gazebo 和 RViz。", flush=True)
         world_dir = Path(temp)
         with np.load(case / "plan.npz", allow_pickle=False) as trajectory:
             plant = generate_run_world(world_dir, trial, scene, package, trajectory["vehicles"][0, :, 2], factor)
@@ -355,12 +358,13 @@ def main():
     parser.add_argument("--scene-package-dir", type=Path, required=True)
     parser.add_argument("--archive", type=Path, required=True)
     commands = parser.add_subparsers(dest="command", required=True)
-    off = commands.add_parser("plan")
+    off = commands.add_parser("plan", description="Save certified trajectories offline for later Gazebo and RViz runs.")
     off.add_argument("scenes", nargs="*")
     off.add_argument("--hard", action="store_true", help="run the tighter three-scene suite")
-    off.add_argument("--ackermann-only", action="store_true", help="compare with whole-route Ackermann search")
+    off.add_argument("--ackermann-only", action="store_true", help="compare with candidates restricted to Ackermann")
     sim = commands.add_parser("run")
-    sim.add_argument("case", type=Path)
+    sim.add_argument("case", metavar="SCENE_OR_PLAN_DIR", type=Path,
+                     help="plan a named blade scene before running, or reuse a certified plan directory")
     sim.add_argument("--gui", action="store_true")
     sim.add_argument("--rviz", action="store_true", help="show Gazebo and a synchronized RViz view")
     sim.add_argument("--real-time-factor", type=float)
@@ -373,13 +377,27 @@ def main():
         names = args.scenes or (BLADE_HARD_SCENES if args.hard else BLADE_SCENES)
         if set(names) - set(ALL_BLADE_SCENES) or len(set(names)) != len(names):
             parser.error("choose distinct scene names from " + ", ".join(ALL_BLADE_SCENES))
-        return offline(package, archive, names, args.ackermann_only)
+        run, passed = offline(package, archive, names, args.ackermann_only)
+        for name in names:
+            case = run / name
+            if (case / "plan.npz").is_file():
+                print(f"Gazebo + RViz 运行命令\n  bash test --blade-run {quote(str(case))}", flush=True)
+        return 0 if passed else 1
     gui = args.gui or args.rviz
     factor = args.real_time_factor if args.real_time_factor is not None else (1. if gui else 3.)
     if not math.isfinite(factor) or not .1 <= factor <= 5.:
         parser.error("--real-time-factor must be between 0.1 and 5.0")
     try:
-        return closed_loop(package, archive, args.case.resolve(), gui, args.rviz, factor)
+        case = args.case
+        scene = str(case)
+        if scene in ALL_BLADE_SCENES and not case.exists():
+            if args.rviz:
+                print(f"正在为 {scene} 规划并认证轨迹，随后自动启动 Gazebo 和 RViz。", flush=True)
+            run, passed = offline(package, archive, (scene,), ackermann_only=False)
+            if not passed:
+                return 1
+            case = run / scene
+        return closed_loop(package, archive, case.resolve(), gui, args.rviz, factor)
     except (OSError, ValueError) as error:
         parser.exit(2, str(error) + "\n")
 

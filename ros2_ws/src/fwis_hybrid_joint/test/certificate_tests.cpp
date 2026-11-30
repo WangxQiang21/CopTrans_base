@@ -1,5 +1,7 @@
 #include "fwis_hybrid_joint/model.hpp"
+#include "../src/seed_geometry.hpp"
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <cmath>
 #include <limits>
 namespace h=fwis_hybrid_joint;
@@ -49,6 +51,48 @@ TEST(HybridCertificate, StraightSingleAndFormation) {
     const auto res=audit(request(f),plan);
     EXPECT_TRUE(res.executable)<<res.reason;
   }
+}
+TEST(HybridCertificate, SeedSweepIncludesTheInteriorOfAStationaryChassisTurn) {
+  auto r=request(true);
+  r.vehicles={{0,1,.838,.600},{0,-1,.838,.600},{1,0,.838,.600}};
+  r.cargo=h::Footprint{.50,0.,2.05,2.80};
+  std::vector<std::uint8_t> cells(120*120);
+  std::fill_n(cells.begin()+89*120,120,100); // wall at y = 4.45
+  r.grid=std::make_shared<h::GridSnapshot>(120,120,.05,fwis_planning_core::Point2d{},cells);
+  h::Phase spin=straight();spin.mode=h::Mode::S;
+  spin.pieces[0].x=line(3,0);spin.heading1[0]=pi/2;
+  const auto end=h::Clock::now()+std::chrono::seconds(2);
+  h::SeedGeometry geom(r);
+  auto stopped=spin;stopped.heading1[0]=0.;
+  EXPECT_TRUE(geom.sweep(stopped,end,{}).executable);
+  stopped.heading0[0]=stopped.heading1[0]=pi/2;
+  EXPECT_TRUE(geom.sweep(stopped,end,{}).executable);
+  EXPECT_EQ(geom.sweep(spin,end,{}).reason,"MAP_OBB_COLLISION");
+  spin.duration*=2;
+  EXPECT_EQ(geom.sweep(spin,end,{}).reason,"MAP_OBB_COLLISION");
+  EXPECT_EQ(geom.hits(),1u);
+}
+TEST(HybridCertificate, ClockTrialsReuseOnlyIdenticalGeometryAndStillEnforceDynamics) {
+  auto r=request(true);h::Plan plan{{straight(20.)}};
+  boundary(r.start,h::evaluate_geometry(r,plan.phases[0],0.),3);
+  boundary(r.goal,h::evaluate_geometry(r,plan.phases[0],1.),3);
+  h::SeedGeometry geom(r);const auto end=h::Clock::now()+std::chrono::seconds(2);
+  std::vector<double> bounds;
+  ASSERT_TRUE(geom.check(r,plan,end,{},&bounds).executable);
+  ASSERT_EQ(bounds.size(),1u);
+  plan.phases[0].duration=bounds[0]*1.00001;
+  EXPECT_TRUE(h::certify(r,plan,end).executable);
+  plan.phases[0].duration=1.;plan.phases[0].cruise_ramp_fraction=.125;
+  EXPECT_FALSE(geom.check(r,plan,end,{}).executable);
+  EXPECT_EQ(geom.sweeps(),1u);EXPECT_EQ(geom.hits(),1u);
+  plan.phases[0].pieces[0].x[2]-=.1;
+  EXPECT_TRUE(geom.sweep(plan.phases[0],end,{}).executable);
+  EXPECT_EQ(geom.sweeps(),2u);
+  auto changed=r;changed.vehicles[0][2]+=.1;
+  EXPECT_THROW(geom.check(changed,plan,end,{}),std::invalid_argument);
+  auto cancelled=straight(15.);cancelled.heading0[0]=1.;
+  EXPECT_EQ(geom.sweep(cancelled,end,[]{return true;}).reason,"CERTIFICATION_BUDGET");
+  EXPECT_TRUE(geom.sweep(cancelled,end,{}).executable);
 }
 TEST(HybridCertificate, DualPolygonRejectsBladeContactAndKeepsConcaveCutouts) {
   std::vector<std::uint8_t> cells(100*100);

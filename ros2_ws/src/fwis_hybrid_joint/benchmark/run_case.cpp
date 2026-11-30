@@ -165,16 +165,21 @@ Value audit(const hj::Audit& a) {
   return out;
 }
 double angle_error(double a,double b) {return std::abs(std::remainder(a-b,2.*std::acos(-1.)));}
+std::string mode_sequence(const hj::Plan& plan) {
+  std::string modes;
+  for (const auto& phase : plan.phases) {
+    if (phase.kind == hj::Kind::Motion) modes += letter(phase.mode);
+  }
+  return modes;
+}
 Value diagnostics(const hj::Request& r,const hj::Plan& p) {
   const size_t n=r.vehicles.size();
   Value v;
   double pos=0,yaw=0,speed=0,curvature=0,odist=0,spin=0,cruise=0,longest=0;
   unsigned internal_stops=0,aux=0;
-  std::string modes;
   const hj::Phase* previous=nullptr;
   for(const auto& ph:p.phases) {
     if(ph.kind!=hj::Kind::Motion)continue;
-    modes+=letter(ph.mode);
     if(previous && ph.mode==hj::Mode::A && previous->mode==hj::Mode::A &&
         std::equal(ph.gear.begin(),ph.gear.begin()+n,previous->gear.begin())) ++internal_stops;
     previous=&ph;
@@ -218,7 +223,7 @@ Value diagnostics(const hj::Request& r,const hj::Plan& p) {
   double endpoint_yaw=r.goal.constrain_reference_yaw?angle_error(last.reference.yaw,r.goal.reference.yaw):0.;
   for(size_t i=0;i<n;++i)if(r.goal.constrain_heading[i])
     endpoint_yaw=std::max(endpoint_yaw,angle_error(last.bodies[i].pose.yaw,r.goal.heading[i]));
-  v["constrained_terminal_yaw_rad"]=endpoint_yaw;v["mode_sequence"]=modes;v["aux_blocks"]=aux;
+  v["constrained_terminal_yaw_rad"]=endpoint_yaw;v["aux_blocks"]=aux;
   v["oblique_distance_m"]=odist;v["total_spin_rad"]=spin;v["a_length_m"]=cruise;v["longest_A_m"]=longest;
   v["internal_stops"]=internal_stops;v["join_position_m"]=pos;v["join_yaw_rad"]=yaw;
   v["join_speed_mps"]=speed;v["curvature_jump"]=curvature;
@@ -237,7 +242,7 @@ Value run(const Value& input) {
     return audit(hj::certify_polygon(r,plan(input["plan"]),polygon,deadline));
   if (!polygon.empty())
     throw std::invalid_argument("cargo_polygon is supported by certify and check_footprint");
-  if ((operation!="solve" && operation!="docking") || input.isMember("plan"))
+  if ((operation!="solve" && operation!="docking" && operation!="docking_graph") || input.isMember("plan"))
     throw std::invalid_argument("unrecognized or non-blind solve");
   hj::SolveOptions options;
   const auto& opt=input["options"];
@@ -245,7 +250,8 @@ Value run(const Value& input) {
     for (char c:opt["sequence"].asString()) options.initial_sequence.push_back(mode(c));
     options.enable_edits=opt["enable_edits"].asBool(); options.movable_switches=opt["movable_switches"].asBool();
   }
-  auto solution=operation=="docking"?hj::solve_docking(r,deadline):hj::solve(r,deadline,{},options);
+  auto solution=operation=="docking_graph"?hj::solve_docking_graph(r,deadline):
+    operation=="docking"?hj::solve_docking(r,deadline):hj::solve(r,deadline,{},options);
   auto wall=std::chrono::duration<double>(hj::Clock::now()-begin).count();
   out["wall_s"]=wall; out["deadline_overrun_s"]=std::max(0.,wall-budget);
   out["status"]=solution.status; out["reason"]=solution.reason;
@@ -265,12 +271,17 @@ Value run(const Value& input) {
   if (solution.plan) {
     out["plan"]=encode(*solution.plan);
     out["duration_s"]=hj::duration(*solution.plan);
-    out["metrics"]=diagnostics(r,*solution.plan);
-    const auto scored=hj::score_policy(r,*solution.plan,hj::Clock::now()+std::chrono::seconds(5));
-    auto& m=out["metrics"];
-    m["aux_blocks"]=scored.auxiliary_blocks;m["auxiliary_cost"]=scored.auxiliary_cost;m["execution_cost"]=scored.execution_cost;
-    m["policy_reference_length_m"]=scored.reference_length;m["steering_effort"]=scored.steering_effort;
-    m["jerk_effort"]=scored.jerk_effort;m["clearance_effort"]=scored.clearance_effort;
+    const bool assembly_compact = r.vehicles.size() == 1 && !r.cargo &&
+      input.get("assembly_compact", false).asBool();
+    if (!assembly_compact) {
+      out["metrics"]=diagnostics(r,*solution.plan);
+      const auto scored=hj::score_policy(r,*solution.plan,hj::Clock::now()+std::chrono::seconds(5));
+      auto& m=out["metrics"];
+      m["aux_blocks"]=scored.auxiliary_blocks;m["auxiliary_cost"]=scored.auxiliary_cost;m["execution_cost"]=scored.execution_cost;
+      m["policy_reference_length_m"]=scored.reference_length;m["steering_effort"]=scored.steering_effort;
+      m["jerk_effort"]=scored.jerk_effort;m["clearance_effort"]=scored.clearance_effort;
+    }
+    out["metrics"]["mode_sequence"]=mode_sequence(*solution.plan);
     out["audit"]=audit(hj::certify(r,*solution.plan,hj::Clock::now()+std::chrono::seconds(5)));
   }
   out["actual_backend"]=r.vehicles.size()==1?"single_hybrid_joint_cpp":"formation_hybrid_joint_cpp";

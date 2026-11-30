@@ -7,9 +7,11 @@ namespace fwis_hybrid_joint {
 // concave cargo outline as the exact union of triangles in the cargo frame.
 class FormationCollision {
 public:
-  FormationCollision(const Request&, const CargoPolygon& polygon);
+  FormationCollision(const Request&, const CargoPolygon& polygon, bool use_rigid_layout = false);
   fwis_planning_core::CollisionResult check(
     Pose2d reference, const double* headings, std::size_t count, double padding = 0.) const;
+  bool rectangular_translation_clear(Pose2d midpoint,const Headings&,std::size_t count,
+                                    fwis_planning_core::Point2d half_travel,double padding) const;
   double polygon_radius() const noexcept { return radius_; }
   const char* reason(fwis_planning_core::CollisionReason collision) const noexcept;
 

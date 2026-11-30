@@ -1,6 +1,7 @@
 #include "fwis_hybrid_joint_ros/inputs.hpp"
 #include "cargo_footprint_trace.hpp"
 #include <nav_msgs/msg/path.hpp>
+#include <std_msgs/msg/u_int32.hpp>
 #include <atomic>
 #include <future>
 
@@ -10,9 +11,23 @@ class Planner final : public Inputs
 {
 public:
   Planner()
-  : Inputs("hybrid_joint_planner")
+  : Inputs("hybrid_joint_planner"), operator_confirmation(declare_parameter("operator_confirmation", false))
   {
     output = create_publisher<Envelope>(model_topic(), durable());
+    if (operator_confirmation) {
+      preview_output = create_publisher<Envelope>("/hybrid_joint/preview", durable());
+      release_request = create_subscription<std_msgs::msg::UInt32>(
+        "/hybrid_joint/release_preview", 10,
+        [this](const std_msgs::msg::UInt32 & selection) {release_preview(selection.data);});
+    }
+    if (operator_confirmation || settings.multi) {
+      operator_stop = create_subscription<std_msgs::msg::String>(
+        "/hybrid_joint/cancel", 1,
+        [this](const std_msgs::msg::String &) {
+          if (operator_confirmation) {invalidate();}
+          stop_cargo_trace();
+        });
+    }
     if (settings.multi) {
       state = create_publisher<std_msgs::msg::String>("/formation/optimizer_status", durable());
       progress = create_publisher<std_msgs::msg::String>(
@@ -31,9 +46,6 @@ public:
             reset_cargo_trace();
           }
         });
-      cargo_trace_stop = create_subscription<std_msgs::msg::String>(
-        "/hybrid_joint/cancel", 1,
-        [this](const std_msgs::msg::String &) {stop_cargo_trace();});
       rcl_jump_threshold_t rewind{};
       rewind.min_backward.nanoseconds = -1;
       // Clock callbacks can enter while the ROS clock's mutex is held.
@@ -57,16 +69,20 @@ public:
 
 private:
   struct Work {Context context;Specs specs;};
+  struct Preview {Work request;hj::Plan plan;};
+  const bool operator_confirmation;
+  std::optional<Preview> ready_preview;
   std::optional<Work> pending, current;
   std::atomic<bool> cancel{false};
   std::future<hj::Result> worker;
   bool obsolete{};
-  rclcpp::Publisher<Envelope>::SharedPtr output;
+  rclcpp::Publisher<Envelope>::SharedPtr output, preview_output;
+  rclcpp::Subscription<std_msgs::msg::UInt32>::SharedPtr release_request;
   rclcpp::Publisher<Timed>::SharedPtr single;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr state, search, job, progress;
   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr cargo_trace;
   rclcpp::Subscription<visualization_msgs::msg::MarkerArray>::SharedPtr interactive_endpoints;
-  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr cargo_trace_stop;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr operator_stop;
   std::optional<int64_t> cargo_trace_stamp;
   bool cargo_trace_cancelled{};
   std::atomic<bool> cargo_trace_clock_reset{false};
@@ -155,6 +171,12 @@ private:
     cancel.store(true);
     obsolete = true;
     pending.reset();
+    ready_preview.reset();
+    if (operator_confirmation) {
+      nav_msgs::msg::Path empty;
+      empty.header.frame_id = "map";
+      for (const auto & path : paths) {path->publish(empty);}
+    }
     reset_cargo_trace();
   }
   void failure(uint32_t id, const std::string & reason) override
@@ -175,6 +197,38 @@ private:
     pending = Work{std::move(c), std::move(s)};
     poll();
   }
+  void release_preview(uint32_t id)
+  {
+    if (!ready_preview || ready_preview->request.context.id != id) {return;}
+    auto selected = std::move(*ready_preview);
+    ready_preview.reset();
+    try {
+      if (!request_ready()) {throw std::invalid_argument("native_clock_or_map_not_ready");}
+      const auto publication = now().nanoseconds();
+      const auto epoch = publication + std::llround(settings.lead * 1e9);
+      auto envelope = encode(selected.request.context, selected.plan, epoch,
+        std::chrono::duration_cast<std::chrono::nanoseconds>(hj::Clock::now().time_since_epoch()).count(),
+        publication);
+      display_samples(envelope, selected.request.context, selected.plan);
+      envelope.trajectory.vehicles = std::move(selected.request.specs);
+      output->publish(envelope);
+      if (single) {publish_single_trajectory(envelope);}
+    } catch (const std::exception & e) {failure(id, e.what());}
+  }
+  void publish_single_trajectory(const Envelope & envelope)
+  {
+    Timed trajectory;
+    trajectory.header = envelope.header;
+    trajectory.plan_id = envelope.plan_id;
+    for (const auto & sample : envelope.trajectory.trajectories[0].points) {
+      auto & point = trajectory.points.emplace_back();
+      point.time_from_start = sample.time_from_start;
+      point.center_pose = sample.center_pose;
+      point.mode = sample.mode;
+      point.v = sample.center_speed_mps;
+    }
+    single->publish(trajectory);
+  }
   void publish(const hj::Result & r)
   {
     auto & c = current->context;
@@ -190,7 +244,12 @@ private:
     display_samples(envelope, c, *r.plan);
     envelope.trajectory.vehicles = current->specs;
     const auto publish_begin = hj::Clock::now();
-    output->publish(envelope);
+    if (operator_confirmation) {
+      ready_preview = Preview{*current, *r.plan};
+      preview_output->publish(envelope);
+    } else {
+      output->publish(envelope);
+    }
     const auto submitted = hj::Clock::now();
     Json::Value stages;
     stages["policy_status"] = r.status;
@@ -241,17 +300,7 @@ private:
       progress_message(c.id, r.status == "FEASIBLE_POLICY_DEGRADED" ? "policy_degraded" : "certified", r.reason);
       return;
     }
-    Timed t;
-    t.header = envelope.header;
-    t.plan_id = c.id;
-    for (const auto & v:envelope.trajectory.trajectories[0].points) {
-      auto & p = t.points.emplace_back();
-      p.time_from_start = v.time_from_start;
-      p.center_pose = v.center_pose;
-      p.mode = v.mode;
-      p.v = v.center_speed_mps;
-    }
-    single->publish(t);
+    if (!operator_confirmation) {publish_single_trajectory(envelope);}
     single_status(
       "success id=" + std::to_string(
         c.id) + " source=hybrid_joint schema=" + schema + " solver_build=" + build_digest() + " legacy_fallback=false speed_profile=" +

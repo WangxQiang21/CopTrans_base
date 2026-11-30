@@ -5,13 +5,56 @@ import numpy as np
 import pytest
 
 from ranger_mini_gz.scene_generator import (
-    SCENARIOS, clearance_summary, generate_scene, installed_paths, load_scene, read_map, scene_audit,
+    QUALIFICATION_SCENARIOS, SCENARIOS, clearance_summary, generate_scene, installed_paths, load_scene, read_map, scene_audit,
 )
 from ranger_mini_gz.scene_geometry import Obstacle, interpolate, rasterize
 
 
 def paths():
     return (Path(__file__).resolve().parents[1], *installed_paths()[1:])
+
+
+def test_tight_blade_mountain_uses_one_width_along_its_entire_road():
+    scene = load_scene("blade_mountain_hard", paths=paths())
+    site = scene.blade_site
+    assert site.road.equals(site.centreline.buffer(1.45, cap_style="flat", quad_segs=64))
+    audit = scene_audit(scene)
+    for endpoint in ("start", "goal", "key_pose"):
+        assert audit[endpoint]["inside_road"]
+    assert audit["street_witness"]["conservative_lower_bound_m"] > 0.
+
+
+def test_upper_inside_street_house_aligns_with_both_kerbs():
+    import shapely as sg
+    from ranger_mini_gz.blade_world import buildings
+
+    scene = load_scene("blade_right_angle_hard", paths=paths())
+    site = scene.blade_site
+    _, footprints = buildings(site, sg.box(0, 0, *scene.size))
+    house = next(p for p in footprints if p.covers(sg.Point(37, 43)))
+    _, _, east, north = house.bounds
+    assert east == pytest.approx(40.925 - .352)
+    assert north == pytest.approx(46.925 - .352)
+    assert house.distance(site.road) == pytest.approx(.352)
+
+
+def test_tight_roundabout_uses_tangent_entrances_and_narrower_cross_sections():
+    import shapely as sg
+
+    scene = load_scene("blade_roundabout_hard", paths=paths())
+    road = scene.blade_site.road
+    assert road.is_valid and len(road.interiors) == 1
+    assert road.intersection(sg.LineString([(12, 32), (12, 48)])).length == pytest.approx(5.60)
+    assert road.intersection(sg.LineString([(40, 40), (57, 57)])).length == pytest.approx(5.45, abs=.001)
+
+    # The four approach end caps retain their right angles. The roadway
+    # between them has only the small angle changes used to sample the arcs.
+    points = np.asarray(road.exterior.coords[:-1])
+    edges = np.roll(points, -1, axis=0) - points
+    yaws = np.arctan2(edges[:, 1], edges[:, 0])
+    turns = (yaws - np.roll(yaws, 1) + np.pi) % (2*np.pi) - np.pi
+    interior = np.max(np.abs(points - [40, 40]), axis=1) < 35.99
+    assert np.max(np.abs(turns[interior])) < .01
 
 
 def parse_collision(model):
@@ -32,7 +75,7 @@ def parse_collision(model):
     return Obstacle.load(row)
 
 
-@pytest.mark.parametrize("name", SCENARIOS)
+@pytest.mark.parametrize("name", (*SCENARIOS, *QUALIFICATION_SCENARIOS))
 def test_sdf_collision_raster_and_visual_only_objects(name, tmp_path):
     locations = paths()
     scene = load_scene(name, paths=locations)
