@@ -1,0 +1,2214 @@
+{
+  "INDOOR_S1_E": {
+    "baseline": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "CERTIFIED_MULTIMODE_CHANNEL",
+      "recertified": true,
+      "first_certified_s": 0.081588424,
+      "planner_s": 2.112559097,
+      "duration_s": 86.48572178823723,
+      "prepare_s": 9.14570493703214,
+      "hold_s": 0.0,
+      "mode_sequence": "ASO",
+      "switches": 2,
+      "stationary_transitions": 2,
+      "reference_length_m": 36.162361907303925,
+      "phase_seconds": {
+        "A": 67.61091389570409,
+        "prepare": 9.14570493703214,
+        "S": 1.184731201948649,
+        "O": 8.54437175355235,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.08615251299999999,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "FORMATION_LATTICE_4",
+            "status": "CERTIFIED",
+            "wall_s": 2.073658673
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 1.9875061600000001
+      },
+      "trace": [
+        "CERTIFIED_ACKERMANN_CRUISE_SPLICE",
+        "FORMATION_LATTICE_4:CERTIFIED",
+        "CERTIFIED_FIXED_SHAPE_RETIMING",
+        "GEOMETRY_SWEEPS:241:REUSED:190"
+      ]
+    },
+    "rewrite": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "ACTION_LATTICE_REFINED",
+      "recertified": true,
+      "first_certified_s": 0.295747056,
+      "planner_s": 2.003733186,
+      "duration_s": 109.65160884753212,
+      "prepare_s": 8.679929939563475,
+      "hold_s": 0.0,
+      "mode_sequence": "SAS",
+      "switches": 2,
+      "stationary_transitions": 2,
+      "reference_length_m": 37.27472635280554,
+      "phase_seconds": {
+        "prepare": 8.679929939563475,
+        "S": 9.468122775319141,
+        "A": 91.5035561326495,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.093470607,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.093470607
+          },
+          {
+            "certify_s": 0.086402579,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.086402579
+          },
+          {
+            "certify_s": 0.094301721,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.094301721
+          },
+          {
+            "certify_s": 0.092475646,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.092475646
+          },
+          {
+            "certify_s": 0.082902403,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.082902403
+          },
+          {
+            "certify_s": 0.039454154,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.039454154
+          },
+          {
+            "certify_s": 0.03824904,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.03824904
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 0.63541016
+      },
+      "trace": [
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:4:EXPANDED=69:CHECKED=1780:SWEPT=1753:COMPLETE=5:REMAIN=0.070711",
+        "ACTION_DRAFT_DURATION:185.500673",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_GEOMETRY:SWEEPS=628:REUSED=1018"
+      ]
+    },
+    "reduced": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "ACTION_LATTICE_REFINED",
+      "recertified": true,
+      "first_certified_s": 0.285089299,
+      "planner_s": 1.332520271,
+      "duration_s": 99.45740358947891,
+      "prepare_s": 8.679929939563472,
+      "hold_s": 0.0,
+      "mode_sequence": "SAS",
+      "switches": 2,
+      "stationary_transitions": 2,
+      "reference_length_m": 38.23035752074533,
+      "phase_seconds": {
+        "prepare": 8.679929939563472,
+        "S": 9.374346444178865,
+        "A": 81.40312720573658,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.080133946,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.080133946
+          },
+          {
+            "certify_s": 0.080208747,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.080208747
+          },
+          {
+            "certify_s": 0.078248469,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.078248469
+          },
+          {
+            "certify_s": 0.077443461,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.077443461
+          },
+          {
+            "certify_s": 0.070964213,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.070964213
+          },
+          {
+            "certify_s": 0.043680605,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.043680605
+          },
+          {
+            "certify_s": 0.03451206,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.03451206
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 0.578616935
+      },
+      "trace": [
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:4:EXPANDED=70:CHECKED=1800:SWEPT=1775:COMPLETE=5:REMAIN=0.070711",
+        "ACTION_DRAFT_DURATION:182.238068",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_GEOMETRY:SWEEPS=598:REUSED=992"
+      ]
+    }
+  },
+  "INDOOR_E_S1": {
+    "baseline": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "CERTIFIED_MULTIMODE_CHANNEL",
+      "recertified": true,
+      "first_certified_s": 0.077717733,
+      "planner_s": 1.100683803,
+      "duration_s": 87.11386084920524,
+      "prepare_s": 5.786619959708983,
+      "hold_s": 0.0,
+      "mode_sequence": "SA",
+      "switches": 1,
+      "stationary_transitions": 1,
+      "reference_length_m": 37.966768185728405,
+      "phase_seconds": {
+        "prepare": 5.786619959708983,
+        "S": 7.027804566538083,
+        "A": 74.29943632295817,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.07647935100000001,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "FORMATION_LATTICE_4",
+            "status": "CERTIFIED",
+            "wall_s": 1.061706205
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 0.9852268539999999
+      },
+      "trace": [
+        "CERTIFIED_MOVING_CARGO_TURN",
+        "CERTIFIED_ACKERMANN_CRUISE_SPLICE",
+        "FORMATION_LATTICE_4:CERTIFIED",
+        "CERTIFIED_FIXED_SHAPE_RETIMING",
+        "GEOMETRY_SWEEPS:183:REUSED:199"
+      ]
+    },
+    "rewrite": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "ACTION_LATTICE_REFINED",
+      "recertified": true,
+      "first_certified_s": 0.25868058,
+      "planner_s": 2.414077821,
+      "duration_s": 86.51372567838123,
+      "prepare_s": 8.679929939563474,
+      "hold_s": 0.0,
+      "mode_sequence": "SAS",
+      "switches": 2,
+      "stationary_transitions": 2,
+      "reference_length_m": 36.95272210456408,
+      "phase_seconds": {
+        "prepare": 8.679929939563474,
+        "S": 7.773743006109953,
+        "A": 70.0600527327078,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.089225993,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.089225993
+          },
+          {
+            "certify_s": 0.091492559,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.091492559
+          },
+          {
+            "certify_s": 0.075271594,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.075271594
+          },
+          {
+            "certify_s": 0.043474371,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.043474371
+          },
+          {
+            "certify_s": 0.036356476,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.036356476
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 0.54074395
+      },
+      "trace": [
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:4:EXPANDED=43:CHECKED=1352:SWEPT=1327:COMPLETE=5:REMAIN=0.100000",
+        "ACTION_DRAFT_DURATION:154.796183",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_GEOMETRY:SWEEPS=478:REUSED=787"
+      ]
+    },
+    "reduced": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "ACTION_LATTICE_REFINED",
+      "recertified": true,
+      "first_certified_s": 0.265159994,
+      "planner_s": 2.17431075,
+      "duration_s": 89.56451760281622,
+      "prepare_s": 8.679929939563474,
+      "hold_s": 0.0,
+      "mode_sequence": "SAS",
+      "switches": 2,
+      "stationary_transitions": 2,
+      "reference_length_m": 36.66578397646604,
+      "phase_seconds": {
+        "prepare": 8.679929939563474,
+        "S": 8.222252460555172,
+        "A": 72.66233520269758,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.084356082,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.084356082
+          },
+          {
+            "certify_s": 0.084538931,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.084538931
+          },
+          {
+            "certify_s": 0.067986393,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.067986393
+          },
+          {
+            "certify_s": 0.053477247,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.053477247
+          },
+          {
+            "certify_s": 0.040899882,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.040899882
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 0.511100713
+      },
+      "trace": [
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:4:EXPANDED=40:CHECKED=1260:SWEPT=1237:COMPLETE=5:REMAIN=0.100000",
+        "ACTION_DRAFT_DURATION:154.796183",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_GEOMETRY:SWEEPS=457:REUSED=883"
+      ]
+    }
+  },
+  "INDOOR_S2_E": {
+    "baseline": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "CERTIFIED_MULTIMODE_CHANNEL",
+      "recertified": true,
+      "first_certified_s": 0.202814592,
+      "planner_s": 2.102211417,
+      "duration_s": 66.2108918595421,
+      "prepare_s": 2.893309979854523,
+      "hold_s": 0.0,
+      "mode_sequence": "AS",
+      "switches": 1,
+      "stationary_transitions": 1,
+      "reference_length_m": 18.341954384202623,
+      "phase_seconds": {
+        "A": 56.43760033865886,
+        "prepare": 2.893309979854523,
+        "S": 6.87998154102872,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.0,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "FORMATION_LATTICE_4",
+            "status": "NO_CHANNEL",
+            "wall_s": 0.004324248
+          },
+          {
+            "certify_s": 0.0,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "FORMATION_LATTICE_16",
+            "status": "NO_CHANNEL",
+            "wall_s": 0.015981433
+          },
+          {
+            "certify_s": 0.07302185099999997,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "FORMATION_LATTICE_72",
+            "status": "CERTIFIED",
+            "wall_s": 2.054715929
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 2.001999759
+      },
+      "trace": [
+        "FORMATION_LATTICE_4:NO_CHANNEL",
+        "FORMATION_LATTICE_16:NO_CHANNEL",
+        "CERTIFIED_GOAL_GRID",
+        "CERTIFIED_MOVING_CARGO_TURN",
+        "CERTIFIED_ACKERMANN_CRUISE_SPLICE",
+        "FORMATION_LATTICE_72:CERTIFIED",
+        "CERTIFIED_FIXED_SHAPE_RETIMING",
+        "GEOMETRY_SWEEPS:214:REUSED:275"
+      ]
+    },
+    "rewrite": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "ACTION_LATTICE_REFINED",
+      "recertified": true,
+      "first_certified_s": 0.92949148,
+      "planner_s": 7.598678324,
+      "duration_s": 113.51622921130195,
+      "prepare_s": 37.489381320872575,
+      "hold_s": 0.0,
+      "mode_sequence": "OSASASASOS",
+      "switches": 9,
+      "stationary_transitions": 9,
+      "reference_length_m": 18.364195370891508,
+      "phase_seconds": {
+        "prepare": 37.489381320872575,
+        "O": 9.773277906489424,
+        "S": 26.24302734778943,
+        "A": 40.010542636150504,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.055683433,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.055683433
+          },
+          {
+            "certify_s": 0.052502642,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.052502642
+          },
+          {
+            "certify_s": 0.046281164,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.046281164
+          },
+          {
+            "certify_s": 0.036755412,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.036755412
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 6.048944409
+      },
+      "trace": [
+        "ACTION_LATTICE:4:EXPANDED=0:CHECKED=0:SWEPT=0:COMPLETE=0:REMAIN=inf",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:16:EXPANDED=873:CHECKED=6494:SWEPT=6252:COMPLETE=4:REMAIN=0.079057",
+        "ACTION_DRAFT_DURATION:120.786820",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_GEOMETRY:SWEEPS=1648:REUSED=1863"
+      ]
+    },
+    "reduced": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "ACTION_LATTICE_REFINED",
+      "recertified": true,
+      "first_certified_s": 0.89211419,
+      "planner_s": 7.117923228,
+      "duration_s": 53.96449914630929,
+      "prepare_s": 2.893309979854501,
+      "hold_s": 0.0,
+      "mode_sequence": "AS",
+      "switches": 1,
+      "stationary_transitions": 1,
+      "reference_length_m": 18.32592086033212,
+      "phase_seconds": {
+        "A": 43.82615617871795,
+        "prepare": 2.893309979854501,
+        "S": 7.245032987736832,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.051552586,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.051552586
+          },
+          {
+            "certify_s": 0.049451016,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.049451016
+          },
+          {
+            "certify_s": 0.045142202,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.045142202
+          },
+          {
+            "certify_s": 0.037835387,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.037835387
+          },
+          {
+            "certify_s": 0.03028042,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.03028042
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 6.055629392
+      },
+      "trace": [
+        "ACTION_LATTICE:4:EXPANDED=0:CHECKED=0:SWEPT=0:COMPLETE=0:REMAIN=inf",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:16:EXPANDED=732:CHECKED=6119:SWEPT=5884:COMPLETE=4:REMAIN=0.079057",
+        "ACTION_DRAFT_DURATION:123.809711",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_GEOMETRY:SWEEPS=1628:REUSED=2169"
+      ]
+    }
+  },
+  "INDOOR_E_S2": {
+    "baseline": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "CERTIFIED_MULTIMODE_CHANNEL",
+      "recertified": true,
+      "first_certified_s": 0.509861095,
+      "planner_s": 1.086575866,
+      "duration_s": 72.41219491847431,
+      "prepare_s": 5.7866199597089985,
+      "hold_s": 0.0,
+      "mode_sequence": "SA",
+      "switches": 1,
+      "stationary_transitions": 1,
+      "reference_length_m": 18.461456547897985,
+      "phase_seconds": {
+        "prepare": 5.7866199597089985,
+        "S": 6.811340171015467,
+        "A": 59.81423478774985,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.0,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "FORMATION_LATTICE_4",
+            "status": "NO_CHANNEL",
+            "wall_s": 0.008927518
+          },
+          {
+            "certify_s": 0.0,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "FORMATION_LATTICE_16",
+            "status": "NO_CHANNEL",
+            "wall_s": 0.063165837
+          },
+          {
+            "certify_s": 0.04509470699999999,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "FORMATION_LATTICE_72",
+            "status": "CERTIFIED",
+            "wall_s": 0.988020538
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 1.015019186
+      },
+      "trace": [
+        "FORMATION_LATTICE_4:NO_CHANNEL",
+        "FORMATION_LATTICE_16:NO_CHANNEL",
+        "CERTIFIED_MOVING_CARGO_TURN",
+        "CERTIFIED_ACKERMANN_CRUISE_SPLICE",
+        "FORMATION_LATTICE_72:CERTIFIED",
+        "CERTIFIED_FIXED_SHAPE_RETIMING",
+        "GEOMETRY_SWEEPS:230:REUSED:227"
+      ]
+    },
+    "rewrite": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "ACTION_LATTICE_REFINED",
+      "recertified": true,
+      "first_certified_s": 0.823524527,
+      "planner_s": 3.633763657,
+      "duration_s": 84.55466584283862,
+      "prepare_s": 25.76101592390867,
+      "hold_s": 0.0,
+      "mode_sequence": "OSASAOS",
+      "switches": 6,
+      "stationary_transitions": 6,
+      "reference_length_m": 18.095134356885175,
+      "phase_seconds": {
+        "prepare": 25.76101592390867,
+        "O": 3.998837873530798,
+        "S": 20.300313649031065,
+        "A": 34.494498396368066,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.053685201,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.053685201
+          },
+          {
+            "certify_s": 0.04241886,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.04241886
+          },
+          {
+            "certify_s": 0.046928247,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.046928247
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 1.264175119
+      },
+      "trace": [
+        "ACTION_LATTICE:4:EXPANDED=0:CHECKED=0:SWEPT=0:COMPLETE=0:REMAIN=inf",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:16:EXPANDED=979:CHECKED=7094:SWEPT=6654:COMPLETE=1:REMAIN=0.106066",
+        "ACTION_DRAFT_DURATION:142.967987",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_GEOMETRY:SWEEPS=1563:REUSED=2795"
+      ]
+    },
+    "reduced": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "ACTION_LATTICE_REFINED",
+      "recertified": true,
+      "first_certified_s": 1.092692969,
+      "planner_s": 1.9090449,
+      "duration_s": 49.16377961496546,
+      "prepare_s": 5.786619959708982,
+      "hold_s": 0.0,
+      "mode_sequence": "SA",
+      "switches": 1,
+      "stationary_transitions": 1,
+      "reference_length_m": 17.924138416774813,
+      "phase_seconds": {
+        "prepare": 5.786619959708982,
+        "S": 6.222104692185292,
+        "A": 37.15505496307119,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.044857242,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.044857242
+          },
+          {
+            "certify_s": 0.042816225,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.042816225
+          },
+          {
+            "certify_s": 0.043273346,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.043273346
+          },
+          {
+            "certify_s": 0.041966099,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.041966099
+          },
+          {
+            "certify_s": 0.033181061,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.033181061
+          },
+          {
+            "certify_s": 0.032074471,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.032074471
+          },
+          {
+            "certify_s": 0.026873976,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.026873976
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 1.430985198
+      },
+      "trace": [
+        "ACTION_LATTICE:4:EXPANDED=0:CHECKED=0:SWEPT=0:COMPLETE=0:REMAIN=inf",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:16:EXPANDED=1795:CHECKED=10206:SWEPT=9669:COMPLETE=5:REMAIN=0.106066",
+        "ACTION_DRAFT_DURATION:131.056248",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_GEOMETRY:SWEEPS=2005:REUSED=4773"
+      ]
+    }
+  },
+  "INDOOR_S3_E": {
+    "baseline": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "CERTIFIED_MULTIMODE_CHANNEL",
+      "recertified": true,
+      "first_certified_s": 0.076063776,
+      "planner_s": 1.904559146,
+      "duration_s": 100.14338254478704,
+      "prepare_s": 2.8933099798544912,
+      "hold_s": 0.0,
+      "mode_sequence": "AS",
+      "switches": 1,
+      "stationary_transitions": 1,
+      "reference_length_m": 37.816123148049556,
+      "phase_seconds": {
+        "A": 90.53183542858629,
+        "prepare": 2.8933099798544912,
+        "S": 6.718237136346263,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.133647982,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "FORMATION_LATTICE_4",
+            "status": "CERTIFIED",
+            "wall_s": 1.847687336
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 1.7140393539999998
+      },
+      "trace": [
+        "CERTIFIED_MOVING_CARGO_TURN",
+        "CERTIFIED_C3_AISLE_CRUISE",
+        "CERTIFIED_ACKERMANN_CRUISE_SPLICE",
+        "FORMATION_LATTICE_4:CERTIFIED",
+        "CERTIFIED_FIXED_SHAPE_RETIMING",
+        "GEOMETRY_SWEEPS:259:REUSED:370"
+      ]
+    },
+    "rewrite": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "ACTION_LATTICE_REFINED",
+      "recertified": true,
+      "first_certified_s": 0.287044153,
+      "planner_s": 2.822677439,
+      "duration_s": 124.63911328252337,
+      "prepare_s": 27.154660432238565,
+      "hold_s": 0.0,
+      "mode_sequence": "OSAOSAS",
+      "switches": 6,
+      "stationary_transitions": 6,
+      "reference_length_m": 36.25968303600168,
+      "phase_seconds": {
+        "prepare": 27.154660432238565,
+        "O": 8.756260492613844,
+        "S": 22.94602905871405,
+        "A": 65.7821632989569,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.096836633,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.096836633
+          },
+          {
+            "certify_s": 0.094346853,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.094346853
+          },
+          {
+            "certify_s": 0.094705419,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.094705419
+          },
+          {
+            "certify_s": 0.092880531,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.092880531
+          },
+          {
+            "certify_s": 0.084444726,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.084444726
+          },
+          {
+            "certify_s": 0.05602657,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.05602657
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 0.642511533
+      },
+      "trace": [
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:4:EXPANDED=66:CHECKED=1672:SWEPT=1621:COMPLETE=5:REMAIN=0.070711",
+        "ACTION_DRAFT_DURATION:161.171277",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_GEOMETRY:SWEEPS=568:REUSED=1198"
+      ]
+    },
+    "reduced": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "ACTION_LATTICE_REFINED",
+      "recertified": true,
+      "first_certified_s": 0.283368817,
+      "planner_s": 2.508357989,
+      "duration_s": 124.63911328252337,
+      "prepare_s": 27.154660432238565,
+      "hold_s": 0.0,
+      "mode_sequence": "OSAOSAS",
+      "switches": 6,
+      "stationary_transitions": 6,
+      "reference_length_m": 36.25968303600168,
+      "phase_seconds": {
+        "prepare": 27.154660432238565,
+        "O": 8.756260492613844,
+        "S": 22.94602905871405,
+        "A": 65.7821632989569,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.089849837,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.089849837
+          },
+          {
+            "certify_s": 0.08259289,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.08259289
+          },
+          {
+            "certify_s": 0.084167287,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.084167287
+          },
+          {
+            "certify_s": 0.08199329,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.08199329
+          },
+          {
+            "certify_s": 0.07371524,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.07371524
+          },
+          {
+            "certify_s": 0.054235942,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.054235942
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 0.597146285
+      },
+      "trace": [
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:4:EXPANDED=66:CHECKED=1672:SWEPT=1621:COMPLETE=5:REMAIN=0.070711",
+        "ACTION_DRAFT_DURATION:161.171277",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_GEOMETRY:SWEEPS=569:REUSED=1203"
+      ]
+    }
+  },
+  "INDOOR_E_S3": {
+    "baseline": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "CERTIFIED_MULTIMODE_CHANNEL",
+      "recertified": true,
+      "first_certified_s": 0.077188173,
+      "planner_s": 2.745853154,
+      "duration_s": 125.4354242550794,
+      "prepare_s": 29.057921965488895,
+      "hold_s": 0.0,
+      "mode_sequence": "OSASASO",
+      "switches": 6,
+      "stationary_transitions": 6,
+      "reference_length_m": 35.949840452258464,
+      "phase_seconds": {
+        "prepare": 29.057921965488895,
+        "O": 10.302322011421923,
+        "S": 15.243799098138808,
+        "A": 70.83138118002977,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.086552625,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "FORMATION_LATTICE_4",
+            "status": "CERTIFIED",
+            "wall_s": 2.702176118
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 2.615623493
+      },
+      "trace": [
+        "CERTIFIED_ACKERMANN_CRUISE_SPLICE",
+        "FORMATION_LATTICE_4:CERTIFIED",
+        "CERTIFIED_FIXED_SHAPE_RETIMING",
+        "GEOMETRY_SWEEPS:245:REUSED:277"
+      ]
+    },
+    "rewrite": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "ACTION_LATTICE_REFINED",
+      "recertified": true,
+      "first_certified_s": 3.85418484,
+      "planner_s": 6.093625919,
+      "duration_s": 145.81953037524372,
+      "prepare_s": 35.95894154199998,
+      "hold_s": 0.0,
+      "mode_sequence": "OSASAOSAOS",
+      "switches": 9,
+      "stationary_transitions": 9,
+      "reference_length_m": 38.35524637459089,
+      "phase_seconds": {
+        "prepare": 35.95894154199998,
+        "O": 9.286540185255172,
+        "S": 27.05951518790222,
+        "A": 73.51453346008635,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.091826209,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.091826209
+          },
+          {
+            "certify_s": 0.07435026,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.07435026
+          },
+          {
+            "certify_s": 0.049371725,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.049371725
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 3.999131098
+      },
+      "trace": [
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:4:EXPANDED=787:CHECKED=4990:SWEPT=4905:COMPLETE=3:REMAIN=0.111803",
+        "ACTION_DRAFT_DURATION:203.393889",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_GEOMETRY:SWEEPS=1478:REUSED=1486"
+      ]
+    },
+    "reduced": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "ACTION_LATTICE_REFINED",
+      "recertified": true,
+      "first_certified_s": 3.56416761,
+      "planner_s": 4.979611736,
+      "duration_s": 132.51039414833042,
+      "prepare_s": 29.598424065758273,
+      "hold_s": 0.0,
+      "mode_sequence": "SASOAOS",
+      "switches": 6,
+      "stationary_transitions": 6,
+      "reference_length_m": 36.77366020604613,
+      "phase_seconds": {
+        "prepare": 29.598424065758273,
+        "S": 20.085005254494853,
+        "A": 73.4575049774491,
+        "O": 9.369459850628221,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.088923715,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.088923715
+          },
+          {
+            "certify_s": 0.075397679,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.075397679
+          },
+          {
+            "certify_s": 0.052121308,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.052121308
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 3.791671456
+      },
+      "trace": [
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:4:EXPANDED=829:CHECKED=5544:SWEPT=5464:COMPLETE=5:REMAIN=0.111803",
+        "ACTION_DRAFT_DURATION:183.389084",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_GEOMETRY:SWEEPS=1574:REUSED=1867"
+      ]
+    }
+  },
+  "YARD_S1_E": {
+    "baseline": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "CERTIFIED_MULTIMODE_CHANNEL",
+      "recertified": true,
+      "first_certified_s": 0.227041973,
+      "planner_s": 2.094030327,
+      "duration_s": 244.26028309115003,
+      "prepare_s": 26.455992498395986,
+      "hold_s": 0.0,
+      "mode_sequence": "SASASASAS",
+      "switches": 8,
+      "stationary_transitions": 8,
+      "reference_length_m": 122.26253226049133,
+      "phase_seconds": {
+        "prepare": 26.455992498395986,
+        "S": 22.155139460737942,
+        "A": 195.64915113201613,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.20272905599999996,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "FORMATION_LATTICE_4",
+            "status": "CERTIFIED",
+            "wall_s": 1.999022748
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 1.796293692
+      },
+      "trace": [
+        "FORMATION_LATTICE_4:SEGMENTS:TASK_TIME_CONSTRAINT@37:duration_s=331.353663",
+        "CERTIFIED_ACKERMANN_CRUISE_SPLICE",
+        "FORMATION_LATTICE_4:CERTIFIED",
+        "CERTIFIED_FIXED_SHAPE_RETIMING",
+        "GEOMETRY_SWEEPS:349:REUSED:451"
+      ]
+    },
+    "rewrite": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "ACTION_LATTICE_REFINED",
+      "recertified": true,
+      "first_certified_s": 0.854709217,
+      "planner_s": 4.399025337,
+      "duration_s": 296.4101637584026,
+      "prepare_s": 60.640959669528854,
+      "hold_s": 0.0,
+      "mode_sequence": "OOOOOSAOOOOAO",
+      "switches": 5,
+      "stationary_transitions": 12,
+      "reference_length_m": 126.46373860589007,
+      "phase_seconds": {
+        "prepare": 60.640959669528854,
+        "O": 220.6471858355168,
+        "S": 7.275886244367285,
+        "A": 7.846132008989662,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.161114991,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.161114991
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 0.591503759
+      },
+      "trace": [
+        "ACTION_LATTICE:4:EXPANDED=244:CHECKED=3339:SWEPT=3241:COMPLETE=5:REMAIN=0.111803",
+        "ACTION_DRAFT_DURATION:319.611066",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_GEOMETRY:SWEEPS=1209:REUSED=1639"
+      ]
+    },
+    "reduced": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "ACTION_LATTICE_REFINED",
+      "recertified": true,
+      "first_certified_s": 0.800444018,
+      "planner_s": 4.384464713,
+      "duration_s": 296.4101637584026,
+      "prepare_s": 60.640959669528854,
+      "hold_s": 0.0,
+      "mode_sequence": "OOOOOSAOOOOAO",
+      "switches": 5,
+      "stationary_transitions": 12,
+      "reference_length_m": 126.46373860589007,
+      "phase_seconds": {
+        "prepare": 60.640959669528854,
+        "O": 220.6471858355168,
+        "S": 7.275886244367285,
+        "A": 7.846132008989662,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.142045936,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.142045936
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 0.569794948
+      },
+      "trace": [
+        "ACTION_LATTICE:4:EXPANDED=305:CHECKED=3618:SWEPT=3507:COMPLETE=5:REMAIN=0.111803",
+        "ACTION_DRAFT_DURATION:319.611066",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_GEOMETRY:SWEEPS=1381:REUSED=2159"
+      ]
+    }
+  },
+  "YARD_E_S1": {
+    "baseline": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "CERTIFIED_MULTIMODE_CHANNEL",
+      "recertified": true,
+      "first_certified_s": 0.210415814,
+      "planner_s": 2.102640719,
+      "duration_s": 259.8034869866295,
+      "prepare_s": 29.14783013232328,
+      "hold_s": 0.0,
+      "mode_sequence": "SASASASOS",
+      "switches": 8,
+      "stationary_transitions": 8,
+      "reference_length_m": 122.3244817289869,
+      "phase_seconds": {
+        "prepare": 29.14783013232328,
+        "S": 17.160518067299474,
+        "A": 160.49852712449686,
+        "O": 52.99661166250987,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.19337410099999996,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "FORMATION_LATTICE_4",
+            "status": "CERTIFIED",
+            "wall_s": 2.017525957
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 1.8241518560000003
+      },
+      "trace": [
+        "FORMATION_LATTICE_4:SEGMENTS:TASK_TIME_CONSTRAINT@35:duration_s=319.912388",
+        "CERTIFIED_ACKERMANN_CRUISE_SPLICE",
+        "FORMATION_LATTICE_4:CERTIFIED",
+        "CERTIFIED_FIXED_SHAPE_RETIMING",
+        "GEOMETRY_SWEEPS:253:REUSED:395"
+      ]
+    },
+    "rewrite": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "ACTION_LATTICE_REFINED",
+      "recertified": true,
+      "first_certified_s": 1.09178213,
+      "planner_s": 4.448343831,
+      "duration_s": 298.263739173536,
+      "prepare_s": 55.96787342914393,
+      "hold_s": 0.0,
+      "mode_sequence": "OOOOOSAOOOOS",
+      "switches": 4,
+      "stationary_transitions": 11,
+      "reference_length_m": 127.14289871290264,
+      "phase_seconds": {
+        "prepare": 55.96787342914393,
+        "O": 219.79760598490975,
+        "S": 14.937238427914924,
+        "A": 7.561021331567402,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.278674876,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.278674876
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 0.665645083
+      },
+      "trace": [
+        "ACTION_LATTICE:4:EXPANDED=132:CHECKED=3347:SWEPT=3307:COMPLETE=5:REMAIN=0.141421",
+        "ACTION_DRAFT_DURATION:330.494620",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_GEOMETRY:SWEEPS=1002:REUSED=1447"
+      ]
+    },
+    "reduced": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "ACTION_LATTICE_REFINED",
+      "recertified": true,
+      "first_certified_s": 0.969546726,
+      "planner_s": 4.402495245,
+      "duration_s": 298.263739173536,
+      "prepare_s": 55.96787342914393,
+      "hold_s": 0.0,
+      "mode_sequence": "OOOOOSAOOOOS",
+      "switches": 4,
+      "stationary_transitions": 11,
+      "reference_length_m": 127.14289871290264,
+      "phase_seconds": {
+        "prepare": 55.96787342914393,
+        "O": 219.79760598490975,
+        "S": 14.937238427914924,
+        "A": 7.561021331567402,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.244934983,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.244934983
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 0.597057146
+      },
+      "trace": [
+        "ACTION_LATTICE:4:EXPANDED=129:CHECKED=3272:SWEPT=3233:COMPLETE=5:REMAIN=0.141421",
+        "ACTION_DRAFT_DURATION:330.494620",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_GEOMETRY:SWEEPS=1012:REUSED=1461"
+      ]
+    }
+  },
+  "YARD_S2_E": {
+    "baseline": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "CERTIFIED_MULTIMODE_CHANNEL",
+      "recertified": true,
+      "first_certified_s": 0.066759863,
+      "planner_s": 1.976772024,
+      "duration_s": 168.96221954296078,
+      "prepare_s": 20.669372538687007,
+      "hold_s": 0.0,
+      "mode_sequence": "SASASAS",
+      "switches": 6,
+      "stationary_transitions": 6,
+      "reference_length_m": 82.6013703185194,
+      "phase_seconds": {
+        "prepare": 20.669372538687007,
+        "S": 12.054490200145985,
+        "A": 136.23835680412776,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.13485309,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "FORMATION_LATTICE_4",
+            "status": "CERTIFIED",
+            "wall_s": 1.906561788
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 1.771708698
+      },
+      "trace": [
+        "CERTIFIED_ACKERMANN_CRUISE_SPLICE",
+        "FORMATION_LATTICE_4:CERTIFIED",
+        "CERTIFIED_FIXED_SHAPE_RETIMING",
+        "GEOMETRY_SWEEPS:267:REUSED:339"
+      ]
+    },
+    "rewrite": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "ACTION_LATTICE_REFINED",
+      "recertified": true,
+      "first_certified_s": 0.538514358,
+      "planner_s": 3.911006274,
+      "duration_s": 185.31234021542892,
+      "prepare_s": 26.325500379480403,
+      "hold_s": 0.0,
+      "mode_sequence": "SASOSAS",
+      "switches": 6,
+      "stationary_transitions": 6,
+      "reference_length_m": 84.1833637827453,
+      "phase_seconds": {
+        "prepare": 26.325500379480403,
+        "S": 18.889464871833642,
+        "A": 112.7671716208009,
+        "O": 27.330203343313947,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.133580198,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.133580198
+          },
+          {
+            "certify_s": 0.11366196,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.11366196
+          },
+          {
+            "certify_s": 0.079010443,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.079010443
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 0.818757677
+      },
+      "trace": [
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:4:EXPANDED=214:CHECKED=2501:SWEPT=2406:COMPLETE=5:REMAIN=0.111803",
+        "ACTION_DRAFT_DURATION:246.792248",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_GEOMETRY:SWEEPS=823:REUSED=1187"
+      ]
+    },
+    "reduced": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "ACTION_LATTICE_REFINED",
+      "recertified": true,
+      "first_certified_s": 0.530722317,
+      "planner_s": 4.061289176,
+      "duration_s": 176.49155321845708,
+      "prepare_s": 20.805504519952454,
+      "hold_s": 0.0,
+      "mode_sequence": "SASASAS",
+      "switches": 6,
+      "stationary_transitions": 6,
+      "reference_length_m": 83.47132709386405,
+      "phase_seconds": {
+        "prepare": 20.805504519952454,
+        "S": 18.192507698344027,
+        "A": 137.49354100016058,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.11972654,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.11972654
+          },
+          {
+            "certify_s": 0.099315193,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.099315193
+          },
+          {
+            "certify_s": 0.06600947,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.06600947
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 0.775856759
+      },
+      "trace": [
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:4:EXPANDED=275:CHECKED=2779:SWEPT=2671:COMPLETE=5:REMAIN=0.111803",
+        "ACTION_DRAFT_DURATION:246.792248",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_GEOMETRY:SWEEPS=908:REUSED=1281"
+      ]
+    }
+  },
+  "YARD_E_S2": {
+    "baseline": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "CERTIFIED_MULTIMODE_CHANNEL",
+      "recertified": true,
+      "first_certified_s": 0.051921829,
+      "planner_s": 2.003550916,
+      "duration_s": 171.4663025095292,
+      "prepare_s": 20.25316985898146,
+      "hold_s": 0.0,
+      "mode_sequence": "SASASAS",
+      "switches": 6,
+      "stationary_transitions": 6,
+      "reference_length_m": 81.89717395426732,
+      "phase_seconds": {
+        "prepare": 20.25316985898146,
+        "S": 17.83970936381789,
+        "A": 133.37342328672986,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.15029072400000004,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "FORMATION_LATTICE_4",
+            "status": "CERTIFIED",
+            "wall_s": 1.933909414
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 1.78361869
+      },
+      "trace": [
+        "CERTIFIED_ACKERMANN_CRUISE_SPLICE",
+        "FORMATION_LATTICE_4:CERTIFIED",
+        "CERTIFIED_FIXED_SHAPE_RETIMING",
+        "GEOMETRY_SWEEPS:205:REUSED:234"
+      ]
+    },
+    "rewrite": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "ACTION_LATTICE_REFINED",
+      "recertified": true,
+      "first_certified_s": 0.452178255,
+      "planner_s": 3.784474064,
+      "duration_s": 181.31703509558793,
+      "prepare_s": 20.806375054425835,
+      "hold_s": 0.0,
+      "mode_sequence": "OOOSAS",
+      "switches": 3,
+      "stationary_transitions": 5,
+      "reference_length_m": 83.96669344566087,
+      "phase_seconds": {
+        "prepare": 20.806375054425835,
+        "O": 96.89110847721471,
+        "S": 9.628604458335419,
+        "A": 53.990947105611944,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.13995841,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.13995841
+          },
+          {
+            "certify_s": 0.131792122,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.131792122
+          },
+          {
+            "certify_s": 0.135021593,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.135021593
+          },
+          {
+            "certify_s": 0.136147159,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.136147159
+          },
+          {
+            "certify_s": 0.137638415,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.137638415
+          },
+          {
+            "certify_s": 0.112979263,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.112979263
+          },
+          {
+            "certify_s": 0.083740673,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.083740673
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 1.001582604
+      },
+      "trace": [
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:4:EXPANDED=114:CHECKED=2431:SWEPT=2282:COMPLETE=5:REMAIN=0.100000",
+        "ACTION_DRAFT_DURATION:239.047894",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_GEOMETRY:SWEEPS=740:REUSED=1426"
+      ]
+    },
+    "reduced": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "ACTION_LATTICE_REFINED",
+      "recertified": true,
+      "first_certified_s": 0.442763892,
+      "planner_s": 3.212362971,
+      "duration_s": 181.31703509558793,
+      "prepare_s": 20.806375054425835,
+      "hold_s": 0.0,
+      "mode_sequence": "OOOSAS",
+      "switches": 3,
+      "stationary_transitions": 5,
+      "reference_length_m": 83.96669344566087,
+      "phase_seconds": {
+        "prepare": 20.806375054425835,
+        "O": 96.89110847721471,
+        "S": 9.628604458335419,
+        "A": 53.990947105611944,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.124564894,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.124564894
+          },
+          {
+            "certify_s": 0.115517458,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.115517458
+          },
+          {
+            "certify_s": 0.11633434,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.11633434
+          },
+          {
+            "certify_s": 0.117469425,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.117469425
+          },
+          {
+            "certify_s": 0.118217441,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.118217441
+          },
+          {
+            "certify_s": 0.099812678,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.099812678
+          },
+          {
+            "certify_s": 0.075259935,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.075259935
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 0.917383776
+      },
+      "trace": [
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:4:EXPANDED=114:CHECKED=2431:SWEPT=2282:COMPLETE=5:REMAIN=0.100000",
+        "ACTION_DRAFT_DURATION:239.047894",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_GEOMETRY:SWEEPS=754:REUSED=1568"
+      ]
+    }
+  },
+  "YARD_S3_E": {
+    "baseline": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "CERTIFIED_MULTIMODE_CHANNEL",
+      "recertified": true,
+      "first_certified_s": 0.058884314,
+      "planner_s": 1.876176731,
+      "duration_s": 136.21377270739202,
+      "prepare_s": 22.032236370219422,
+      "hold_s": 0.0,
+      "mode_sequence": "SASASAS",
+      "switches": 6,
+      "stationary_transitions": 6,
+      "reference_length_m": 56.035007606842875,
+      "phase_seconds": {
+        "prepare": 22.032236370219422,
+        "S": 18.594308737453723,
+        "A": 95.58722759971887,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.068197713,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "FORMATION_LATTICE_4",
+            "status": "CERTIFIED",
+            "wall_s": 1.825116905
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 1.756919192
+      },
+      "trace": [
+        "FORMATION_LATTICE_4:CERTIFIED",
+        "CERTIFIED_FIXED_SHAPE_RETIMING",
+        "GEOMETRY_SWEEPS:91:REUSED:107"
+      ]
+    },
+    "rewrite": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "ACTION_LATTICE_REFINED",
+      "recertified": true,
+      "first_certified_s": 0.405806858,
+      "planner_s": 4.429143245,
+      "duration_s": 130.00105956983566,
+      "prepare_s": 14.466549899272454,
+      "hold_s": 0.0,
+      "mode_sequence": "SASAS",
+      "switches": 4,
+      "stationary_transitions": 4,
+      "reference_length_m": 57.76251289460475,
+      "phase_seconds": {
+        "prepare": 14.466549899272454,
+        "S": 9.467737134171267,
+        "A": 106.06677253639192,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.107315818,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.107315818
+          },
+          {
+            "certify_s": 0.087605355,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.087605355
+          },
+          {
+            "certify_s": 0.052134596,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.052134596
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 0.637374224
+      },
+      "trace": [
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:4:EXPANDED=76:CHECKED=1782:SWEPT=1717:COMPLETE=5:REMAIN=0.111803",
+        "ACTION_DRAFT_DURATION:163.394032",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_GEOMETRY:SWEEPS=558:REUSED=893"
+      ]
+    },
+    "reduced": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "ACTION_LATTICE_REFINED",
+      "recertified": true,
+      "first_certified_s": 0.383374946,
+      "planner_s": 1.685002753,
+      "duration_s": 122.93221237578781,
+      "prepare_s": 8.679929939563474,
+      "hold_s": 0.0,
+      "mode_sequence": "SAS",
+      "switches": 2,
+      "stationary_transitions": 2,
+      "reference_length_m": 55.06658238670059,
+      "phase_seconds": {
+        "prepare": 8.679929939563474,
+        "S": 3.280024927591602,
+        "A": 110.97225750863274,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.081401977,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.081401977
+          },
+          {
+            "certify_s": 0.06769547,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.06769547
+          },
+          {
+            "certify_s": 0.051654677,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.051654677
+          },
+          {
+            "certify_s": 0.073583426,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.073583426
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 0.590570696
+      },
+      "trace": [
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:4:EXPANDED=81:CHECKED=1700:SWEPT=1660:COMPLETE=5:REMAIN=0.111803",
+        "ACTION_DRAFT_DURATION:170.456549",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_GEOMETRY:SWEEPS=602:REUSED=1032"
+      ]
+    }
+  },
+  "YARD_E_S3": {
+    "baseline": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "CERTIFIED_MULTIMODE_CHANNEL",
+      "recertified": true,
+      "first_certified_s": 0.053467726,
+      "planner_s": 1.870450201,
+      "duration_s": 138.60415116218945,
+      "prepare_s": 21.645337969121236,
+      "hold_s": 0.0,
+      "mode_sequence": "SASASAS",
+      "switches": 6,
+      "stationary_transitions": 6,
+      "reference_length_m": 55.969323011467615,
+      "phase_seconds": {
+        "prepare": 21.645337969121236,
+        "S": 19.446633934190903,
+        "A": 97.51217925887732,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.059710694,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "FORMATION_LATTICE_4",
+            "status": "CERTIFIED",
+            "wall_s": 1.811637127
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 1.751926433
+      },
+      "trace": [
+        "FORMATION_LATTICE_4:CERTIFIED",
+        "CERTIFIED_FIXED_SHAPE_RETIMING",
+        "GEOMETRY_SWEEPS:97:REUSED:116"
+      ]
+    },
+    "rewrite": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "ACTION_LATTICE_REFINED",
+      "recertified": true,
+      "first_certified_s": 0.366179357,
+      "planner_s": 4.409755903,
+      "duration_s": 155.0658115079037,
+      "prepare_s": 29.14090932439541,
+      "hold_s": 0.0,
+      "mode_sequence": "OSAOSAS",
+      "switches": 6,
+      "stationary_transitions": 6,
+      "reference_length_m": 56.095377017932364,
+      "phase_seconds": {
+        "prepare": 29.14090932439541,
+        "O": 51.958617826845206,
+        "S": 23.667954117034128,
+        "A": 50.29833023962897,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.08672794,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.08672794
+          },
+          {
+            "certify_s": 0.083719306,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.083719306
+          },
+          {
+            "certify_s": 0.081330448,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.081330448
+          },
+          {
+            "certify_s": 0.059576631,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.059576631
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 0.608007427
+      },
+      "trace": [
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:4:EXPANDED=76:CHECKED=1669:SWEPT=1661:COMPLETE=5:REMAIN=0.111803",
+        "ACTION_DRAFT_DURATION:179.339546",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_GEOMETRY:SWEEPS=509:REUSED=869"
+      ]
+    },
+    "reduced": {
+      "status": "CERTIFIED_POLICY_COMPLIANT",
+      "source": "ACTION_LATTICE_REFINED",
+      "recertified": true,
+      "first_certified_s": 0.361398694,
+      "planner_s": 3.713407761,
+      "duration_s": 155.0658115079037,
+      "prepare_s": 29.14090932439541,
+      "hold_s": 0.0,
+      "mode_sequence": "OSAOSAS",
+      "switches": 6,
+      "stationary_transitions": 6,
+      "reference_length_m": 56.095377017932364,
+      "phase_seconds": {
+        "prepare": 29.14090932439541,
+        "O": 51.958617826845206,
+        "S": 23.667954117034128,
+        "A": 50.29833023962897,
+        "hold": 0.0
+      },
+      "stage_times": {
+        "attempts": [
+          {
+            "certify_s": 0.078704367,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.078704367
+          },
+          {
+            "certify_s": 0.075306236,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE",
+            "status": "CERTIFIED",
+            "wall_s": 0.075306236
+          },
+          {
+            "certify_s": 0.073074061,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.073074061
+          },
+          {
+            "certify_s": 0.054795156,
+            "nlp_build_s": 0.0,
+            "nlp_solve_s": 0.0,
+            "proposal": "ACTION_LATTICE_REFINED",
+            "status": "CERTIFIED",
+            "wall_s": 0.054795156
+          }
+        ],
+        "edit_s": 0.0,
+        "seed_s": 0.576557843
+      },
+      "trace": [
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:CERTIFIED",
+        "ACTION_LATTICE:4:EXPANDED=75:CHECKED=1646:SWEPT=1638:COMPLETE=5:REMAIN=0.111803",
+        "ACTION_DRAFT_DURATION:179.339546",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_LATTICE_REFINED:CERTIFIED",
+        "ACTION_GEOMETRY:SWEEPS=530:REUSED=1056"
+      ]
+    }
+  }
+}
