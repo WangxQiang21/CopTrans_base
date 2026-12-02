@@ -19,10 +19,10 @@ public:
     permits = create_publisher<Permit>(permit_topic, 1);
     result = create_publisher<std_msgs::msg::String>("/hybrid_joint/admission", durable());
     sub = create_subscription<Envelope>(model_topic(), durable(), [this](const Envelope & m) {receive(m);});
-    for (unsigned i = 0; i < (settings.multi ? 3u : 1u); ++i) {
+    for (size_t i = 0; i < settings.ids.size(); ++i) {
       feedback.push_back(
         create_subscription<std_msgs::msg::String>(
-          "/robot" + std::to_string(i + 1) + "/controller_status", 30,
+          "/robot" + std::to_string(settings.ids[i]) + "/controller_status", 30,
           [this, i](const std_msgs::msg::String & m) {status(i, m.data);}));
     }
     cancel_sub =
@@ -71,10 +71,10 @@ private:
   std::optional<Context> expected;
   std::optional<Envelope> early;
   std::optional<Permit> key;
-  std::array<bool, 3> accepted{}, complete{};
-  std::array<std::string, 3> early_admissions;
-  std::array<hj::Clock::time_point, 3> fresh{};
-  std::array<double, 3> source_stamp{};
+  std::array<bool, hj::Headings{}.size()> accepted{}, complete{};
+  std::array<std::string, hj::Headings{}.size()> early_admissions;
+  std::array<hj::Clock::time_point, hj::Headings{}.size()> fresh{};
+  std::array<double, hj::Headings{}.size()> source_stamp{};
   bool enabled{}, ended{}, awaiting_clock{};
   hj::Clock::time_point began;
   int64_t last_ros{}, publication_steady_ns{}, publication_ros_ns{}, receipt_ros_ns{};
@@ -95,7 +95,7 @@ private:
       j["tracker_age_s"] = Json::Value(Json::arrayValue);
       const auto stamp = now().seconds();
       for (size_t i=0; i<feedback.size(); ++i) {
-        if (accepted[i]) j["accepted_ids"].append(static_cast<unsigned>(i+1));
+        if (accepted[i]) j["accepted_ids"].append(settings.ids[i]);
         j["tracker_age_s"].append(source_stamp[i]>0 ? Json::Value(stamp-source_stamp[i]) : Json::Value{});
       }
     }
@@ -184,11 +184,15 @@ private:
       if (proofs.size() >= 2) throw std::runtime_error("previous_certificate_cancellation_pending");
       auto cancelled = std::make_shared<std::atomic_bool>(false);
       auto proof = std::async(std::launch::async,
-        [request=expected->request, plan=std::move(decoded.plan), cancelled, deadline] {
-          return hj::certify(request, plan, deadline, [cancelled]{return cancelled->load();});
+        [context=*expected, plan=std::move(decoded.plan), cancelled, deadline] {
+          const auto cancel = [cancelled] {return cancelled->load();};
+          if (!route_satisfied(context.gates, plan, deadline, cancel)) {
+            return hj::Audit{false, "ordered_reference_gates"};
+          }
+          return hj::certify(context.request, plan, deadline, cancel);
         });
       proofs.push_back({m.model_sha256, std::move(cancelled), std::move(proof)});
-      for (unsigned i = 0; i < early_admissions.size(); ++i) {
+      for (size_t i = 0; i < feedback.size(); ++i) {
         if (!early_admissions[i].empty()) {
           status(i, early_admissions[i]);
         }
@@ -214,7 +218,7 @@ private:
     began = hj::Clock::now();
     last_ros = now().nanoseconds();
   }
-  void status(unsigned i, const std::string & text)
+  void status(size_t i, const std::string & text)
   {
     try {
       if (!key) {
@@ -277,7 +281,7 @@ private:
       }
       awaiting_clock = false;
     }
-    for (unsigned i = 0; i < feedback.size(); ++i) {
+    for (size_t i = 0; i < feedback.size(); ++i) {
       if (accepted[i] && !complete[i] &&
         (wall - fresh[i] > std::chrono::milliseconds(200) || stamp * 1e-9 - source_stamp[i] > .2))
       {

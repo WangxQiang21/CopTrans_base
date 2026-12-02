@@ -15,7 +15,7 @@ cd /home/wq/Whut/CopTrans_base
 | 跑一条论文路线 | `bash test INDOOR_S2_E` | 三车自动集结、运输 |
 | 跑全部论文路线 | `bash test --all` | 12 条三车闭环依次运行 |
 
-单车和三车默认使用当前工作区的 `hybrid_joint` C++ 规划器、C++ 跟踪器和 `standard` 速度档。双车使用当前工作区的叶片规划和跟踪。脚本核对源码与 Release 构建产物，有变更时自动构建。规划器与构建信息显示在终端，单车和三车也可以在 RViz「规划与执行」面板查看。
+单车、双车和三车共用当前工作区的 `hybrid_joint` C++ 规划核心。双车地图提供叶片轮廓、挂点和道路约束，执行时使用叶片刚体跟踪适配器。单车和三车使用 C++ 跟踪器和 `standard` 速度档。脚本核对源码与 Release 构建产物，有变更时自动构建。双车归档中的 `shared_core_used` 记录最终轨迹是否由共享核心认证和定时。
 
 ## 1. 跑 12 个论文用例
 
@@ -35,6 +35,10 @@ bash test --case YARD_S1_E --dock-assignment 1,3,2
 ```
 
 `--case` 可重复，效果等同于列出多个编号。三车默认使用楔形编队，也可写 `--formation wedge`。`--dock-assignment 1,3,2` 依次指定 robot1、robot2、robot3 的挂点。论文起终点坐标见用例配置，其中航向用**度**。[论文用例配置](ros2_ws/src/fwis_bringup/config/cts_paper_routes.yaml)
+
+默认使用 `lazy` 集结策略，先求一组挂点的三条路径，有冲突或明显绕行时才补搜。`bash test --all --assembly-strategy full` 可使用先求九组车辆—挂点组合的对照策略。两种策略都启动 Gazebo 和 RViz，并使用调速、停车占位和车间连续扫掠认证。
+
+一次调用 C++ 集结模块即可完成挂点组合搜索、单车路径候选生成、占位绕行、车间调速和连续碰撞认证。Python 提供场景输入和 ROS 交互。`result.yaml` 的 `assembly_elapsed_s` 是集结规划墙钟时间，`assembly_native_search_s` 是 C++ 内的搜索时间，`assembly_duration_s` 是已选轨迹的计划时长。实际挂接耗时以 Gazebo 中共同执行时刻到三车都停靠的记录为准。
 
 ## 2. 自己指定地图和起终点
 
@@ -99,7 +103,7 @@ bash test double blade_right_angle_hard  # 直角街巷
 bash test double blade_roundabout_hard   # 环岛
 ```
 
-山区收窄版全线通行净宽为 2.90 m。东侧回头弯的入口 33° 半径为 19.5 m，余段半径约为 23.3 m。默认规划生成全程 Ackermann 候选和从低净距区附近搜索得到的斜移候选，使用相同的扫掠净距要求认证，再根据耗时、扫掠净距和底盘最小转弯半径选取综合代价最低的合格轨迹。
+山区收窄版全线通行净宽为 2.90 m。东侧回头弯的入口 33° 半径为 19.5 m，余段半径约为 23.3 m。道路引导提供全程 Ackermann 和局部斜移的几何初值。共享核心可直接搜索，也可为受道路约束的引导曲线重新定时并认证。初值扫掠使用带净距的叶片多边形，提交前还会复核实际道路边界。
 
 环岛收窄版的直线入口净宽为 5.60 m，环带净宽为 5.45 m。四个入口以相切圆弧接入环带，Gazebo 路面和规划栅格共享这条边界。
 

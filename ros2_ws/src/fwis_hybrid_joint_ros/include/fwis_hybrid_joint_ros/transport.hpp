@@ -1,5 +1,5 @@
 #pragma once
-#include "fwis_hybrid_joint/model.hpp"
+#include "fwis_hybrid_joint/route.hpp"
 #include <fwis_v3_msgs/msg/formation_plan_request.hpp>
 #include <fwis_v3_msgs/msg/formation_playback_plan.hpp>
 #include <fwis_v3_msgs/msg/timed_trajectory.hpp>
@@ -14,6 +14,9 @@ namespace hj = fwis_hybrid_joint;
 using Envelope = fwis_v3_msgs::msg::FormationPlaybackPlan;
 using Formation = fwis_v3_msgs::msg::FormationPlanRequest;
 using Timed = fwis_v3_msgs::msg::TimedTrajectory;
+using hj::RouteGate;
+using hj::route_satisfied;
+using hj::valid_route_gate;
 
 struct Context
 {
@@ -21,6 +24,7 @@ struct Context
   uint32_t id{};
   std::string formation_id;
   std::vector<uint32_t> ids;
+  std::vector<RouteGate> gates;
 };
 struct Decoded { Context context; hj::Plan plan; };
 struct Settings
@@ -29,6 +33,10 @@ struct Settings
   bool multi;
   std::string profile;
   double margin, length, width, lead, budget;
+  std::vector<uint32_t> ids;
+  std::vector<RouteGate> gates;
+  std::vector<fwis_planning_core::Point2d> reference_seed;
+  std::vector<double> reference_seed_yaw;
   hj::Request base;
 };
 std::shared_ptr<const hj::GridSnapshot> grid_from(const nav_msgs::msg::OccupancyGrid &);

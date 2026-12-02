@@ -61,6 +61,14 @@ class Scene:
     assembly_starts: tuple = ()
     blade_site: object = None
 
+    def transport_geometry(self, margin=0.):
+        """Resolve the payload and active mounts in the planning reference frame."""
+        length, width = self.vehicle_size[:2]
+        return dict(vehicles=[(x, y, length + 2 * margin, width + 2 * margin)
+                              for x, y in self.offsets],
+                    cargo=(*self.cargo.offset, *self.cargo.size[:2]),
+                    cargo_polygon=self.cargo.outline or None)
+
     def spawn_poses(self, task):
         start = self.experiments[task]["start"]
         if task == "single":

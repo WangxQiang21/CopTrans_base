@@ -308,7 +308,7 @@ private:
 };
 void Problem::run(){
   const auto build_start=std::chrono::steady_clock::now();
-  const bool multi=p.bodies==3;
+  const bool multi=p.bodies>1;
   const double t0=p.radius/p.speed;
   // Fixed-mode NLP uses differentiable collocation surrogates and spatial
   // regularization; after certification the same archive policy compares every
@@ -331,7 +331,8 @@ void Problem::run(){
     if(p.stop && p.stop(p.opaque)) throw std::runtime_error("NLP assembly deadline");
     HJPhase& ph=p.phase[k];
     const int N=ph.spans;
-    bool translation_chart=multi && !p.general_chart && std::abs(std::remainder(p.start[2]-p.goal[2],2*pi))<1e-9;
+    bool translation_chart=multi && !p.general_chart && !p.route_yaw_chart &&
+      std::abs(std::remainder(p.start[2]-p.goal[2],2*pi))<1e-9;
     for(int i=1;i<p.bodies && translation_chart;++i)
       translation_chart=(k>0 || std::abs(std::remainder(p.start[3]-p.start[3+i],pi))<1e-9) &&
         (k+1<p.count || !p.fixed_goal[1+i] || (p.fixed_goal[1] && std::abs(std::remainder(p.goal[3]-p.goal[3+i],pi))<1e-9));

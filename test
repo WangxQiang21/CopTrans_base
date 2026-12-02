@@ -15,6 +15,7 @@ Gazebo + RViz 联合调试
   bash test multi factory_indoor_01/paper_cts        三车，逐辆标车位，再标货物起终点
   bash test CASE [CASE ...]                         运行论文三车闭环
   bash test --all                                   顺序运行 12 个论文用例
+  bash test --all --assembly-strategy full          用九组合预规划做集结对照
   bash test --list-maps                             查看可运行的地图
   bash test --list-cases                             列出 12 个论文用例
 
@@ -212,7 +213,7 @@ if [[ ${1:-} == blade_* || ${1:-} == --blade-run || ${1:-} == --blade-plan ]]; t
     fi
     source "$install_base/setup.bash"
     exec 7>&-
-    printf '当前规划器 ranger_mini_gz.blade_planner，跟踪器 blade_tracking，源码 %s\n' "${source_digest:0:12}"
+    printf '双车运输使用 Hybrid Joint 规划核心和叶片刚体跟踪，源码 %s\n' "${source_digest:0:12}"
     source_pkg="$root/ros2_ws/src/ranger_mini_gz"
     export PYTHONPATH="$source_pkg${PYTHONPATH:+:$PYTHONPATH}"
     exec python3 -m ranger_mini_gz.blade_experiment --archive "$root/reports/runs" \

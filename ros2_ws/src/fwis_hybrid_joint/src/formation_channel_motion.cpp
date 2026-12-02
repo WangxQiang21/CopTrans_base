@@ -104,7 +104,8 @@ std::optional<Phase> continuous_translation(const Request& r,const std::vector<P
         aligned&=std::abs(delta(local.start.heading[0],local.start.heading[v]))<1e-7;
       auto heading_travel=[&](double target){
         double maximum=0.,sum=0.;
-        for(double previous:local.start.heading){
+        for(std::size_t v=0;v<r.vehicles.size();++v){
+          const double previous=local.start.heading[v];
           const double d=std::abs(delta(previous,target));maximum=std::max(maximum,d);sum+=d;
         }
         return maximum+.05*sum+.04*std::abs(delta(path[end].yaw,target));
@@ -259,7 +260,9 @@ Plan choose_channel_gears(const Request& r,const Plan& source,const Run& run){
   struct Label {Phase motion;Sample end;int parent;double cost;};
   std::vector<std::vector<Label>> layers;
   Sample initial;initial.reference=r.start.reference;
-  for(std::size_t v=0;v<3;++v)initial.bodies[v].pose.yaw=r.start.heading[v];
+  const auto count_bodies=r.vehicles.size();
+  const int mask_all=(1<<count_bodies)-1;
+  for(std::size_t v=0;v<count_bodies;++v)initial.bodies[v].pose.yaw=r.start.heading[v];
   auto turns_clear=[&](const Plan& link,std::size_t first){
     if(!run.geometry)return true;
     for(std::size_t k=first;k<link.phases.size();++k){
@@ -275,17 +278,17 @@ Plan choose_channel_gears(const Request& r,const Plan& source,const Run& run){
     const auto& q=original.pieces.front();
     const bool pivot=original.mode==Mode::A && std::abs(q.yaw.front()-original.pieces.back().yaw.back())>1e-8;
     std::vector<Label> layer;
-    for(int mask=0;mask<(r.allow_reverse?8:1);++mask){
-      if(!pivot && mask!=0 && mask!=7)continue;
+    for(int mask=0;mask<=(r.allow_reverse?mask_all:0);++mask){
+      if(!pivot && mask!=0 && mask!=mask_all)continue;
       Phase motion=original;
-      for(int v=0;v<3;++v)if(mask&(1<<v)){
+      for(std::size_t v=0;v<count_bodies;++v)if(mask&(1<<v)){
         motion.gear[v]*=-1;
         if(motion.mode==Mode::O)motion.heading0[v]=motion.heading1[v]=original.heading0[v]+pi;
       }
       if(run.geometry && !run.geometry->sweep(motion,run.end,run.cancel).executable)continue;
       const auto first=evaluate_phase(r,motion,0.);
       Headings headings{};
-      for(int v=0;v<3;++v)headings[v]=first.bodies[v].pose.yaw;
+      for(std::size_t v=0;v<count_bodies;++v)headings[v]=first.bodies[v].pose.yaw;
       Label label{motion,evaluate_phase(r,motion,motion.duration),-1,std::numeric_limits<double>::infinity()};
       const auto count=layers.empty()?1:static_cast<int>(layers.back().size());
       for(int j=0;j<count;++j){
@@ -310,7 +313,7 @@ Plan choose_channel_gears(const Request& r,const Plan& source,const Run& run){
   if(layers.empty())return source;
   auto goal_headings=[&](const Sample& rest,bool align){
     Headings target{};
-    for(int v=0;v<3;++v)target[v]=r.goal.constrain_heading[v]?r.goal.heading[v]:
+    for(std::size_t v=0;v<count_bodies;++v)target[v]=r.goal.constrain_heading[v]?r.goal.heading[v]:
       align?r.goal.reference.yaw:rest.bodies[v].pose.yaw;
     return target;
   };
@@ -346,7 +349,7 @@ Plan choose_channel_gears(const Request& r,const Plan& source,const Run& run){
     const auto& label=layers[i][motion_indices[i]];
     const auto first=evaluate_phase(r,label.motion,0.);
     Headings headings{};
-    for(int v=0;v<3;++v)headings[v]=first.bodies[v].pose.yaw;
+    for(std::size_t v=0;v<count_bodies;++v)headings[v]=first.bodies[v].pose.yaw;
     match_headings(r,plan,rest,headings,label.motion.mode==Mode::A);append_motion(r,plan,label.motion);
     rest=label.end;
   }
@@ -433,7 +436,7 @@ struct CruiseGuide {
 
 // A sampled rejection / duration estimate only. The entire assembled plan
 // must still pass the ordinary continuous certificate, including new joins.
-bool cruise_timing(const Request& r,const fwis_planning_core::CollisionKernel& map,
+bool cruise_timing(const Request& r,const FormationCollision& map,
     Phase& phase,double length){
   const auto& l=r.limits;
   double vmax=std::min(l.speed,l.wheel_speed);
@@ -518,7 +521,7 @@ CruiseQuality terminal_quality(const Request& r,const Plan& plan,const Run& run,
 }
 
 void refine_cruise(const Request& r,const std::vector<channel_repair::Box>& boxes,const Run& run,Plan& incumbent,double& proof_s){
-  const fwis_planning_core::CollisionKernel map(*r.grid,r.vehicles,r.cargo);
+  const FormationCollision map(r,r.cargo_polygon);
   auto motions_of=[](const Plan& plan){
     std::vector<Phase> motions;
     for(const auto& phase:plan.phases)
@@ -666,7 +669,8 @@ std::array<Piece,2> bridge_quintics(const Piece& before,const Piece& after){
 bool aisle_cruise(const Request& r,const std::vector<channel_repair::Box>& boxes,
     const Pose2d& join,int angles,double step,const Run& run,Plan& incumbent,double& proof_s){
   double lo=0.,hi=0.;
-  for(double yaw:r.start.heading){
+  for(std::size_t v=0;v<r.vehicles.size();++v){
+    const double yaw=r.start.heading[v];
     const double a=delta(r.start.heading[0],yaw);lo=std::min(lo,a);hi=std::max(hi,a);
   }
   if(hi-lo>2.*pi/180. || run.stop())return false;
@@ -678,7 +682,7 @@ bool aisle_cruise(const Request& r,const std::vector<channel_repair::Box>& boxes
   const CruiseGuide head(left_path),tail(right_path);
   if(head.turns.empty() || tail.turns.empty() ||
      head.length<r.limits.radius || tail.length<r.limits.radius)return false;
-  const fwis_planning_core::CollisionKernel map(*r.grid,r.vehicles,r.cargo);
+  const FormationCollision map(r,r.cargo_polygon);
   const auto padded=fitting_obstacles(boxes,r.grid->resolution());
   const int n=HJ_MAX_SPANS;
   auto first=head.curve(head.length/(n-.25),head.length*.55,entry,std::nullopt,1.5);
@@ -714,7 +718,7 @@ bool moving_turn(const Request& r,const std::vector<channel_repair::Box>& boxes,
   const CruiseGuide fitted(motions,0,motions.size()),lattice(path);
   if(lattice.turns.empty() || lattice.length<r.limits.radius || fitted.length<r.limits.radius)return false;
   const auto previous=terminal_quality(r,incumbent,run,proof_s);
-  const fwis_planning_core::CollisionKernel map(*r.grid,r.vehicles,r.cargo);
+  const FormationCollision map(r,r.cargo_polygon);
   auto attempt=[&](const CruiseGuide& guide,int spans,double fraction,
                    std::optional<double> entry,std::optional<double> exit,
                    const std::vector<channel_repair::Box>& obstacles){
@@ -756,7 +760,8 @@ bool moving_turn(const Request& r,const std::vector<channel_repair::Box>& boxes,
 
 } // namespace
 
-std::optional<Plan> search_formation_channel(const Request& r,const Run& run,Result& result,Clock::time_point& first_proof){
+std::optional<Plan> search_formation_channel(const Request& r,const Run& run,Result& result,Clock::time_point& first_proof,
+                                             const SolveOptions& options){
   const auto stopped=[&](){return run.stop();};
   const auto boxes=channel_repair::rectangles(*r.grid,stopped);
   if(boxes.empty())return {};
@@ -782,9 +787,13 @@ std::optional<Plan> search_formation_channel(const Request& r,const Run& run,Res
           if(variant->phases.empty())continue;
           const auto audit=timed_audit(r,*variant,trial,proof_s);
           if(audit.executable){
-            if(first_proof==Clock::time_point{})first_proof=Clock::now();
             Result complete;complete.plan=std::move(*variant);
             if(r.align_terminal_chassis)align_terminal(r,trial,complete);
+            if(options.accept_route && !options.accept_route(*complete.plan,trial.end,trial.cancel)){
+              status="ROUTE_CONSTRAINT";
+              continue;
+            }
+            if(first_proof==Clock::time_point{})first_proof=Clock::now();
             const bool aligned=!r.align_terminal_chassis || complete.terminal_alignment=="aligned" ||
                                complete.terminal_alignment=="already_aligned";
             if(!solution || (aligned && !best_aligned)){
@@ -821,6 +830,7 @@ std::optional<Plan> search_formation_channel(const Request& r,const Run& run,Res
     }
     if(solution && !stopped()){
       const auto previous=duration(*solution);
+      const auto gate_valid=options.accept_route ? solution : std::nullopt;
       const auto polish_end=std::min(run.end,Clock::now()+std::chrono::milliseconds(2600));
       refine_cruise(r,boxes,run.until(polish_end),*solution,proof_s);
       const auto turn_end=std::min(run.end-(run.end-Clock::now())/8,
@@ -845,6 +855,10 @@ std::optional<Plan> search_formation_channel(const Request& r,const Run& run,Res
         const auto local=run.until(std::min(run.end-(run.end-Clock::now())/8,Clock::now()+std::chrono::milliseconds(420)));
         if(aisle_cruise(r,boxes,*join,angles,step,local,*solution,proof_s))
           result.trace.push_back("CERTIFIED_C3_AISLE_CRUISE");
+      }
+      if(gate_valid && !options.accept_route(*solution,run.end,run.cancel)){
+        solution=gate_valid;
+        result.trace.push_back("ROUTE_CONSTRAINT_RETAINED_INCUMBENT");
       }
       if(duration(*solution)<previous)result.trace.push_back("CERTIFIED_ACKERMANN_CRUISE_SPLICE");
     }

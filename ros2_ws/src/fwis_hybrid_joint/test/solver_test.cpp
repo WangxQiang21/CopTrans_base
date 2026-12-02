@@ -52,6 +52,31 @@ TEST(NativeSolver,OneSharedClockWithOppositeMountHeadings){
     EXPECT_EQ(hj::Mode::A,p.mode); EXPECT_EQ(-1,p.gear[2]);EXPECT_EQ(1,p.gear[0]);
   }
 }
+TEST(NativeSolver, SolvesAndCertifiesTwoMountsWithAnExactCargoOutline) {
+  auto r=request(true);
+  r.vehicles={{-.85,0,.70,.42},{.85,0,.70,.42}};
+  r.cargo=hj::Footprint{0.,0.,2.5,.6};
+  r.cargo_polygon={{-1.25,-.3},{1.25,-.16},{1.25,.16},{-1.25,.3}};
+  r.goal.reference={2.5,0.,0.};
+  r.start.heading[1]=r.goal.heading[1]=std::acos(-1.);
+  hj::SolveOptions options;
+  int route_checks=0;
+  options.accept_route=[&](const hj::Plan& plan,hj::Clock::time_point,const hj::Cancel&){
+    ++route_checks;
+    return hj::evaluate(r,plan,hj::duration(plan)).reference.x>2.49;
+  };
+  const auto result=hj::solve(r,deadline(),{},options);
+  ASSERT_TRUE(result.plan)<<result.reason;
+  EXPECT_GT(route_checks,0);
+  const auto audit=hj::certify(r,*result.plan,deadline());
+  EXPECT_TRUE(audit.executable)<<audit.reason;
+  for(const auto& phase:result.plan->phases)if(phase.kind==hj::Kind::Motion){
+    EXPECT_EQ(phase.mode,hj::Mode::A);
+    EXPECT_EQ(phase.gear,(hj::Gears{1,-1,1}));
+  }
+  const auto sample=hj::evaluate(r,*result.plan,hj::duration(*result.plan)/2.);
+  EXPECT_NEAR(sample.bodies[1].pose.x-sample.bodies[0].pose.x,1.70,1e-10);
+}
 TEST(NativeSolver,ForwardOnlyObliqueHonorsEveryVehicleGear){
   hj::SolveOptions fixed;
   fixed.initial_sequence={hj::Mode::O};

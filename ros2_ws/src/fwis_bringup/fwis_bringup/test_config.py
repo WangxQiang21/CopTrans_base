@@ -106,6 +106,8 @@ def parse_arguments(argv, scenarios, registry, experiments):
     parser.add_argument("--case", help="Run a frozen CTS long-route case by ID")
     parser.add_argument("--dock-assignment", default="auto",
                         help="auto or the dock numbers for robot1, robot2, robot3, such as 1,3,2")
+    parser.add_argument("--assembly-strategy", choices=("full", "lazy"),
+                        help="Evaluate all dock pairs or plan the nearest complete assignment first")
     parser.add_argument("--headless", action="store_true", help="No Gazebo or RViz GUI, fixed runs only")
     parser.add_argument("--formation", choices=(registry["formation"]["name"],), help="multi only")
     parser.add_argument("--experiment", choices=tuple(experiments),
@@ -214,6 +216,10 @@ def resolve(argv, config_directory, scenario_directory, output, *, include_quali
         except (OSError, ValueError) as error:
             raise SystemExit(f"Replay: {error}") from None
         config["no_build"] = args.no_build
+        if args.assembly_strategy is not None:
+            if not config.get("assembly"):
+                raise SystemExit("--assembly-strategy requires a CTS assembly layout")
+            config["assembly_strategy"] = args.assembly_strategy
         if args.headless and config.get("interactive"):
             raise SystemExit("An interactive replay requires Gazebo and RViz")
         config.update(gazebo_gui=not args.headless, rviz_gui=not args.headless)
@@ -270,6 +276,8 @@ def resolve(argv, config_directory, scenario_directory, output, *, include_quali
                 (args.workbench or isinstance(layout, dict) and bool(layout.get("assembly_starts"))))
     if (args.case or args.dock_assignment) and not assembly:
         raise SystemExit("CTS cases and dock assignments require an assembly layout and the native planner")
+    if args.assembly_strategy is not None and not assembly:
+        raise SystemExit("--assembly-strategy requires a CTS assembly layout")
     if selected_case:
         centers = case_poses(selected_case)
         cargo = read_config(scenario_directory.parent / "config/cargo_geometry.yaml")["cargo"]
@@ -342,7 +350,8 @@ def resolve(argv, config_directory, scenario_directory, output, *, include_quali
         config["assembly_planner_overrides"] = dict(
             single, quality=dict(quality, limits=quality["limits"] | single_speeds),
             speed_profile=args.speed_profile, solve_budget_s=8., task_duration_cap_s=300.)
-        config.update(assembly=True, dock_assignment=args.dock_assignment)
+        config.update(assembly=True, dock_assignment=args.dock_assignment,
+                      assembly_strategy=args.assembly_strategy or registry["defaults"].get("assembly_strategy", "full"))
     if selected_case:
         config.update(cts_case=args.case, required_map_sha256=selected_case["map_sha256"])
         if "archived_docking" in selected_case:

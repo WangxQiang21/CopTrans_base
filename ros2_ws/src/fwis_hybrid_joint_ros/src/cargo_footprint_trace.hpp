@@ -24,7 +24,8 @@ inline visualization_msgs::msg::MarkerArray clear_cargo_trace()
 
 inline visualization_msgs::msg::MarkerArray cargo_trace_markers(
   const std::vector<geometry_msgs::msg::Pose2D> & reference,
-  const fwis_hybrid_joint::Footprint & footprint)
+  const fwis_hybrid_joint::Footprint & footprint,
+  const fwis_hybrid_joint::CargoPolygon & polygon = {})
 {
   auto message = clear_cargo_trace();
   if (reference.empty()) {
@@ -84,7 +85,7 @@ inline visualization_msgs::msg::MarkerArray cargo_trace_markers(
 
   const double half_length = footprint[2] / 2.;
   const double half_width = footprint[3] / 2.;
-  marker.points.reserve(10 * footprints.size());
+  marker.points.reserve((polygon.empty() ? 10 : 2 * polygon.size()) * footprints.size());
   for (const auto & pose : footprints) {
     const fwis_planning_core::Transform2d transform({pose.x, pose.y, pose.theta});
     auto point = [&](double x, double y) {
@@ -95,6 +96,15 @@ inline visualization_msgs::msg::MarkerArray cargo_trace_markers(
         corner.z = .045;
         return corner;
       };
+    if (!polygon.empty()) {
+      for (std::size_t i = 0; i < polygon.size(); ++i) {
+        const auto & a = polygon[i];
+        const auto & b = polygon[(i + 1) % polygon.size()];
+        marker.points.push_back(point(a.x - footprint[0], a.y - footprint[1]));
+        marker.points.push_back(point(b.x - footprint[0], b.y - footprint[1]));
+      }
+      continue;
+    }
     const std::array corners{
       point(half_length, half_width), point(-half_length, half_width),
       point(-half_length, -half_width), point(half_length, -half_width)};

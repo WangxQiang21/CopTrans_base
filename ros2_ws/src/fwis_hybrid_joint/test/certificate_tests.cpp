@@ -109,7 +109,14 @@ TEST(HybridCertificate, DualPolygonRejectsBladeContactAndKeepsConcaveCutouts) {
     EXPECT_NEAR(begin.bodies[1].pose.x-begin.bodies[0].pose.x,1.5,1e-12);
     boundary(r.start,begin,r.vehicles.size());
     boundary(r.goal,end,r.vehicles.size());
-    return h::certify_polygon(r,plan,cargo,h::Clock::now()+std::chrono::seconds(2));
+    r.cargo_polygon=cargo;
+    const auto deadline=h::Clock::now()+std::chrono::seconds(2);
+    h::SeedGeometry seed(r);
+    const auto initial=seed.check(r,plan,deadline,{});
+    const auto exact=h::certify(r,plan,deadline);
+    EXPECT_EQ(initial.executable,exact.executable);
+    EXPECT_EQ(initial.reason,exact.reason);
+    return exact;
   };
   const auto exact=with_polygon(cells,outline);
   EXPECT_TRUE(exact.executable)<<exact.reason;
@@ -117,6 +124,28 @@ TEST(HybridCertificate, DualPolygonRejectsBladeContactAndKeepsConcaveCutouts) {
   cells[24*100+36]=100;
   const auto blocked=with_polygon(cells,outline);
   EXPECT_EQ(blocked.reason,"CARGO_POLYGON_COLLISION");
+}
+TEST(HybridCertificate, RetimeTwoMountsKeepsGeometryAndPreparesTheWheels) {
+  auto r=request();
+  r.vehicles={{-.75,0,.5,.3},{.75,0,.5,.3}};
+  r.cargo=h::Footprint{0.,0.,2.,.5};
+  r.cargo_polygon={{-1.,-.25},{1.,-.12},{1.,.12},{-1.,.25}};
+  auto motion=straight(.50);
+  motion.mode=h::Mode::O;
+  motion.pieces[0].y=line(3,.6);
+  boundary(r.start,h::evaluate_geometry(r,motion,0),r.vehicles.size());
+  boundary(r.goal,h::evaluate_geometry(r,motion,1),r.vehicles.size());
+  const auto deadline=h::Clock::now()+std::chrono::seconds(2);
+  const auto result=h::retime_geometry(r,{{motion}},deadline);
+  ASSERT_TRUE(result.plan)<<result.reason;
+  ASSERT_EQ(result.plan->phases.size(),2u);
+  EXPECT_EQ(result.plan->phases.front().kind,h::Kind::Prepare);
+  const auto& timed=result.plan->phases.back();
+  EXPECT_GT(timed.duration,motion.duration);
+  EXPECT_EQ(timed.pieces.front().x,motion.pieces.front().x);
+  EXPECT_EQ(timed.pieces.front().y,motion.pieces.front().y);
+  EXPECT_EQ(timed.pieces.front().yaw,motion.pieces.front().yaw);
+  EXPECT_TRUE(h::certify(r,*result.plan,deadline).executable);
 }
 TEST(HybridCertificate,SeparateCargoCenterAndHighSteeringSpeedLimits) {
   auto formation=request(true);

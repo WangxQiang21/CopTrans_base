@@ -106,7 +106,54 @@ int main()
     old["phases"][0].removeMember("cruise_ramp_fraction");
     legacy.model_json = json(old);legacy.model_sha256 = digest(legacy.model_json);
     if (decode(legacy, r.grid, &c).plan.phases[0].cruise_ramp_fraction != 0.) return 1;
-    std::cout << "14 envelope/context fault cases rejected\n";
+
+    auto pair = c;
+    pair.formation_id = "pair";
+    pair.ids = {2, 7};
+    pair.request.vehicles = {{-.6, 0., .838, .60}, {.6, 0., .838, .60}};
+    pair.request.cargo = hj::Footprint{0., 0., 2., .6};
+    pair.request.cargo_polygon = {{-1., -.2}, {1., -.3}, {1., .3}, {-1., .2}};
+    pair.gates = {{.21, .22, -.01, .01}, {.72, .73, -.01, .01}};
+    plan.phases[0].cruise_ramp_fraction = .125;
+    plan.phases[0].gear = {1, 1, 0};
+    auto pair_wire = encode(pair, plan, 1000000001);
+    const auto decoded_pair = decode(pair_wire, r.grid, &pair);
+    if (encode(decoded_pair.context, decoded_pair.plan, 1000000001).model_json != pair_wire.model_json ||
+      decoded_pair.context.ids != pair.ids || decoded_pair.context.gates != pair.gates)
+    {
+      return 1;
+    }
+    for (int fault = 0; fault < 4; ++fault) {
+      auto bad = pair_wire;
+      auto payload = parse(bad.model_json);
+      auto & request = payload["request"];
+      const auto * expected = &pair;
+      switch (fault) {
+        case 0: request["cargo_polygon"][0][0] = -.9;break;
+        case 1: request.removeMember("ordered_reference_gates");break;
+        case 2: request["vehicle_ids"][1] = 2;expected = nullptr;break;
+        case 3: request["ordered_reference_gates"][0][1] = -.9;expected = nullptr;break;
+      }
+      bad.model_json = json(payload);
+      bad.model_sha256 = digest(bad.model_json);
+      try {
+        decode(bad, r.grid, expected);
+        std::cerr << "accepted pair fault " << fault << '\n';
+        return 1;
+      } catch (const std::invalid_argument &) {
+      }
+    }
+    const auto deadline = hj::Clock::now() + std::chrono::seconds(1);
+    if (!route_satisfied(pair.gates, plan, deadline) ||
+      route_satisfied({pair.gates[1], pair.gates[0]}, plan, deadline) ||
+      route_satisfied(pair.gates, plan, deadline, [] {return true;}))
+    {
+      return 1;
+    }
+    auto diagonal = plan;
+    diagonal.phases[0].pieces[0].y = piece.x;
+    if (route_satisfied({{.21, .22, .72, .73}}, diagonal, deadline)) {return 1;}
+    std::cout << "18 envelope/context fault cases rejected and ordered gate witnesses verified\n";
   } catch (const std::exception & e) {
     std::cerr << e.what() << '\n';
     return 1;

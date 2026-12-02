@@ -55,6 +55,10 @@ def setup(context):
     elif config["coordination"]["implementation"] in ("uniform_v02", "hybrid_joint") and "replay_planner" not in config:
         planner_overrides["cargo_footprint"] = cargo_footprint_parameters(
             scene.cargo.size, scene.cargo.offset)
+        if native:
+            planner_overrides["vehicle_ids"] = list(robots)
+            if scene.cargo.outline:
+                planner_overrides["cargo_footprint"]["polygon_xy_m"] = [float(v) for xy in scene.cargo.outline for v in xy]
     if config.get("workbench"):
         planner_overrides["operator_confirmation"] = True
     overrides = directory / "planner_parameters.yaml"

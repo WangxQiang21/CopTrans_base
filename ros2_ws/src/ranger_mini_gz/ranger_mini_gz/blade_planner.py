@@ -83,6 +83,19 @@ def fit(points, spacing):
     return make_interp_spline(knots, values, k=5, bc_type=boundary)
 
 
+def bernstein_pieces(spline):
+    """Export the existing quintic spans without fitting sampled positions again."""
+    knots = np.unique(spline.t)
+    widths = np.diff(knots)[:, None]
+    position, first, second = (spline(knots, nu=order) for order in range(3))
+    start, end = position[:-1], position[1:]
+    b1 = start + widths * first[:-1] / 5
+    b4 = end - widths * first[1:] / 5
+    b2 = 2 * b1 - start + widths**2 * second[:-1] / 20
+    b3 = 2 * b4 - end + widths**2 * second[1:] / 20
+    return np.stack((start, b1, b2, b3, b4, end), axis=2)
+
+
 def kinematics(spline, station, offsets):
     cargo, first, second = (spline(station, nu=order) for order in range(3))
     yaw = cargo[:, 2:3]
@@ -242,7 +255,8 @@ def time_scale(spline, offsets, limits, period):
             metrics["cargo_path_length_m"] = float(np.linalg.norm(np.diff(cargo[:, :2], axis=0), axis=1).sum())
             metrics["chassis_path_length_m"] = np.linalg.norm(np.diff(cars[:, :, :2], axis=0), axis=2).sum(axis=0).tolist()
             return dict(time=time, cargo=cargo, vehicles=cars, feedforward=np.dstack((v, w)),
-                        interpolation_error=chord_error(spline, station, speeds, offsets)), metrics
+                        interpolation_error=chord_error(spline, station, speeds, offsets),
+                        motion_pieces=bernstein_pieces(spline)), metrics
         cruise *= .86
     raise ValueError("unable to time-scale the route within steering and acceleration limits")
 
@@ -283,7 +297,8 @@ def oblique_segment(route, offsets, limits, period):
     velocity = np.repeat((speed[:, None]*local)[:, None, :], 2, axis=1)
     feedforward = np.dstack((velocity, np.zeros((len(time), 2))))
     return dict(time=time, cargo=cargo, vehicles=cars, feedforward=feedforward,
-                interpolation_error=np.zeros((len(time)-1, 4)))
+                interpolation_error=np.zeros((len(time)-1, 4)),
+                motion_pieces=np.linspace(cargo[0], cargo[-1], 6).T[None])
 
 
 def join_segments(parts, period, dwell):
@@ -318,7 +333,14 @@ def join_segments(parts, period, dwell):
             data[k].append(values[first:])
         data["interpolation_error"].append(part["interpolation_error"])
         elapsed += part["time"][-1]
-    return {key: np.concatenate(values) for key, values in data.items()}, events
+    output = {key: np.concatenate(values) for key, values in data.items()}
+    if all("motion_pieces" in part for _, part in parts):
+        output["motion_pieces"] = np.concatenate([part["motion_pieces"] for _, part in parts])
+        output["motion_piece_counts"] = np.array([len(part["motion_pieces"]) for _, part in parts])
+        output["motion_seed_modes"] = np.array([mode for mode, _ in parts])
+        output["motion_seed_durations"] = np.array([part["time"][-1] for _, part in parts])
+        output["motion_seed_headings"] = np.array([part["vehicles"][[0, -1], :, 2] for _, part in parts])
+    return output, events
 
 
 def certify_candidate(certifier, data, limit):

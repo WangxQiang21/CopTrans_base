@@ -1132,6 +1132,8 @@ class RunExperiment(Node):
             data.update(assembly_status=assembly.get("status"), cts_case=self.config.get("cts_case"),
                         dock_assignment=assembly.get("assignment"), docked=self.docked,
                         assembly_elapsed_s=self.assembly_elapsed_s,
+                        assembly_computation_backend=assembly.get("computation_backend"),
+                        assembly_native_search_s=assembly.get("native_search_wall_s"),
                         assembly_planning_stages_s=assembly.get("planning_stages_s"),
                         assembly_duration_s=assembly.get("duration_s"),
                         assembly_speed_adjustments_s=assembly.get("motion_extensions_s"),

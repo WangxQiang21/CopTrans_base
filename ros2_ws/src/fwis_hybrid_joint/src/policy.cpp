@@ -1,4 +1,5 @@
 #include "fwis_hybrid_joint/model.hpp"
+#include "rigid_polygon.hpp"
 #include "policy_values.hpp"
 #include <algorithm>
 #include <array>
@@ -23,7 +24,7 @@ double physical_speed(const Sample& s,std::size_t i){
   if(s.mode==Mode::A)return b.vx;
   return std::hypot(b.vx,b.vy);
 }
-double clearance_penalty(const fwis_planning_core::CollisionKernel& map,const Sample& s,std::size_t count){
+double clearance_penalty(const FormationCollision& map,const Sample& s,std::size_t count){
   Headings headings{};
   for(std::size_t v=0;v<count;++v)headings[v]=s.bodies[v].pose.yaw;
   // Largest certified symmetric footprint padding among equally spaced levels.
@@ -47,7 +48,7 @@ bool PolicyScore::better_than(const PolicyScore& other)const{
 PolicyScore score_policy(const Request& r,const Plan& plan,Clock::time_point deadline,const Cancel& cancel){
   const auto& l=r.limits;
   const double t0=l.radius/l.speed;
-  fwis_planning_core::CollisionKernel map(*r.grid,r.vehicles,r.cargo);
+  FormationCollision map(r,r.cargo_polygon);
   PolicyScore out;
   const auto count=r.vehicles.size();
   std::array<Wheels,3> previous_wheels{};
@@ -85,7 +86,7 @@ PolicyScore score_policy(const Request& r,const Plan& plan,Clock::time_point dea
       // feed-forward. Differences never cross a mode or prepare boundary.
       length+=std::hypot(mid.reference.x-left.reference.x,mid.reference.y-left.reference.y)+
               std::hypot(right.reference.x-mid.reference.x,right.reference.y-mid.reference.y);
-      if(ph.mode==Mode::A && count==3)
+      if(ph.mode==Mode::A && count>1)
         reference_turn+=std::abs(mid.reference.yaw-left.reference.yaw)+std::abs(right.reference.yaw-mid.reference.yaw);
       out.clearance_effort+=dt/t0*clearance_penalty(map,mid,count);
       for(std::size_t v=0;v<count;++v){

@@ -63,6 +63,7 @@ struct Request {
   bool allow_reverse{true};
   double task_duration_cap{300.0};
   bool align_terminal_chassis{false};
+  CargoPolygon cargo_polygon; // optional exact outline in the formation frame
 };
 struct Plan { std::vector<Phase> phases; };
 struct Body {
@@ -124,9 +125,16 @@ struct SolveOptions {
   std::vector<Mode> initial_sequence; // optional cold seed for structural ablations
   bool enable_edits{true};
   bool movable_switches{true};
+  std::vector<fwis_planning_core::Point2d> reference_seed; // soft world-frame route
+  std::vector<double> reference_seed_yaw; // optional unwrapped or wrapped formation headings
+  std::function<bool(const Plan&,Clock::time_point,const Cancel&)> accept_route;
 };
 Result solve(const Request&, Clock::time_point deadline, const Cancel& cancel = {},
              const SolveOptions& options = {});
+// Add wheel preparations and fit an executable clock to supplied Motion shapes.
+// Positions, headings, modes and gears are unchanged.
+Result retime_geometry(const Request&, const Plan& motion, Clock::time_point deadline,
+                       const Cancel& cancel = {});
 // Single vehicle driving to a stationary cargo mount. The complete path,
 // including final chassis alignment, is certified against the input request.
 Result solve_docking(const Request&, Clock::time_point deadline);

@@ -19,7 +19,7 @@ import numpy as np
 import yaml
 
 from ranger_mini_gz.blade_certify import BladeCertifier
-from ranger_mini_gz.blade_planner import plan
+from ranger_mini_gz.blade_native import plan
 from ranger_mini_gz.scene_generator import (
     ALL_BLADE_SCENES, BLADE_HARD_SCENES, BLADE_SCENES, generate_scene, installed_paths, load_scene, read_map,
     with_trial_road, write_map,
@@ -41,7 +41,8 @@ def scene_hash(scene, package, common):
     code = package / "ranger_mini_gz"
     assets = [*sorted((package / "scenarios").glob(f"{scene}.*")),
               package / "config/blade_payload.yaml", common / "config/ranger_mini_2.yaml",
-              *(code / name for name in ("blade_geometry.py", "blade_planner.py", "blade_certify.py", "blade_bend_search.py"))]
+              *(code / name for name in ("blade_geometry.py", "blade_planner.py", "blade_native.py", "blade_certify.py",
+                                         "blade_bend_search.py", "scene_generator.py"))]
     return hashlib.sha256("".join(digest(p) for p in assets).encode()).hexdigest()
 
 
@@ -158,7 +159,7 @@ def offline(package, archive, names, ackermann_only):
         case.mkdir()
         scene, fingerprint = load(name, package)
         metadata, occupied, map_hash, yaml_hash = map_input(scene)
-        trajectory, report = plan(scene, occupied, ackermann_only=ackermann_only)
+        trajectory, report = plan(scene, metadata, occupied, ackermann_only=ackermann_only)
         report.update(scene=name, experiment=scene.experiments["blade_pair"], source_sha256=fingerprint,
                       map_sha256=map_hash, map_yaml_sha256=yaml_hash,
                       report_dir=str(case))
@@ -167,7 +168,12 @@ def offline(package, archive, names, ackermann_only):
             native = native_check(scene, metadata, occupied, trajectory, margin)
             report["native_footprint_check"] = native
             if native["status"] in ("clear", "unavailable"):
-                np.savez_compressed(case / "plan.npz", **trajectory)
+                if "native_model" in report:
+                    model_path = case / "native_model.json"
+                    save_json(model_path, report.pop("native_model"))
+                    report["native_model_sha256"] = digest(model_path)
+                np.savez_compressed(case / "plan.npz", **{key: value for key, value in trajectory.items()
+                                                         if not key.startswith("motion_") or key == "motion_mode"})
                 report["plan_sha256"] = digest(case / "plan.npz")
                 preview(case, scene, trajectory)
             else:
@@ -223,6 +229,8 @@ def qualified_case(case, package):
     scene, fingerprint = load(record["scene"], package)
     if fingerprint != record["source_sha256"] or digest(case / "plan.npz") != record["plan_sha256"]:
         raise ValueError("plan inputs changed; repeat offline planning")
+    if "native_model_sha256" in record and digest(case / "native_model.json") != record["native_model_sha256"]:
+        raise ValueError("archived native motion model changed; repeat offline planning")
     if "road_sha256" in record:
         road = case / "road.geojson"
         if digest(road) != record["road_sha256"]:
@@ -333,6 +341,7 @@ def closed_loop(package, archive, case, gui, rviz, factor):
         report = dict(scene=scene.name, offline_dir=str(case), wall_s=monotonic()-started, requested_real_time_factor=factor,
                       world_sha256=digest(world_dir / "world.sdf"), plan_sha256=record["plan_sha256"],
                       rviz_requested=rviz, gazebo_gui_requested=gui,
+                      planner=record["planner"], shared_core_used=record.get("shared_core_used", False),
                       transport="Gazebo Transport Twist with measured ECM pose feedback",
                       model="rigid ideal planar mount and Ranger Twist response")
         if metrics.is_file():

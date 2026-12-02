@@ -190,7 +190,11 @@ struct Geometry
   Jets jets(const Controls & c)const {return {c, b[0] * c, b[1] * c, b[2] * c};}
   struct SampleRange {int begin, end, first_row;};
   int control_rows()const {return 3 * (preferred.rows() - 2);}
-  int sample_rows(int i)const {return 14 + 4 * obstacles[i].size();}
+  bool has_rectangular_cargo()const {return r.cargo && r.cargo_polygon.empty();}
+  int sample_rows(int i)const {
+    const int bodies = r.vehicles.size();
+    return 5 + 3 * bodies + (bodies + has_rectangular_cargo()) * obstacles[i].size();
+  }
   SampleRange support(const Jets & direction)const
   {
     // An interior B-spline control only changes nearby sample derivatives.
@@ -237,7 +241,7 @@ struct Geometry
       push(.32 * ay);
       push(.8 * ah);
       push(.15 * dh);
-      for (int k = -1; k < 3; ++k) {
+      for (int k = has_rectangular_cargo() ? -1 : 0; k < int(r.vehicles.size()); ++k) {
         const auto & f = k < 0 ? *r.cargo : r.vehicles[k];
         const Tangent rx = co * f[0] - si * f[1], ry = si * f[0] + co * f[1];
         Tangent cs = co, sn = si;

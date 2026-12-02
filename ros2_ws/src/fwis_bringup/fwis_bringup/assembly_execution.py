@@ -110,7 +110,8 @@ class AssemblyExecution:
         starts = {i: owner.odom[i][2] for i in owner.scene.vehicle_ids}
         self.future = self.pool.submit(plan_assembly, owner.scene, self.grid, cargo_center,
                                        fixed=fixed, starts=starts, profile=owner.config["speed_profile"],
-                                       overrides=owner.config["assembly_planner_overrides"])
+                                       overrides=owner.config["assembly_planner_overrides"],
+                                       strategy=owner.config.get("assembly_strategy", "full"))
         self.run = None
         self.started = monotonic()
         self.admitted.clear()

@@ -277,7 +277,8 @@ Audit sweep_piece(const Request& r,const FormationCollision& map,const Phase& ph
     const auto sc=sin_cos<2>(yaw);
     const double reference_rate=up(std::hypot(magnitude(x.c[1]),magnitude(y.c[1])));
     const auto& cargo=*r.cargo;
-    const double reach=up(up(std::hypot(cargo[0],cargo[1]))+up(.5*std::hypot(cargo[2],cargo[3])));
+    const double reach=map.polygon_radius()>0. ? up(map.polygon_radius()) :
+      up(up(std::hypot(cargo[0],cargo[1]))+up(.5*std::hypot(cargo[2],cargo[3])));
     double corner_rate=up(reference_rate+up(reach*magnitude(yaw.c[1]))),body_turn_rate=0.;
     for(std::size_t i=0;i<r.vehicles.size();++i){
       const auto& f=r.vehicles[i];
@@ -308,7 +309,7 @@ Audit sweep_piece(const Request& r,const FormationCollision& map,const Phase& ph
       body_turn_rate=std::max(body_turn_rate,turning);
       corner_rate=std::max(corner_rate,up(center_rate+turning));
     }
-    const auto roundoff=reconstruction_padding(r,ph,j,station,sample,0.);
+    const auto roundoff=reconstruction_padding(r,ph,j,station,sample,map.polygon_radius());
     if(a==0. && b==1. && ph.kind==Kind::Motion && ph.mode!=Mode::S &&
        std::all_of(p.yaw.begin(),p.yaw.end(),[&](double psi){return psi==p.yaw.front();})){
       // The chord and the curve use the same Bernstein basis. The largest
@@ -670,7 +671,7 @@ Audit certify_polygon(const Request& r,const Plan& plan,const CargoPolygon& poly
                       Clock::time_point deadline,const Cancel& cancel) {
   return check_plan(r,plan,polygon,deadline,cancel,nullptr,nullptr,nullptr);
 }
-SeedGeometry::SeedGeometry(const Request& request):request_(request),map_(request,{},true) {}
+SeedGeometry::SeedGeometry(const Request& request):request_(request),map_(request,request.cargo_polygon,true) {}
 
 Audit SeedGeometry::sweep(const Phase& phase,Clock::time_point deadline,const Cancel& cancel) {
   if(Clock::now()>=deadline || (cancel && cancel()))return {false,"CERTIFICATION_BUDGET"};
@@ -701,6 +702,8 @@ Audit SeedGeometry::sweep(const Phase& phase,Clock::time_point deadline,const Ca
 Audit SeedGeometry::check(const Request& r,const Plan& plan,Clock::time_point deadline,
                          const Cancel& cancel,std::vector<double>* bounds) {
   if(r.grid!=request_.grid || r.cargo!=request_.cargo || r.vehicles!=request_.vehicles ||
+     !std::equal(r.cargo_polygon.begin(),r.cargo_polygon.end(),request_.cargo_polygon.begin(),
+                 request_.cargo_polygon.end(),[](auto a,auto b){return a.x==b.x && a.y==b.y;}) ||
      r.limits.radius!=request_.limits.radius || r.limits.steer_angle!=request_.limits.steer_angle ||
      r.limits.wheelbase!=request_.limits.wheelbase || r.limits.track!=request_.limits.track)
     throw std::invalid_argument("seed geometry belongs to a different layout or map");
@@ -708,9 +711,9 @@ Audit SeedGeometry::check(const Request& r,const Plan& plan,Clock::time_point de
     auto proof=sweep(plan.phases[i],deadline,cancel);
     if(!proof.executable){proof.phase=i;return proof;}
   }
-  return check_plan(r,plan,{},deadline,cancel,this,&map_,bounds);
+  return check_plan(r,plan,r.cargo_polygon,deadline,cancel,this,&map_,bounds);
 }
 Audit certify(const Request& r,const Plan& plan,Clock::time_point deadline,const Cancel& cancel) {
-  return certify_polygon(r,plan,{},deadline,cancel);
+  return certify_polygon(r,plan,r.cargo_polygon,deadline,cancel);
 }
 } // namespace fwis_hybrid_joint

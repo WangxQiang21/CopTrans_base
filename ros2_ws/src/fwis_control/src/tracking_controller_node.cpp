@@ -358,7 +358,7 @@ public:
 
     if (declare_parameter("hybrid_joint", false)) {
       vehicle_id_ = declare_parameter("vehicle_id", 1);
-      if (vehicle_id_ < 1 || vehicle_id_ > 3 || permit_topic_.empty()) {
+      if (vehicle_id_ < 1 || permit_topic_.empty()) {
         throw std::invalid_argument("native model requires a vehicle ID and a group permit");
       }
       grid_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>("/map",hybrid_ros::durable(),

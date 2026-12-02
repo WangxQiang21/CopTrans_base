@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 
@@ -185,9 +186,22 @@ J contract(const Context & c)
     j["vehicles"].append(array(v));
   }
   j["cargo"] = r.cargo ? array(*r.cargo) : J();
+  if (!r.cargo_polygon.empty()) {
+    auto & polygon = j["cargo_polygon"];
+    polygon = J(Json::arrayValue);
+    for (const auto & p : r.cargo_polygon) {
+      polygon.append(array(std::array<double, 2>{p.x, p.y}));
+    }
+  }
+  if (!c.gates.empty()) {
+    auto & gates = j["ordered_reference_gates"];
+    gates = J(Json::arrayValue);
+    for (const auto & gate : c.gates) {gates.append(array(gate));}
+  }
   j["start"] = boundary(r.start);
   j["goal"] = boundary(r.goal);
   j["allow_reverse"] = r.allow_reverse;
+  if (r.align_terminal_chassis) {j["align_terminal_chassis"] = true;}
   j["task_duration_cap"] = r.task_duration_cap;
   for (auto [name, member]:limit_fields) {
     j["limits"][name] = r.limits.*member;
@@ -272,26 +286,51 @@ Decoded decode(const Envelope & m, std::shared_ptr<const hj::GridSnapshot> grid,
   c.formation_id = m.formation_id;
   r.grid = std::move(grid);
   require(
-    v["vehicle_ids"].isArray() && (v["vehicle_ids"].size() == 1 || v["vehicle_ids"].size() == 3) &&
+    v["vehicle_ids"].isArray() && !v["vehicle_ids"].empty() &&
+    v["vehicle_ids"].size() <= hj::Headings{}.size() &&
     v["vehicles"].isArray() && v["vehicles"].size() == v["vehicle_ids"].size(), "invalid vehicles");
+  const bool coupled = v["vehicle_ids"].size() > 1;
   for (unsigned i = 0; i < v["vehicle_ids"].size(); ++i) {
     const auto & field = v["vehicle_ids"][i];
     require(field.isUInt(), "unknown vehicle");
     const auto id = field.asUInt();
-    const bool assembly_route = v["vehicle_ids"].size() == 1 && id >= 1 && id <= 3 &&
-      c.formation_id == "assembly/robot" + std::to_string(id);
-    require(id == i + 1 || assembly_route, "unknown vehicle");
+    require(id && id <= std::numeric_limits<int32_t>::max() &&
+      std::find(c.ids.begin(), c.ids.end(), id) == c.ids.end(), "invalid or duplicate vehicle ID");
+    require(coupled || id == 1 || c.formation_id == "single" ||
+      c.formation_id == "assembly/robot" + std::to_string(id), "unknown vehicle");
     c.ids.push_back(id);
     r.vehicles.push_back(fixed<double, 4>(v["vehicles"][i]));
   }
   if (!v["cargo"].isNull()) {
     r.cargo = fixed<double, 4>(v["cargo"]);
   }
-  require((c.ids.size() == 3) == r.cargo.has_value(), "invalid cargo contract");
+  require(coupled == r.cargo.has_value(), "invalid cargo contract");
+  if (v.isMember("cargo_polygon")) {
+    const auto & polygon = v["cargo_polygon"];
+    require(coupled && polygon.isArray() && polygon.size() >= 3 && polygon.size() <= 256,
+      "invalid cargo polygon contract");
+    for (const auto & vertex : polygon) {
+      const auto point = fixed<double, 2>(vertex);
+      r.cargo_polygon.push_back({point[0], point[1]});
+    }
+  }
+  if (v.isMember("ordered_reference_gates")) {
+    const auto & gates = v["ordered_reference_gates"];
+    require(gates.isArray() && !gates.empty() && gates.size() <= 64, "invalid route gate contract");
+    for (const auto & entry : gates) {
+      const auto gate = fixed<double, 4>(entry);
+      require(valid_route_gate(gate), "invalid route gate bounds");
+      c.gates.push_back(gate);
+    }
+  }
   r.start = decode_boundary(v["start"]);
   r.goal = decode_boundary(v["goal"]);
   require(v["allow_reverse"].isBool(), "invalid reverse flag");
   r.allow_reverse = v["allow_reverse"].asBool();
+  if (v.isMember("align_terminal_chassis")) {
+    require(v["align_terminal_chassis"].isBool(), "invalid terminal alignment flag");
+    r.align_terminal_chassis = v["align_terminal_chassis"].asBool();
+  }
   r.task_duration_cap = number(v["task_duration_cap"]);
   for (auto [name, member]:limit_fields) {
     r.limits.*member = number(v["limits"][name]);

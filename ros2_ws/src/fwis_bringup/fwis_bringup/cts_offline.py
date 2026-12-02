@@ -81,7 +81,8 @@ def run_case(config, scene, grid, executable, directory, *, transport_only=False
     else:
         center = local_pose(config["start"], scene.cargo.offset)
         assembled = plan_assembly(scene, grid, center, fixed=fixed, profile=config["speed_profile"],
-                                  overrides=config["assembly_planner_overrides"], executable=executable)
+                                  overrides=config["assembly_planner_overrides"], executable=executable,
+                                  strategy=config.get("assembly_strategy", "full"))
     save(directory / "assembly.json.gz", assembled, compress=True)
     row = dict(case=config["cts_case"], status="failed", assembly_status=assembled["status"],
                assembly_s=assembled.get("wall_s"), dock_assignment=assembled.get("assignment"),

@@ -29,5 +29,6 @@ std::optional<Plan> single_cruise(const Request&,const Route& guide,const Run&);
 std::optional<Plan> single_corridor_cruise(const Request&,const Route& guide,const Run&);
 std::optional<Plan> single_narrow_docking(const Request&,const Route& guide,const Run&);
 void align_terminal(const Request&,const Run&,Result&);
-std::optional<Plan> search_formation_channel(const Request&,const Run&,Result&,Clock::time_point& first_proof);
+std::optional<Plan> search_formation_channel(const Request&,const Run&,Result&,Clock::time_point& first_proof,
+                                             const SolveOptions&);
 }

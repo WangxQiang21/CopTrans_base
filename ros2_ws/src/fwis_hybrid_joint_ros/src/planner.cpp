@@ -57,11 +57,11 @@ public:
       search = create_publisher<std_msgs::msg::String>("/plan/search_status", durable());
       single = create_publisher<Timed>("/plan/timed_trajectory", durable());
     }
-    for (size_t i = 0; i < (settings.multi ? 3u : 1u); ++i) {
+    for (const auto id : settings.ids) {
       paths.push_back(
         create_publisher<nav_msgs::msg::Path>(
           settings.multi ? "/formation/path/vehicle_" +
-          std::to_string(i + 1) : "/plan/path", durable()));
+          std::to_string(id) : "/plan/path", durable()));
     }
     timer = create_wall_timer(std::chrono::milliseconds(5), [this] {poll();});
   }
@@ -232,6 +232,10 @@ private:
   void publish(const hj::Result & r)
   {
     auto & c = current->context;
+    if (!route_satisfied(c.gates, *r.plan, hj::Clock::now() + std::chrono::milliseconds(100))) {
+      failure(c.id, "ordered_reference_gates");
+      return;
+    }
     const auto pack_start = hj::Clock::now();
     const auto publication_ros_ns = now().nanoseconds();
     const auto epoch = publication_ros_ns + std::llround(settings.lead * 1e9);
@@ -290,7 +294,8 @@ private:
     if (settings.multi) {
       if (!cargo_trace_cancelled && c.request.cargo) {
         try {
-          cargo_trace->publish(cargo_trace_markers(envelope.trajectory.formation_poses, *c.request.cargo));
+          cargo_trace->publish(cargo_trace_markers(envelope.trajectory.formation_poses,
+            *c.request.cargo, c.request.cargo_polygon));
           cargo_trace_stamp = publication_ros_ns;
         } catch (const std::exception & e) {
           RCLCPP_WARN(get_logger(), "Could not display cargo footprint trace: %s", e.what());
@@ -346,7 +351,17 @@ private:
       std::chrono::duration_cast<hj::Clock::duration>(std::chrono::duration<double>(settings.budget));
     worker = std::async(
       std::launch::async, [this, deadline] {
-        return hj::solve(current->context.request, deadline, [this] {return cancel.load();});
+        const auto & context = current->context;
+        hj::SolveOptions options;
+        options.reference_seed = settings.reference_seed;
+        options.reference_seed_yaw = settings.reference_seed_yaw;
+        if (!context.gates.empty()) {
+          options.accept_route = [&context](const hj::Plan & plan, hj::Clock::time_point until,
+              const hj::Cancel & cancelled) {
+              return route_satisfied(context.gates, plan, until, cancelled);
+            };
+        }
+        return hj::solve(context.request, deadline, [this] {return cancel.load();}, options);
       });
   }
 };

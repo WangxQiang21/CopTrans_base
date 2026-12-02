@@ -33,12 +33,15 @@ class Run(Node):
     def __init__(self, count, profile):
         super().__init__("hybrid_group_fault_fixture")
         self.count = count
+        self.coupled = count > 1
+        self.vehicle_ids = (2, 7) if count == 2 else tuple(range(1, count + 1))
+        self.offsets = {1: ((0., 0.),), 2: ((-1., 0.), (1., 0.)), 3: OFFSETS}[count]
         self.profile = profile
         self.temporary = TemporaryDirectory(prefix="coptrans-ros-faults-")
         registry_path = Path(get_package_share_directory("fwis_bringup")) / "config" / "test_defaults.yaml"
         registry = yaml.safe_load(registry_path.read_text())
         speed = registry["speed_profiles"][profile]
-        task_name = "multi" if count == 3 else "single"
+        task_name = "multi" if self.coupled else "single"
         self.overrides = speed.get(task_name,{})
         control_path = Path(get_package_share_directory("fwis_control")) / "config" / "ranger_tracking.yaml"
         control = yaml.safe_load(control_path.read_text())
@@ -49,8 +52,8 @@ class Run(Node):
         self.children, self.events, self.permits, self.feedback = [], [], [], set()
         self.disabled = set()
         self.commands, self.command_events, self.modes, self.last_plan = {}, [], {}, None
-        self.model_topic = "/formation/playback_plan" if count == 3 else "/hybrid_joint/plan"
-        self.poses = [list(offset) + [0.] for offset in (OFFSETS if count == 3 else ((0., 0.),))]
+        self.model_topic = "/formation/playback_plan" if self.coupled else "/hybrid_joint/plan"
+        self.poses = [list(offset) + [0.] for offset in self.offsets]
         self.expired_fixture = False
         self.clock_fixture = False
         self.group_clock_lag = False
@@ -82,8 +85,8 @@ class Run(Node):
         self.original = None
         self.last_good_feedback = {}
         self.unsafe_after_stale = 0
-        self.goal = self.create_publisher(FormationPlanRequest if count == 3 else PoseStamped,
-                                          "/formation/plan_request" if count == 3 else "/move_base_simple/goal", 10)
+        self.goal = self.create_publisher(FormationPlanRequest if self.coupled else PoseStamped,
+                                          "/formation/plan_request" if self.coupled else "/move_base_simple/goal", 10)
         self.start = self.create_publisher(PoseStamped, "/start_pose", 10)
         self.map_pub = self.create_publisher(OccupancyGrid, "/map", DURABLE)
         self.inject = self.create_publisher(FormationPlaybackPlan, self.model_topic, DURABLE)
@@ -93,9 +96,9 @@ class Run(Node):
         self.create_subscription(HybridExecutionPermit, "/hybrid_joint/execution_permit",
                                  lambda m: self.permits.append((monotonic(), m.plan_id, m.enabled)), 10)
         self.outputs = []
-        for i in range(count):
+        for i, vehicle_id in enumerate(self.vehicle_ids):
             self.status_relays.append(self.create_publisher(String,f"/fixture/ack{i+1}",30))
-            prefix = f"/robot{i+1}"
+            prefix = f"/robot{vehicle_id}"
             self.outputs.append((self.create_publisher(Odometry, prefix + "/odom", 5),
                                  self.create_publisher(Int32, prefix + "/motion_state", 5)))
             self.commands[i] = (0., 0., 0.)
@@ -118,10 +121,17 @@ class Run(Node):
         def launch(package, name, args):
             path = Path(get_package_prefix(package)) / "lib" / package / name
             self.children.append(subprocess.Popen([str(path), "--ros-args", *args]))
-        parameters=["-p",f"speed_profile:={self.profile}"]
+        parameters=["-p",f"speed_profile:={self.profile}", "-p", f"vehicle_ids:={list(self.vehicle_ids)}"]
+        if self.count == 2:
+            parameters.extend([
+                "-p", "cargo_footprint.offset_x_m:=0.0", "-p", "cargo_footprint.length_m:=3.0",
+                "-p", "cargo_footprint.width_m:=0.6",
+                "-p", "cargo_footprint.polygon_xy_m:=[-1.5, -0.2, 1.5, -0.3, 1.5, 0.3, -1.5, 0.2]",
+                "-p", "route.ordered_gates_xyxy_m:=[0.08, 10.0, -0.2, 0.2]",
+            ])
         clock_args = ["-p","use_sim_time:=true"] if self.clock_fixture else []
         for key,value in self.overrides.items():
-            prefix="timing_limits." if self.count==3 else "quality.limits."
+            prefix="timing_limits." if self.coupled else "quality.limits."
             if key!="target_v":
                 parameters.extend(["-p",f"{prefix}{key}:={value}"])
         if self.relay_permits:
@@ -133,8 +143,8 @@ class Run(Node):
             remaps = (["-r",f"{self.model_topic}:=/fixture/delayed_plan"]
                       if self.expired_fixture and role=="planner" else [])
             if self.repeat_ack and role=="executor":
-                for i in range(self.count):
-                    remaps.extend(["-r",f"/robot{i+1}/controller_status:=/fixture/ack{i+1}"])
+                for i, vehicle_id in enumerate(self.vehicle_ids):
+                    remaps.extend(["-r",f"/robot{vehicle_id}/controller_status:=/fixture/ack{i+1}"])
             if self.relay_permits and role=="executor":
                 remaps.extend(["-r","/hybrid_joint/execution_permit:=/fixture/source_permit"])
             if role=="planner" and self.delayed_role=="planner":
@@ -144,10 +154,10 @@ class Run(Node):
             if (self.ack_before_envelope or self.forge_source) and role=="executor":
                 remaps.extend(["-r",f"{self.model_topic}:=/fixture/group_plan"])
             launch("fwis_hybrid_joint_ros", f"hybrid_joint_{role}", [
-                "-p", "task:=" + ("formation" if self.count == 3 else "single"), *parameters, *remaps, *clock_args])
-        for i in range(self.count):
+                "-p", "task:=" + ("formation" if self.coupled else "single"), *parameters, *remaps, *clock_args])
+        for vehicle_id in self.vehicle_ids:
             launch("fwis_control", "ranger_tracking_controller_cpp", [
-                "-r", f"__ns:=/robot{i + 1}", "-p", "hybrid_joint:=true", "-p", f"vehicle_id:={i+1}",
+                "-r", f"__ns:=/robot{vehicle_id}", "-p", "hybrid_joint:=true", "-p", f"vehicle_id:={vehicle_id}",
                 "-p", f"hybrid_plan_topic:={self.model_topic}", "-p", "permit_topic:=/hybrid_joint/execution_permit",
                 "-p", "future_start_window_s:=1.35", "-p", f"config_file:={self.tracker_config}",*clock_args])
 
@@ -190,7 +200,7 @@ class Run(Node):
             self.status_relays[i].publish(m)
         if row.get("phase") in ("STOPPED","REJECTED") and row.get("reasons"):
             self.check_reasons.setdefault(row["plan_id"],set()).update(row["reasons"])
-            print(f"tracker {i+1} stopped {row['reasons']}",flush=True)
+            print(f"tracker {self.vehicle_ids[i]} stopped {row['reasons']}",flush=True)
         if (i in self.disabled and i in self.last_good_feedback and row.get("kind")=="execution"
                 and row["stamp"] - self.last_good_feedback[i] > .200001
                 and any(abs(v)>1e-9 for v in row["command"])):
@@ -245,7 +255,7 @@ class Run(Node):
             p[2] += wz*dt
             if i not in self.disabled:
                 m = Odometry()
-                m.header.frame_id, m.child_frame_id = "map", f"robot{i+1}/base_link"
+                m.header.frame_id, m.child_frame_id = "map", f"robot{self.vehicle_ids[i]}/base_link"
                 m.header.stamp = stamp
                 m.pose.pose.position.x, m.pose.pose.position.y = p[:2]
                 m.pose.pose.orientation.w, m.pose.pose.orientation.z = cos(p[2]/2), sin(p[2]/2)
@@ -279,13 +289,14 @@ class Run(Node):
             goal.pose.position.x += .24
             self.goal.publish(goal)
         else:
-            m = FormationPlanRequest(plan_id=plan_id, formation_id="wedge", allow_reverse=True)
+            m = FormationPlanRequest(plan_id=plan_id, formation_id="pair" if self.count == 2 else "wedge",
+                                     allow_reverse=True)
             m.header.frame_id = "map"
-            x, y = self.poses[0][0] - OFFSETS[0][0], self.poses[0][1]
+            x, y = (p - dq for p, dq in zip(self.poses[0], self.offsets[0]))
             m.formation_start = Pose2D(x=x, y=y)
             m.formation_goal = Pose2D(x=x+.24, y=y)
-            for i, (dx, dy) in enumerate(OFFSETS):
-                m.vehicles.append(FormationVehicleSpec(vehicle_id=i+1, goal_heading_free=True,
+            for vehicle_id, (dx, dy) in zip(self.vehicle_ids, self.offsets):
+                m.vehicles.append(FormationVehicleSpec(vehicle_id=vehicle_id, goal_heading_free=True,
                     offset_in_formation=Point(x=dx, y=dy), start_center=Pose2D(x=x+dx, y=y+dy),
                     goal_center=Pose2D(x=x+dx+.24, y=y+dy), body_length_m=.738, body_width_m=.5))
             self.goal.publish(m)
@@ -395,7 +406,9 @@ class Run(Node):
         self.until(lambda: any(e["plan_id"] == plan_id and e["phase"] == expected for _, e in self.events), 12.)
         self.pump(.3)
         final = next(e for _, e in self.events if e["plan_id"] == plan_id and e["phase"] == expected)
-        release = [t for t,e in self.events if e["plan_id"] == plan_id and e["phase"] == "AUTHORIZED"]
+        authorization = [(t, e) for t,e in self.events if e["plan_id"] == plan_id and e["phase"] == "AUTHORIZED"]
+        if any(tuple(event["accepted_ids"]) != self.vehicle_ids for _, event in authorization):
+            raise AssertionError("permit identity differs from the requested vehicles")
         if name in ("missing_member","clock_not_synchronized","forged_source_epoch") and any(allow for _, i, allow in self.permits if i==plan_id):
             raise AssertionError("partial group received motion permission")
         if any(abs(v) > 1e-9 for command in self.commands.values() for v in command):
@@ -410,7 +423,7 @@ class Run(Node):
         self.bad_numeric.clear()
         self.modes=dict.fromkeys(self.modes,0)
         return {"task": self.count, "profile":self.profile, "fault": name, "id": plan_id, "phase": expected, "reason": final["reason"],
-                "release_s": release[0]-self.plan_received_wall if release else None,
+                "release_s": authorization[0][0]-self.plan_received_wall if authorization else None,
                 "stale_feedback_moving_commands":self.unsafe_after_stale, "publication_clock_gap_s":clock_gap, "cold_start":cold,
                 "nonfinite_commands":self.nonfinite_commands,
                 "tracker_reasons":sorted(self.check_reasons.get(plan_id,()))}
@@ -427,7 +440,7 @@ class Run(Node):
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument("--vehicles", type=int, choices=(1,3), required=True)
+    parser.add_argument("--vehicles", type=int, choices=(1,2,3), required=True)
     parser.add_argument("--speed-profile",choices=("baseline","standard"),default="baseline")
     parser.add_argument("--admission-trials",type=int,default=0)
     parser.add_argument("--cases", nargs="+", default=["success","tamper","missing_member","stale_feedback"])

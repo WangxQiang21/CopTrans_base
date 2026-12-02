@@ -1,4 +1,5 @@
 #include "fwis_hybrid_joint_ros/transport.hpp"
+#include <algorithm>
 #include <cmath>
 #include <limits>
 namespace hybrid_ros
@@ -12,6 +13,21 @@ hj::Pose2d pose(const geometry_msgs::msg::Pose2D & p)
   }
   return {p.x, p.y, p.theta};
 }
+
+std::vector<fwis_planning_core::Point2d> points(const std::vector<double> & values, size_t max_count)
+{
+  if (values.size() % 2 || values.size() / 2 > max_count ||
+    !std::all_of(values.begin(), values.end(), [](double v) {return std::isfinite(v);}))
+  {
+    throw std::invalid_argument("invalid planar point array");
+  }
+  std::vector<fwis_planning_core::Point2d> result;
+  result.reserve(values.size() / 2);
+  for (size_t i = 0; i < values.size(); i += 2) {
+    result.push_back({values[i], values[i + 1]});
+  }
+  return result;
+}
 }
 Settings::Settings(rclcpp::Node & n)
 {
@@ -20,6 +36,22 @@ Settings::Settings(rclcpp::Node & n)
     throw std::invalid_argument("unknown task");
   }
   multi = task == "formation";
+  const auto configured_ids = n.declare_parameter("vehicle_ids",
+    multi ? std::vector<int64_t>{1, 2, 3} : std::vector<int64_t>{1});
+  const size_t min_count = multi ? 2 : 1;
+  const size_t max_count = multi ? hj::Headings{}.size() : 1;
+  if (configured_ids.size() < min_count || configured_ids.size() > max_count)
+  {
+    throw std::invalid_argument("invalid number of configured vehicle IDs");
+  }
+  for (const auto id : configured_ids) {
+    if (id < 1 || id > std::numeric_limits<int32_t>::max() ||
+      std::find(ids.begin(), ids.end(), id) != ids.end())
+    {
+      throw std::invalid_argument("invalid or duplicate configured vehicle ID");
+    }
+    ids.push_back(static_cast<uint32_t>(id));
+  }
   profile = n.declare_parameter("speed_profile", std::string("resolved"));
   auto number = [&](const char * key, double value) {return n.declare_parameter(key, value);};
   auto motion = [&](const char * single, const char * formation, double value) {
@@ -56,6 +88,23 @@ Settings::Settings(rclcpp::Node & n)
   l.high_steer_speed = motion("high_steer_speed", "high_steer_speed", 0.);
   l.min_motion_duration = motion("min_mode_dwell_s", "min_mode_dwell_s", .30);
   l.prepare_time = number(multi ? "timing_limits.mode_switch_duration" : "vehicle.mode_switch_duration", .70);
+  reference_seed = points(n.declare_parameter("route.reference_seed_xy_m", std::vector<double>{}), 4096);
+  reference_seed_yaw = n.declare_parameter("route.reference_seed_yaw_rad", std::vector<double>{});
+  if (!reference_seed_yaw.empty() && (reference_seed_yaw.size() != reference_seed.size() ||
+    !std::all_of(reference_seed_yaw.begin(), reference_seed_yaw.end(),
+      [](double value) {return std::isfinite(value); })))
+  {
+    throw std::invalid_argument("invalid reference seed headings");
+  }
+  const auto gate_values = n.declare_parameter("route.ordered_gates_xyxy_m", std::vector<double>{});
+  if (gate_values.size() % 4 || gate_values.size() / 4 > 64) {
+    throw std::invalid_argument("invalid route gate array");
+  }
+  for (size_t i = 0; i < gate_values.size(); i += 4) {
+    const RouteGate gate{gate_values[i], gate_values[i + 1], gate_values[i + 2], gate_values[i + 3]};
+    if (!valid_route_gate(gate)) {throw std::invalid_argument("invalid route gate bounds");}
+    gates.push_back(gate);
+  }
   if (multi) {
     base.align_terminal_chassis = n.declare_parameter("align_terminal_chassis", false);
     base.cargo = hj::Footprint{number("cargo_footprint.offset_x_m", .5), number(
@@ -63,6 +112,18 @@ Settings::Settings(rclcpp::Node & n)
         0.),
       number("cargo_footprint.length_m", 1.95) + 2 * margin,
       number("cargo_footprint.width_m", 2.70) + 2 * margin};
+    const auto & cargo = *base.cargo;
+    if (!(std::isfinite(cargo[0]) && std::isfinite(cargo[1]) &&
+      std::isfinite(cargo[2]) && cargo[2] > 2 * margin &&
+      std::isfinite(cargo[3]) && cargo[3] > 2 * margin))
+    {
+      throw std::invalid_argument("invalid cargo footprint metadata");
+    }
+    base.cargo_polygon = points(
+      n.declare_parameter("cargo_footprint.polygon_xy_m", std::vector<double>{}), 256);
+    if (!base.cargo_polygon.empty() && base.cargo_polygon.size() < 3) {
+      throw std::invalid_argument("cargo polygon requires at least three vertices");
+    }
   }
   if (!(lead > 0 && budget > 0 && margin >= 0 && length > 0 && width > 0 && base.task_duration_cap > 0)) {
     throw std::invalid_argument("invalid request configuration");
@@ -101,7 +162,7 @@ Context single_context(
   hj::Pose2d start, hj::Pose2d goal, uint32_t id, const Settings & s,
   std::shared_ptr<const hj::GridSnapshot> g)
 {
-  Context c{s.base, id, "single", {1}};
+  Context c{s.base, id, "single", s.ids, s.gates};
   c.request.grid = std::move(g);
   c.request.vehicles = {{0, 0, s.length + 2 * s.margin, s.width + 2 * s.margin}};
   c.request.start.reference = start;
@@ -112,21 +173,23 @@ Context single_context(
 }
 Context formation_context(const Formation & m, const Settings & s, std::shared_ptr<const hj::GridSnapshot> g)
 {
-  if (m.header.frame_id != "map" || !m.plan_id || m.formation_id.empty() || m.vehicles.size() != 3 ||
+  if (!s.multi || m.header.frame_id != "map" || !m.plan_id || m.formation_id.empty() ||
+    m.vehicles.size() != s.ids.size() ||
     m.continuation_plan_id || !m.continuation_model_sha256.empty())
   {
     throw std::invalid_argument("invalid or unsupported formation request");
   }
-  Context c{s.base, m.plan_id, m.formation_id, {}};
+  Context c{s.base, m.plan_id, m.formation_id, s.ids, s.gates};
   c.request.grid = std::move(g);
   c.request.allow_reverse = m.allow_reverse;
   c.request.start.reference = pose(m.formation_start);
   c.request.goal.reference = pose(m.formation_goal);
-  for (size_t i = 0; i < 3; ++i) {
+  for (size_t i = 0; i < c.ids.size(); ++i) {
     const auto & v = m.vehicles[i];
     const auto & o = v.offset_in_formation;
-    if (v.vehicle_id != i + 1 || !std::isfinite(o.x + o.y) || o.z != 0. ||
-      !(v.body_length_m > 0 && v.body_width_m > 0))
+    if (v.vehicle_id != c.ids[i] || !std::isfinite(o.x) || !std::isfinite(o.y) || o.z != 0. ||
+      !(std::isfinite(v.body_length_m) && v.body_length_m > 0 &&
+        std::isfinite(v.body_width_m) && v.body_width_m > 0))
     {
       throw std::invalid_argument("invalid vehicle identity or geometry");
     }
@@ -139,7 +202,6 @@ Context formation_context(const Formation & m, const Settings & s, std::shared_p
       };
     check(start, c.request.start.reference);
     check(goal, c.request.goal.reference);
-    c.ids.push_back(v.vehicle_id);
     c.request.vehicles.push_back({o.x, o.y, v.body_length_m + 2 * s.margin, v.body_width_m + 2 * s.margin});
     c.request.start.heading[i] = start.yaw;
     c.request.goal.heading[i] = goal.yaw;
