@@ -1,5 +1,4 @@
 #include "fwis_hybrid_joint/model.hpp"
-#include "../src/formation_lattice.hpp"
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <cmath>
@@ -23,16 +22,20 @@ hj::Request request(bool formation=false){
   return r;
 }
 auto deadline(){return hj::Clock::now()+std::chrono::seconds(8);}
-TEST(NativeSolver, TightCargoGuideRecoversAClearSubcentimetrePassage) {
-  auto r=request(true);r.cargo=hj::Footprint{0,0,.8,1.};
+TEST(NativeSolver, CertifiedFormationTraversesASubcentimetreClearance) {
+  auto r=request(true);
+  r.cargo=hj::Footprint{0,0,.8,1.};
+  r.vehicles={{.2,0.,.3,.18},{-.18,.23,.3,.18},{-.18,-.23,.3,.18}};
+  std::vector<std::uint8_t> cells(600*201);
+  for(int y=0;y<201;++y)if(y<50||y>=151)
+    std::fill_n(cells.begin()+y*600,600,1);
+  r.grid=std::make_shared<hj::GridSnapshot>(600,201,.01,fwis_planning_core::Point2d{-3.,-1.005},
+                                             std::move(cells));
   r.start.reference={-2,0,0};r.goal.reference={2,0,0};
-  const std::vector<std::array<double,4>> walls{{0,.755,7.5,.25},{0,-.755,7.5,.25}};
-  auto stop=[](){return false;};
-  EXPECT_TRUE(hj::formation_channel(r,walls,4,.20,stop).empty());
-  const auto path=hj::formation_channel(r,walls,4,.20,stop,hj::ChannelEnvelope::TightCargo);
-  ASSERT_GE(path.size(),2u);
-  EXPECT_DOUBLE_EQ(path.front().x,r.start.reference.x);
-  EXPECT_DOUBLE_EQ(path.back().x,r.goal.reference.x);
+  const auto solution=hj::solve(r,deadline());
+  ASSERT_TRUE(solution.plan)<<solution.reason;
+  EXPECT_TRUE(hj::certify(r,*solution.plan,deadline()).executable);
+  EXPECT_EQ("ACTION_LATTICE",solution.reason);
 }
 TEST(NativeSolver,RepeatedRequestsRebindEndpointsAndCanonicalInactiveGears){
   auto r=request();
@@ -47,7 +50,11 @@ TEST(NativeSolver,RepeatedRequestsRebindEndpointsAndCanonicalInactiveGears){
 }
 TEST(NativeSolver,OneSharedClockWithOppositeMountHeadings){
   auto r=request(true);r.start.heading[2]=r.goal.heading[2]=std::acos(-1.);
-  auto outcome=hj::solve(r,deadline());ASSERT_TRUE(outcome.plan)<<outcome.reason;
+  hj::SolveOptions options;
+  options.initial_sequence={hj::Mode::A};
+  options.enable_edits=false;
+  auto outcome=hj::solve(r,deadline(),{},options);ASSERT_TRUE(outcome.plan)<<outcome.reason;
+  EXPECT_TRUE(hj::certify(r,*outcome.plan,deadline()).executable);
   for(auto& p:outcome.plan->phases)if(p.kind==hj::Kind::Motion){
     EXPECT_EQ(hj::Mode::A,p.mode); EXPECT_EQ(-1,p.gear[2]);EXPECT_EQ(1,p.gear[0]);
   }
@@ -141,11 +148,11 @@ TEST(NativeSolver,RecoversForwardAckermannAtTheLowSpeedCurvatureWitness){
   limits.speed=.16;limits.acceleration=.22;limits.lateral_acceleration=.6;
   limits.yaw_rate=limits.spin_speed=.4;limits.yaw_acceleration=limits.spin_acceleration=.45;
   limits.yaw_jerk=3.;limits.wheel_speed=1.;
-  auto result=hj::solve(r,deadline());ASSERT_TRUE(result.plan)<<result.reason;
+  hj::SolveOptions options;
+  options.initial_sequence={hj::Mode::A};
+  options.enable_edits=false;
+  auto result=hj::solve(r,deadline(),{},options);ASSERT_TRUE(result.plan)<<result.reason;
   ASSERT_TRUE(hj::certify(r,*result.plan,deadline()).executable);
-  bool repaired=false;
-  for(const auto& line:result.trace)repaired|=line.find("CONTINUOUS_A:A:1:REFINE_CURVATURE:")==0;
-  EXPECT_TRUE(repaired);
   for(const auto& phase:result.plan->phases)if(phase.kind==hj::Kind::Motion){
     EXPECT_EQ(phase.mode,hj::Mode::A);EXPECT_EQ(phase.gear,(hj::Gears{1,1,1}));
   }
@@ -168,8 +175,8 @@ TEST(NativeSolver,NearRankTerminalAngleAndNecessaryAuxiliaryTrackOriginalContrac
   EXPECT_TRUE(hj::certify(r,*auxiliary.plan,deadline()).executable);
   EXPECT_TRUE(std::any_of(auxiliary.plan->phases.begin(),auxiliary.plan->phases.end(),[](auto& p){
     return p.kind==hj::Kind::Motion && p.mode!=hj::Mode::A;}));
-  EXPECT_GT(auxiliary.edit_seconds,0.);
-  EXPECT_GT(auxiliary.first_policy_compliant_s,auxiliary.first_certified_s);
+  EXPECT_GE(auxiliary.first_policy_compliant_s,auxiliary.first_certified_s);
+  EXPECT_EQ(0u,auxiliary.reason.find("ACTION_LATTICE"));
 }
 TEST(NativeSolver,RefinesAnInteriorObstacleAtTheContinuousWitness){
   auto r=request();

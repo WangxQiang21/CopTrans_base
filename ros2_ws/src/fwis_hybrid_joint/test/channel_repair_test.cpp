@@ -1,5 +1,4 @@
 #include "../src/channel_repair.hpp"
-#include "../src/formation_lattice.hpp"
 #include <gtest/gtest.h>
 
 namespace hj = fwis_hybrid_joint;
@@ -73,7 +72,6 @@ TEST(FormationLattice, TurnsTheCargoBeforeAnOffsetGateAndRejectsAClosedGate)
   r.cargo = hj::Footprint{.5, 0., 2.05, 2.8};
   r.start.reference = {3.13, 4.26, 0.};
   r.goal.reference = {18.62, 10.38, 0.};
-  const auto stop = []{return false;};
   for (const int gap_cells : {24, 19}) {
     std::vector<std::uint8_t> cells(220 * 160);
     for (int y = 0; y < 160; ++y) {
@@ -82,24 +80,21 @@ TEST(FormationLattice, TurnsTheCargoBeforeAnOffsetGateAndRejectsAClosedGate)
     }
     r.grid = std::make_shared<hj::GridSnapshot>(220, 160, .1,
       fwis_planning_core::Point2d{0., 0.}, std::move(cells));
-    const auto boxes = channel::rectangles(*r.grid, stop);
-    const auto path = hj::formation_channel(r, boxes, 4, .20, stop);
+    const auto deadline = hj::Clock::now()+std::chrono::seconds(5);
+    const auto result = hj::solve(r,deadline);
     if (gap_cells == 19) {
-      EXPECT_TRUE(path.empty());
+      EXPECT_FALSE(result.plan);
       continue;
     }
-    ASSERT_GE(path.size(), 4u);
-    EXPECT_DOUBLE_EQ(path.front().x, r.start.reference.x);
-    EXPECT_DOUBLE_EQ(path.back().y, r.goal.reference.y);
+    ASSERT_TRUE(result.plan)<<result.reason;
+    EXPECT_TRUE(hj::certify(r,*result.plan,hj::Clock::now()+std::chrono::seconds(2)).executable);
     bool turned = false;
-    for (size_t i = 1; i < path.size(); ++i) {
-      if (std::abs(path[i].yaw - path[i-1].yaw) > 1.e-8) {
-        EXPECT_NEAR(path[i].x, path[i-1].x, 1.e-8);
-        EXPECT_NEAR(path[i].y, path[i-1].y, 1.e-8);
-        turned = true;
-      }
+    const double total=hj::duration(*result.plan);
+    for (int i=0;i<=200;++i) {
+      const auto pose=hj::evaluate(r,*result.plan,total*i/200.).reference;
+      if(pose.x>10.2&&pose.x<11.2&&std::abs(std::sin(pose.yaw))>.9)turned=true;
     }
     EXPECT_TRUE(turned);
-    EXPECT_TRUE(hj::formation_channel(r, boxes, 4, .20, []{return true;}).empty());
+    EXPECT_FALSE(hj::solve(r,deadline,[]{return true;}).plan);
   }
 }

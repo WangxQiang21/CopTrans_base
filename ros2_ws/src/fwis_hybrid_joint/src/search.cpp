@@ -987,24 +987,6 @@ std::optional<Plan> stage_backwards(const Request& r,const Route& route,const Ru
 
 // Start with the zero-switch direct path when the measured chassis headings
 // already realize it. A shared cargo yaw does not imply identical gears.
-std::optional<Plan> direct_formation(const Request& r,const Run& run){
-  const auto a=r.start.reference,b=r.goal.reference;
-  const double dx=b.x-a.x,dy=b.y-a.y;
-  if(std::hypot(dx,dy)<1e-8 || (r.goal.constrain_reference_yaw && std::abs(delta(a.yaw,b.yaw))>1e-8))
-    return {};
-  Phase motion=straight_motion(r,a,b,1);
-  const double tangent=std::atan2(dy,dx);
-  for(std::size_t i=0;i<r.vehicles.size();++i){
-    const double relative=delta(r.start.heading[i],tangent);
-    const int gear=r.allow_reverse && std::cos(relative)<0.?-1:1;
-    if(std::abs(delta(r.start.heading[i],tangent+(gear<0?pi:0.)))>1e-8)return {};
-    motion.gear[i]=gear;
-  }
-  Plan plan;append_motion(r,plan,std::move(motion));
-  if(run.check(r,plan).executable)return plan;
-  return {};
-}
-
 Result solve_route(const Request& r,Clock::time_point deadline,const Cancel& cancel,const SolveOptions& opts,
                    SolvePass pass){
   const auto begin=Clock::now();Run run{deadline,cancel};Result result;
@@ -1048,55 +1030,26 @@ Result solve_route(const Request& r,Clock::time_point deadline,const Cancel& can
   const int sign=r.allow_reverse && projection<0?-1:1;
   std::optional<SeedGeometry> geometry;
   if(pass==SolvePass::Full && n>1 && r.cargo && opts.enable_edits &&
-     opts.initial_sequence.empty() && !run.stop()){
-    try{
-      geometry.emplace(r);run.geometry=&*geometry;
-      // Leave a quarter of the request for an independent proof or the joint
-      // solver when the discrete headings cannot produce a feasible channel.
-      const auto search=run.until(deadline-(deadline-begin)/4);
-      if(opts.enable_action_search && opts.reference_seed.empty()){
-        ActionCandidates candidates(r,opts,result,begin);
-        auto direct=direct_formation(r,search);
-        if(direct) candidates.submit(std::move(*direct),search,"PURE_A",true);
-        if(!result.plan) plan_formation_actions(r,search,opts,candidates,result,begin);
-        result.trace.push_back("ACTION_GEOMETRY:SWEEPS="+std::to_string(geometry->sweeps())+
-                               ":REUSED="+std::to_string(geometry->hits()));
-        if(result.plan) return result;
-        result.trace.push_back("ACTION_SEARCH_FALLBACK");
-      }else{
-      Clock::time_point first{};
-      auto candidate=opts.reference_seed.empty()?direct_formation(r,search):std::nullopt;
-      if(candidate && !route_accepted(*candidate))candidate.reset();
-      const bool direct_path=candidate.has_value();
-      if(candidate)first=Clock::now();
-      else if(opts.reference_seed.empty())candidate=search_formation_channel(r,search,result,first,opts);
-      if(candidate){
-        // Each normalized clock derivative scales as T^-order. Only shorten
-        // from upper bounds on accepted intervals. Keep the original incumbent.
-        std::vector<double> bounds;
-        Plan faster=*candidate;
-        if(geometry->check(r,faster,search.end,cancel,&bounds).executable){
-          for(std::size_t i=0;i<bounds.size();++i)
-            faster.phases[i].duration=std::min(faster.phases[i].duration,bounds[i]*1.00001);
-        }
-        const auto now=Clock::now();
-        if(duration(faster)<duration(*candidate) && certify(r,faster,now+(deadline-now)/2,cancel).executable){
-          candidate=std::move(faster);
-          result.trace.push_back("CERTIFIED_FIXED_SHAPE_RETIMING");
-        }else if(!certify(r,*candidate,deadline,cancel).executable)candidate.reset();
-      }
-      result.trace.push_back("GEOMETRY_SWEEPS:"+std::to_string(geometry->sweeps())+
-                             ":REUSED:"+std::to_string(geometry->hits()));
-      if(candidate && route_accepted(*candidate)){
-        result.plan=std::move(candidate);
-        result.status="CERTIFIED_POLICY_COMPLIANT";
-        result.reason=direct_path?"PURE_A":"CERTIFIED_MULTIMODE_CHANNEL";
-        result.first_certified_s=std::chrono::duration<double>(first-begin).count();
-        result.first_policy_compliant_s=elapsed();
-        return result;
-      }
-      }
-    }catch(const std::exception& e){result.trace.push_back(std::string("FORMATION_SEED:")+e.what());}
+     opts.initial_sequence.empty() && opts.reference_seed.empty()){
+    try {
+      geometry.emplace(r);
+      run.geometry=&*geometry;
+      ActionCandidates candidates(r,opts,result,begin);
+      const auto obstacles=channel_repair::rectangles(*r.grid,[&]{return run.stop();});
+      plan_formation_actions(r,obstacles,run,candidates,result);
+      result.trace.push_back("ACTION_GEOMETRY:SWEEPS="+std::to_string(geometry->sweeps())+
+                             ":REUSED="+std::to_string(geometry->hits()));
+    }catch(const std::exception& error){
+      result.trace.push_back(std::string("ACTION_LATTICE:")+error.what());
+    }
+    if(cancel && cancel()){
+      result.plan.reset();
+      result.status=result.reason="CANCELLED";
+    }else if(!result.plan){
+      result.status="NO_CERTIFIED_SOLUTION_WITHIN_BUDGET";
+      result.reason=run.stop()?"ACTION_SEARCH_BUDGET":"ACTION_GRAPH_EXHAUSTED";
+    }
+    return result;
   }
   std::vector<Seed> seeds;
   bool sharp_departure=false;
@@ -1897,61 +1850,11 @@ void align_terminal(const Request& r,const Run& run,Result& result) {
 } // namespace
 
 Result solve(const Request& r,Clock::time_point deadline,const Cancel& cancel,const SolveOptions& opts){
-  using namespace search_detail;
-  Result actions;
-  const auto begin=Clock::now();
-  if(opts.enable_action_search && opts.enable_edits && opts.initial_sequence.empty() &&
-     opts.reference_seed.empty() && r.grid && r.vehicles.size()==1 && !r.cargo &&
-     r.cargo_polygon.empty() && r.limits.radius>0. && r.limits.speed>0. &&
-     distance({r.start.reference.x,r.start.reference.y},{r.goal.reference.x,r.goal.reference.y})>1e-7){
-    try{
-      SeedGeometry geometry(r);
-      const Run run{begin+(deadline-begin)/16,cancel,&geometry};
-      ActionCandidates candidates(r,opts,actions,begin);
-      search_motion_actions(r,{r.start.reference,r.goal.reference},run,candidates,actions);
-      if(!actions.plan && !run.stop()){
-        const auto route=grid_seed(r,run,false,1,nullptr,nullptr,false,true);
-        if(route.size()>2){
-          std::vector<Pose2d> stations{r.start.reference};
-          Point previous=route.front();
-          for(std::size_t i=1;i+1<route.size();++i){
-            if(distance(previous,route[i])<1.75*r.limits.radius)continue;
-            previous=route[i];
-            stations.push_back({previous.x,previous.y,0.});
-          }
-          stations.push_back(r.goal.reference);
-          search_motion_actions(r,stations,run,candidates,actions);
-        }
-      }
-      if(actions.plan && std::count_if(actions.plan->phases.begin(),actions.plan->phases.end(),
-          [](const Phase& p){return p.kind==Kind::Motion;})==1 &&
-         actions.plan->phases.back().mode==Mode::A && !(cancel && cancel()))
-        return actions;
-    }catch(const std::exception& e){actions.trace.push_back(std::string("SINGLE_ACTION_GENERATION:")+e.what());}
-  }
-  const auto native_begin=Clock::now();
   auto result=search_detail::solve_route(r,deadline,cancel,opts,search_detail::SolvePass::Full);
-  const Run final{deadline,cancel};
-  if(actions.plan && !(cancel && cancel())){
-    if(result.plan && !final.stop()){
-      ActionCandidates candidates(r,opts,actions,begin);
-      candidates.submit(std::move(*result.plan),final,result.reason.c_str());
-    }
-    actions.trace.insert(actions.trace.end(),result.trace.begin(),result.trace.end());
-    actions.attempts.insert(actions.attempts.end(),result.attempts.begin(),result.attempts.end());
-    return actions;
-  }
-  if(!actions.trace.empty()){
-    const double setup=std::chrono::duration<double>(native_begin-begin).count();
-    if(result.first_certified_s>0.)result.first_certified_s+=setup;
-    if(result.first_policy_compliant_s>0.)result.first_policy_compliant_s+=setup;
-    result.seed_seconds+=actions.seed_seconds;
-    result.trace.insert(result.trace.begin(),actions.trace.begin(),actions.trace.end());
-  }
-  if(result.terminal_alignment=="not_requested")align_terminal(r,final,result);
-  if(cancel&&cancel()){
-    result.plan.reset();
-    result.status=result.reason="CANCELLED";
+  if(result.terminal_alignment=="not_requested")
+    search_detail::align_terminal(r,search_detail::Run{deadline,cancel},result);
+  if(cancel && cancel()){
+    result.plan.reset();result.status=result.reason="CANCELLED";
   }
   return result;
 }

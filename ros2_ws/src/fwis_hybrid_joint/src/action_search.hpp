@@ -18,9 +18,4 @@ private:
   Clock::time_point begin_;
 };
 
-// A guide supplies optional positions to connect. Nodes retain actual chassis
-// and wheel boundary conditions. Edges are swept A, O and S phases.
-void search_motion_actions(const Request&, const std::vector<Pose2d>& stations,
-                           const Run&, ActionCandidates&, Result&, const Plan& prefix = {});
-
 }  // namespace fwis_hybrid_joint::search_detail

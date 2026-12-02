@@ -21,7 +21,6 @@ struct Run {
 };
 Point interpolate(const Route&,double fraction);
 double central_tangent(const Route&);
-std::vector<Route> tangent_routes(Pose2d from,Pose2d to,double radius,double length_cap);
 Piece stationary_piece(const Pose2d&);
 void time_linear_phase(Phase&,double length,double speed,double acceleration,double jerk,double dwell);
 void append_motion(const Request&,Plan&,Phase);
@@ -32,8 +31,8 @@ std::optional<Plan> single_corridor_cruise(const Request&,const Route& guide,con
 std::optional<Plan> single_narrow_docking(const Request&,const Route& guide,const Run&);
 void align_terminal(const Request&,const Run&,Result&);
 class ActionCandidates;
-void plan_formation_actions(const Request&,const Run&,const SolveOptions&,ActionCandidates&,Result&,Clock::time_point begin);
-using GuideReady = std::function<void(const std::vector<Pose2d>&, const Plan&)>;
-std::optional<Plan> search_formation_channel(const Request&,const Run&,Result&,Clock::time_point& first_proof,
-                                             const SolveOptions&, const GuideReady& = {});
+void plan_formation_actions(const Request&,const std::vector<std::array<double,4>>& obstacles,
+                            const Run&,ActionCandidates&,Result&);
+void refine_formation_actions(const Request&,const std::vector<std::array<double,4>>& obstacles,
+                              const Run&,const Plan&,ActionCandidates&);
 }
