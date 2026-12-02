@@ -156,7 +156,12 @@ class Execution:
         if reference.mode == Mode.ACKERMANN and abs(reference.twist.vx) > 1e-9:
             self.direction = math.copysign(1., reference.twist.vx)
         raw = self.controller.update(reference, observation, dt, self.direction)
-        result = self.filter.apply(raw, reference.mode, dt, self.direction, reference.twist.vy)
+        reference_vy = None
+        if reference.mode == Mode.OBLIQUE:
+            yaw_error = reference.pose.yaw - observation.pose.yaw
+            reference_vy = (math.sin(yaw_error) * reference.twist.vx
+                            + math.cos(yaw_error) * reference.twist.vy)
+        result = self.filter.apply(raw, reference.mode, dt, self.direction, reference_vy)
         if "nonfinite_or_invalid_interval" in result.reasons:
             return self.abort("invalid_controller_output", reference)
         self.controller.accept(result.command)

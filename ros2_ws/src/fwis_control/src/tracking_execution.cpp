@@ -161,8 +161,15 @@ Output Execution::tick(double now, const std::optional<Observation> & obs) noexc
     direction_ = std::copysign(1., reference.twist.vx);
   }
   const auto raw = controller_.update(reference, *obs, dt, direction_);
+  std::optional<double> reference_vy;
+  if (reference.mode == Mode::Oblique) {
+    // The branch guard compares the feedforward and command in the measured body frame.
+    const double yaw_error = reference.pose.yaw - obs->pose.yaw;
+    reference_vy = std::sin(yaw_error) * reference.twist.vx +
+      std::cos(yaw_error) * reference.twist.vy;
+  }
   const auto result =
-    filter_.apply(raw, reference.mode, dt, direction_, reference.twist.vy, bool(plan_->model_sample));
+    filter_.apply(raw, reference.mode, dt, direction_, reference_vy, bool(plan_->model_sample));
   if (result.reasons.count && result.reasons.codes[0] == "nonfinite_or_invalid_interval") {
     return abort("invalid_controller_output", reference);
   }

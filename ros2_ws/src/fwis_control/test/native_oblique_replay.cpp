@@ -8,9 +8,10 @@ using namespace fwis_control;
 namespace hj = fwis_hybrid_joint;
 
 int main(int argc, char **argv) {
-  if (argc != 3) return 2;
+  if (argc != 4) return 2;
   const bool pid = std::string(argv[1]) == "pid";
   const double gear = std::stoi(argv[2]);
+  const double yaw_offset = std::stod(argv[3]);
   Configuration config;
   auto model = std::make_shared<hybrid_ros::Decoded>();
   auto &request = model->context.request;
@@ -39,6 +40,7 @@ int main(int argc, char **argv) {
     auto pose = ref.pose;
     pose.x -= .012 * ref.twist.vx;
     pose.y += .008 * ref.twist.vy;
+    pose.yaw += yaw_offset;
     Observation feedback{pose, ref.twist, now, Mode::Oblique, now};
     const auto output = engine.tick(now, feedback);
     if (!output.reference || output.requested_mode) return 4;
