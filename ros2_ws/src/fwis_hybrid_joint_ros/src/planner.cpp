@@ -272,6 +272,13 @@ private:
       audit += attempt.certify_s;
     }
     stages["attempts"] = Json::UInt64(r.attempts.size());
+    if (settings.multi) {
+      Json::Value actions(Json::arrayValue);
+      for (const auto & detail : r.trace) {
+        if (detail.rfind("ACTION_", 0) == 0) actions.append(detail);
+      }
+      stages["action_search"] = std::move(actions);
+    }
     stages["nlp_build_s"] = build;
     stages["nlp_solve_s"] = solve;
     stages["certify_s"] = audit;

@@ -276,9 +276,9 @@ Audit sweep_piece(const Request& r,const FormationCollision& map,const Phase& ph
     const auto x=polynomial<2>(p.x,a,b),y=polynomial<2>(p.y,a,b),yaw=polynomial<2>(p.yaw,a,b);
     const auto sc=sin_cos<2>(yaw);
     const double reference_rate=up(std::hypot(magnitude(x.c[1]),magnitude(y.c[1])));
-    const auto& cargo=*r.cargo;
     const double reach=map.polygon_radius()>0. ? up(map.polygon_radius()) :
-      up(up(std::hypot(cargo[0],cargo[1]))+up(.5*std::hypot(cargo[2],cargo[3])));
+      r.cargo ? up(up(std::hypot((*r.cargo)[0],(*r.cargo)[1]))+
+                    up(.5*std::hypot((*r.cargo)[2],(*r.cargo)[3]))) : 0.;
     double corner_rate=up(reference_rate+up(reach*magnitude(yaw.c[1]))),body_turn_rate=0.;
     for(std::size_t i=0;i<r.vehicles.size();++i){
       const auto& f=r.vehicles[i];
@@ -675,7 +675,7 @@ SeedGeometry::SeedGeometry(const Request& request):request_(request),map_(reques
 
 Audit SeedGeometry::sweep(const Phase& phase,Clock::time_point deadline,const Cancel& cancel) {
   if(Clock::now()>=deadline || (cancel && cancel()))return {false,"CERTIFICATION_BUDGET"};
-  if(!request_.cargo || phase.pieces.empty())return {false,"INVALID_PHASE"};
+  if(request_.vehicles.empty() || phase.pieces.empty())return {false,"INVALID_PHASE"};
   for(const auto& p:phase.pieces)
     if(!finite_coeff(p.x) || !finite_coeff(p.y) || !finite_coeff(p.yaw))return {false,"NONFINITE_COEFFICIENT"};
   // Exact, request-local key. The two clocks may differ arbitrarily as long as
@@ -685,7 +685,9 @@ Audit SeedGeometry::sweep(const Phase& phase,Clock::time_point deadline,const Ca
     key.append(reinterpret_cast<const char*>(array.data()),sizeof(array[0])*array.size());
   };
   key.push_back(static_cast<char>(phase.kind)); key.push_back(static_cast<char>(phase.mode));
-  append(phase.gear);append(phase.heading0);append(phase.heading1);
+  if(phase.kind==Kind::Motion && phase.mode!=Mode::S)append(phase.gear);
+  if(phase.kind!=Kind::Motion || phase.mode!=Mode::A)append(phase.heading0);
+  if(phase.kind==Kind::Motion && phase.mode==Mode::S)append(phase.heading1);
   for(const auto& p:phase.pieces){append(p.x);append(p.y);append(p.yaw);}
   const auto found=phases_.find(key);
   if(found!=phases_.end()){++hits_;return found->second;}

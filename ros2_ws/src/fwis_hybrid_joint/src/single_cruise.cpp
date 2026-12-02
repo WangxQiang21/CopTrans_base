@@ -23,7 +23,7 @@ struct Connection {
   double length() const { return radius * (first + last) + line; }
 
   // The spatial tangent, including on a reversing branch, points along travel.
-  bool sample(Pose2d pose, const CollisionKernel& map, Route* points) const {
+  bool sample(Pose2d pose, const CollisionKernel* map, Route* points) const {
     if (gear < 0) pose.yaw += pi;
     for (int leg = 0; leg < 3; ++leg) {
       const double distance = leg == 1 ? line : radius * (leg == 0 ? first : last);
@@ -37,7 +37,7 @@ struct Connection {
         pose.y += chord * std::sin(pose.yaw + .5*turn);
         pose.yaw += turn;
         const double chassis = pose.yaw + (gear < 0 ? pi : 0.);
-        if (map.check(pose, &chassis, 1).reason != CollisionReason::clear) return false;
+        if (map && map->check(pose, &chassis, 1).reason != CollisionReason::clear) return false;
         if (points) points->push_back({pose.x, pose.y});
       }
     }
@@ -104,7 +104,7 @@ std::vector<Label> connect(const Request& r,const Route& guide,const CollisionKe
         if (prior + std::hypot(target.pose.x-source.pose.x,target.pose.y-source.pose.y)>=target.cost) continue;
         for (const auto& edge:shots(source.pose,target.pose,target.gear,radius)) {
           const double cost=prior+edge.length()*(target.gear<0?1.03:1.)+.12*radius*(edge.first+edge.last);
-          if (cost>=target.cost || !edge.sample(source.pose,map,nullptr)) continue;
+          if (cost>=target.cost || !edge.sample(source.pose,&map,nullptr)) continue;
           target.parent=j;target.cost=cost;target.edge=edge;
           break;
         }
@@ -174,7 +174,7 @@ std::optional<Plan> smooth(const Request& r,const std::vector<Label>& route,cons
     Route points{{start.x,start.y}};
     const int gear=route[b].gear;
     while(true){
-      if(!route[b].edge.sample(route[b-1].pose,map,&points)) return {};
+      if(!route[b].edge.sample(route[b-1].pose,&map,&points)) return {};
       if(b+1==route.size() || route[b+1].gear!=gear)break;
       ++b;
     }
@@ -206,6 +206,19 @@ std::optional<Plan> smooth(const Request& r,const std::vector<Label>& route,cons
   }
   return {};
 }
+}
+
+std::vector<Route> tangent_routes(Pose2d from,Pose2d to,double radius,double length_cap) {
+  std::vector<Route> result;
+  for(const auto& curve:shots(from,to,1,radius)){
+    if(curve.length()>length_cap)break;
+    Route points{{from.x,from.y}};
+    curve.sample(from,nullptr,&points);
+    if(points.size()<2)continue;
+    points.back()={to.x,to.y};
+    result.push_back(std::move(points));
+  }
+  return result;
 }
 
 std::optional<Plan> single_cruise(const Request& r,const Route& guide,const Run& run) {
@@ -253,9 +266,9 @@ std::optional<Plan> single_cruise(const Request& r,const Route& guide,const Run&
       if(run.stop())return {};
       const double radius=turn_factor*r.limits.radius;
       const Connection straight{0.,tail,0.,radius,1,1,-gear};
-      if(!straight.sample(cusp,map,nullptr))continue;
+      if(!straight.sample(cusp,&map,nullptr))continue;
       for(const auto& entry:shots(start,cusp,gear,radius)){
-        if(entry.length()>1.7*length || !entry.sample(start,map,nullptr))continue;
+        if(entry.length()>1.7*length || !entry.sample(start,&map,nullptr))continue;
         const std::vector<Label> parked{{start,gear,0.,-1,{}},{cusp,gear,0.,-1,entry},{goal,-gear,0.,-1,straight}};
         for(double spacing:{.7,.4,.25}){
           if(run.stop())return {};

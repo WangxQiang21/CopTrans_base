@@ -540,6 +540,7 @@ Value run(const Value& input) {
     for (char c:opt["sequence"].asString()) options.initial_sequence.push_back(mode(c));
     options.enable_edits=opt.get("enable_edits",options.enable_edits).asBool();
     options.movable_switches=opt.get("movable_switches",options.movable_switches).asBool();
+    options.enable_action_search=opt.get("enable_action_search",options.enable_action_search).asBool();
     const auto& seed=opt["reference_seed"];
     if (!seed.isNull() && (!seed.isArray() || seed.size()<2 || seed.size()>4096))
       throw std::invalid_argument("reference_seed requires 2 to 4096 reference points");

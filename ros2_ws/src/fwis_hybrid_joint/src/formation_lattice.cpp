@@ -127,17 +127,53 @@ class Lattice {
       }
     }
   }
+  const Mask& occupancy(int h) {
+    auto& mask=layers_[h];
+    if(mask.empty()){
+      mask.resize(plane_);
+      paint(mask,angles_[h],margin_);
+    }
+    return mask;
+  }
+  const Mask& near_wall(int h) {
+    auto& mask=near_wall_[h];
+    if(mask.empty()){
+      mask.resize(plane_);
+      paint(mask,angles_[h],.18);
+    }
+    return mask;
+  }
+  const Mask& translation(int h,int family) {
+    auto& mask=translations_[h][family];
+    if(mask.empty()){
+      const std::array<Point,4> steps{{{step_,0},{0,step_},{step_,step_},{-step_,step_}}};
+      mask.resize(plane_);
+      paint(mask,angles_[h],margin_,steps[family]);
+    }
+    return mask;
+  }
+  const Mask& rotation(int h) {
+    auto& mask=turns_[h];
+    if(mask.empty()){
+      const double d=turn(angles_[h],angles_[(h+1)%angles_.size()]);
+      const int n=std::max(1,int(std::ceil(std::abs(d)/(pi/24))));
+      const double pad=margin_+2*envelope_.radius*std::sin(std::abs(d)/(4*n));
+      mask.resize(plane_);
+      for(int i=0;i<n;++i)paint(mask,angles_[h]+d*(i+.5)/n,pad);
+    }
+    return mask;
+  }
   int heading(double yaw)const{
     return int(std::min_element(angles_.begin(),angles_.end(),[&](double a,double b){
       return std::abs(turn(yaw,a))<std::abs(turn(yaw,b));})-angles_.begin());
   }
-  std::vector<int> connectors(const Pose2d& q,int h)const{
+  std::vector<int> connectors(const Pose2d& q,int h){
     std::vector<int> nodes;
     const int x0=std::lround((q.x-origin_.x)/step_),y0=std::lround((q.y-origin_.y)/step_);
     for(int y=std::max(0,y0-2);y<=std::min(height_-1,y0+2);++y)
       for(int x=std::max(0,x0-2);x<=std::min(width_-1,x0+2);++x){
         int xy=y*width_+x;
-        if(!layers_[h][xy] && line({q.x,q.y},point(xy),q.yaw,margin_))nodes.push_back(h*plane_+xy);
+        if(!occupancy(h)[xy] && line({q.x,q.y},point(xy),q.yaw,margin_))nodes.push_back(h*plane_+xy);
       }
     return nodes;
   }
@@ -173,25 +209,11 @@ public:
     });
     if(!can_pivot && std::abs(turn(start.yaw,goal.yaw))>1e-8)return {};
     const int count=angles_.size(),hs=heading(start.yaw),hg=heading(goal.yaw);
-    for(int h=0;h<count;++h){
-      if(stop_())return {};
-      layers_.emplace_back(plane_,0);
-      paint(layers_.back(),angles_[h],margin_);
-      near_wall_.emplace_back(plane_,0);paint(near_wall_.back(),angles_[h],.18);
-      // Rasterize each undirected edge family once. Only the extent along
-      // that edge grows, so a parallel wall does not narrow a whole aisle.
-      translations_.emplace_back();
-      const std::array<Point,4> steps{{{step_,0},{0,step_},{step_,step_},{-step_,step_}}};
-      for(std::size_t k=0;k<steps.size();++k){
-        auto& edges=translations_.back()[k];edges.resize(plane_);
-        paint(edges,angles_[h],margin_,steps[k]);
-      }
-      turns_.emplace_back(plane_,0);
-      const double d=turn(angles_[h],angles_[(h+1)%count]);
-      const int n=std::max(1,int(std::ceil(std::abs(d)/(pi/24))));
-      const double pad=margin_+2*envelope_.radius*std::sin(std::abs(d)/(4*n));
-      for(int i=0;i<n;++i)paint(turns_.back(),angles_[h]+d*(i+.5)/n,pad);
-    }
+    // Only explored headings and edge families need a full raster layer.
+    layers_.resize(count);
+    near_wall_.resize(count);
+    translations_.resize(count);
+    turns_.resize(count);
     const auto starts=connectors(start,hs),goals=connectors(goal,hg);
     if(starts.empty()||goals.empty())return {};
     // Translating and turning reach the same pose with different wheel
@@ -225,13 +247,13 @@ public:
         const int next=xy+dy*width_+dx;
         const int family=dy==0?0:dx==0?1:dx==dy?2:3;
         const int edge=(dy>0 || (dy==0 && dx>0))?xy:next;
-        if(!layers_[h][next] && (!translations_[h][family][edge] ||
+        if(!occupancy(h)[next] && (!translation(h,family)[edge] ||
             (tight_ && line(point(xy),point(next),angles_[h],margin_))))
-          add(h*plane_+next,id,cost[id]+step_*(dx&&dy?std::sqrt(2.):1.)*(near_wall_[h][next]?1.40:1.));
+          add(h*plane_+next,id,cost[id]+step_*(dx&&dy?std::sqrt(2.):1.)*(near_wall(h)[next]?1.40:1.));
       }
       if(can_pivot)for(int dh:{-1,1}){
         const int next=(h+count+dh)%count,edge=dh>0?h:next;
-        if(!layers_[next][xy] && (!turns_[edge][xy] ||
+        if(!occupancy(next)[xy] && (!rotation(edge)[xy] ||
             (tight_ && pivot_clear(point(xy),angles_[h],turn(angles_[h],angles_[next])))))
           add(poses+next*plane_+xy,id,cost[id]+(turning?0.:rotation_cost)+rotation_cost*std::abs(turn(angles_[h],angles_[next])));
       }

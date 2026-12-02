@@ -1,4 +1,8 @@
 #include "search_internal.hpp"
+#include "action_search.hpp"
+
+#include <atomic>
+#include <future>
 #include "formation_lattice.hpp"
 #include "channel_repair.hpp"
 
@@ -6,27 +10,6 @@ namespace fwis_hybrid_joint::search_detail {
 namespace {
 // Bound derivatives of each supported clock for a linear displacement and
 // choose the quickest rest-to-rest motion within those bounds.
-void time_linear_phase(Phase& motion,double length,double speed,double acceleration,double jerk,double dwell) {
-  double best=std::numeric_limits<double>::infinity();
-  for(double ramp:{0.,cruise_ramps[0],cruise_ramps[1],cruise_ramps[2],cruise_ramps[3]}){
-    // The narrow ramps mix two clocks. The sum of their derivative
-    // bounds remains valid even when the two acceleration peaks differ.
-    auto bound=[&](int order){
-      auto peak=[&](double w){
-        if(order==1)return 1./(1.-w);
-        if(order==2)return 1.5/(w*(1.-w));
-        return 6./(w*w*(1.-w));
-      };
-      if(!ramp)return order==1?1.875:order==2?10./std::sqrt(3.):60.;
-      return .875*peak(ramp)+.125*peak(.125);
-    };
-    const double peak=bound(1),accel=bound(2),third=bound(3);
-    const double tau=1.025*std::max({dwell,peak*length/speed,
-      std::sqrt(accel*length/acceleration),std::cbrt(third*length/jerk)});
-    if(tau<best){best=tau;motion.duration=tau;motion.cruise_ramp_fraction=ramp;}
-  }
-}
-
 void match_headings(const Request& r,Plan& plan,Sample& rest,const Headings& target,
                     bool at_ackermann_start=false){
   // The first measured pose already has a certified one-degree heading window.
@@ -710,7 +693,7 @@ bool aisle_cruise(const Request& r,const std::vector<channel_repair::Box>& boxes
 // have rounded away a turn needed to negotiate a narrow passage.
 bool moving_turn(const Request& r,const std::vector<channel_repair::Box>& boxes,
                  const std::vector<Pose2d>& path,const Run& run,Plan& incumbent,double& proof_s,
-                 bool prefer_lattice=false){
+                 bool prefer_lattice=false,bool parallel=false){
   std::vector<Phase> motions;
   for(const auto& phase:incumbent.phases)
     if(phase.kind==Kind::Motion && phase.mode!=Mode::S)motions.push_back(phase);
@@ -719,49 +702,164 @@ bool moving_turn(const Request& r,const std::vector<channel_repair::Box>& boxes,
   if(lattice.turns.empty() || lattice.length<r.limits.radius || fitted.length<r.limits.radius)return false;
   const auto previous=terminal_quality(r,incumbent,run,proof_s);
   const FormationCollision map(r,r.cargo_polygon);
-  auto attempt=[&](const CruiseGuide& guide,int spans,double fraction,
-                   std::optional<double> entry,std::optional<double> exit,
-                   const std::vector<channel_repair::Box>& obstacles){
-    if(run.stop())return false;
-    auto curve=guide.curve(guide.length/(spans-.25),guide.length*fraction,entry,exit);
-    return shape_cruise(r,obstacles,curve,run) && cruise_timing(r,map,curve,guide.length) &&
-      certify_cruise(r,run,previous,std::move(curve),incumbent,proof_s);
-  };
-  const double heading=r.start.heading[0];
-  // For an alternate yaw grid the incumbent may have substantially longer
-  // angular winding. Start from the new lattice's exact boundary poses.
-  if(prefer_lattice){
-    for(double window:{.56,.45,.30,.67})
-      if(attempt(lattice,HJ_MAX_SPANS,window,heading,std::nullopt,boxes))return true;
-  }
-  const double departure=std::atan2(fitted.xy[1].y-fitted.xy[0].y,fitted.xy[1].x-fitted.xy[0].x);
-  const bool crosswise=std::abs(std::cos(departure-heading))<.70;
-  // A sideways departure can use one endpoint spin and enter A along the
-  // aisle. Matching the far dock's axis can eliminate the final spin too.
-  if(crosswise)for(double window:{.30,.45,.525,.67})
-    if(attempt(fitted,HJ_MAX_SPANS,window,departure,r.goal.reference.yaw,boxes))return true;
-  for(double window:{.30,.67,.45})
-    if(attempt(fitted,HJ_MAX_SPANS,window,heading,std::nullopt,boxes))return true;
-
   const auto padded=fitting_obstacles(boxes,r.grid->resolution());
+  struct Trial {
+    const CruiseGuide& guide;
+    int spans;
+    double window;
+    std::optional<double> entry,exit;
+    const std::vector<channel_repair::Box>& obstacles;
+  };
+  std::vector<Trial> trials;
+  const double heading=r.start.heading[0];
+  const double departure=std::atan2(fitted.xy[1].y-fitted.xy[0].y,fitted.xy[1].x-fitted.xy[0].x);
   const double tangent=std::atan2(lattice.xy[1].y-lattice.xy[0].y,lattice.xy[1].x-lattice.xy[0].x);
+  if(prefer_lattice)for(double window:{.56,.45,.30,.67})
+    trials.push_back({lattice,HJ_MAX_SPANS,window,heading,std::nullopt,boxes});
+  if(std::abs(std::cos(departure-heading))<.70)for(double window:{.30,.45,.525,.67})
+    trials.push_back({fitted,HJ_MAX_SPANS,window,departure,r.goal.reference.yaw,boxes});
+  for(double window:{.30,.67,.45})
+    trials.push_back({fitted,HJ_MAX_SPANS,window,heading,std::nullopt,boxes});
   for(double window:{.30,.45,.67}){
-    if(attempt(lattice,HJ_MAX_SPANS,window,tangent,r.goal.reference.yaw,padded) ||
-       attempt(lattice,HJ_MAX_SPANS,window,std::nullopt,std::nullopt,padded) ||
-       attempt(lattice,HJ_MAX_SPANS,window,tangent,std::nullopt,padded))return true;
-    if(run.stop())return false;
+    trials.push_back({lattice,HJ_MAX_SPANS,window,tangent,r.goal.reference.yaw,padded});
+    trials.push_back({lattice,HJ_MAX_SPANS,window,std::nullopt,std::nullopt,padded});
+    trials.push_back({lattice,HJ_MAX_SPANS,window,tangent,std::nullopt,padded});
   }
   for(double window:{.20,.85,1.})
-    if(attempt(fitted,HJ_MAX_SPANS,window,heading,std::nullopt,boxes))return true;
+    trials.push_back({fitted,HJ_MAX_SPANS,window,heading,std::nullopt,boxes});
   for(double window:{.30,.67,.45,.20,.85,1.})
-    if(attempt(fitted,HJ_MAX_SPANS-2,window,heading,std::nullopt,boxes))return true;
+    trials.push_back({fitted,HJ_MAX_SPANS-2,window,heading,std::nullopt,boxes});
+
+  struct Proposal { Plan plan; double proof_s{}; };
+  auto attempt=[&](const Trial& trial,const Run& slice){
+    Proposal candidate;
+    if(slice.stop())return candidate;
+    auto curve=trial.guide.curve(trial.guide.length/(trial.spans-.25),trial.guide.length*trial.window,
+                                 trial.entry,trial.exit);
+    if(shape_cruise(r,trial.obstacles,curve,slice) && cruise_timing(r,map,curve,trial.guide.length))
+      certify_cruise(r,slice,previous,std::move(curve),candidate.plan,candidate.proof_s);
+    return candidate;
+  };
+  if(!parallel){
+    for(const auto& trial:trials){
+      if(run.stop())break;
+      auto candidate=attempt(trial,run);
+      proof_s+=candidate.proof_s;
+      if(candidate.plan.phases.empty())continue;
+      incumbent=std::move(candidate.plan);
+      return true;
+    }
+    return false;
+  }
+
+  // Independent spline initializations have no optimizer state in common.
+  // Bound parallelism and use one private sweep cache per trial.
+  constexpr std::size_t batch=3;
+  for(std::size_t i=0;i<trials.size() && !run.stop();i+=batch){
+    std::atomic<bool> cancelled{false};
+    std::vector<std::future<Proposal>> pending;
+    for(std::size_t j=i;j<std::min(i+batch,trials.size());++j){
+      pending.emplace_back(std::async(std::launch::async,[&,j]{
+        const Cancel cancel=[&]{return cancelled.load(std::memory_order_relaxed);};
+        SeedGeometry geometry(r);
+        const Run worker{run.end,cancel,&geometry};
+        return attempt(trials[j],worker);
+      }));
+    }
+    for(auto& future:pending){
+      while(future.wait_for(std::chrono::milliseconds(2))!=std::future_status::ready){
+        if(run.stop())cancelled.store(true,std::memory_order_relaxed);
+      }
+    }
+    std::optional<Plan> best;
+    double best_time=previous.seconds;
+    std::vector<Proposal> proposals;
+    for(auto& future:pending)proposals.push_back(future.get());
+    for(auto& candidate:proposals){
+      proof_s+=candidate.proof_s;
+      if(candidate.plan.phases.empty() || run.stop())continue;
+      const auto quality=terminal_quality(r,candidate.plan,run,proof_s);
+      if((previous.aligned && !quality.aligned) || quality.seconds>=best_time)continue;
+      best_time=quality.seconds;
+      best=std::move(candidate.plan);
+    }
+    if(best){
+      incumbent=std::move(*best);
+      return true;
+    }
+  }
   return false;
 }
 
 } // namespace
 
+void plan_formation_actions(const Request& r, const Run& run, const SolveOptions& options,
+                            ActionCandidates& candidates, Result& result, Clock::time_point begin) {
+  std::atomic<bool> stop_worker{false};
+  std::array<std::future<Result>,2> workers;
+  const GuideReady explore = [&](const std::vector<Pose2d>& guide, const Plan& initial) {
+    // The queue and its sweep cache are private to the worker. The main
+    // thread owns admission, candidate ranking and external route callbacks.
+    auto& worker = workers[initial.phases.empty() ? 0 : 1];
+    if (worker.valid()) return;
+    worker = std::async(std::launch::async, [&, guide, initial] {
+      Result actions;
+      const SolveOptions unrestricted;
+      ActionCandidates local(r, unrestricted, actions, begin);
+      SeedGeometry geometry(r);
+      const Cancel cancel = [&] { return stop_worker.load(std::memory_order_relaxed); };
+      const Run trial{run.end, cancel, &geometry};
+      const auto now = Clock::now();
+      if (initial.phases.empty())
+        search_motion_actions(r, guide, trial.until(now + (trial.end - now) / 11), local, actions);
+
+      // Add stationary boundaries from the first certified proposal to the
+      // same search. Long edges can replace a sequence of actions and stops.
+      const auto end = Clock::now() + (trial.end - Clock::now()) / 10;
+      for (std::size_t j = initial.phases.size(); j > 1 && Clock::now() < end && !trial.stop(); --j) {
+        const std::size_t i = j - 1;
+        const auto& prior = initial.phases[i - 1];
+        if (prior.kind != Kind::Motion || initial.phases[i].kind != Kind::Prepare) continue;
+        std::vector<Pose2d> tail{evaluate_phase(r, prior, prior.duration).reference};
+        for (std::size_t k = i; k < initial.phases.size(); ++k) {
+          const auto& phase = initial.phases[k];
+          if (phase.kind == Kind::Motion && phase.mode != Mode::S)
+            tail.push_back(evaluate_phase(r, phase, phase.duration).reference);
+        }
+        if (tail.size() < 2) continue;
+        Plan prefix;
+        prefix.phases.assign(initial.phases.begin(), initial.phases.begin() + i);
+        search_motion_actions(r, tail, trial.until(end), local, actions, prefix);
+      }
+      actions.trace.push_back("ACTION_GEOMETRY:SWEEPS=" + std::to_string(geometry.sweeps()) +
+                              ":REUSED=" + std::to_string(geometry.hits()));
+      return actions;
+    });
+  };
+
+  Clock::time_point first;
+  auto channel = search_formation_channel(r, run, result, first, options, explore);
+  if (channel) candidates.submit(std::move(*channel), run, "CHANNEL_CANDIDATE", true);
+  if (result.plan && first != Clock::time_point{})
+    result.first_certified_s = std::chrono::duration<double>(first - begin).count();
+  // Once a complete route is available, collect finished action proposals.
+  // Cancellation/deadline is scoped to this worker and preserves its incumbent.
+  if (run.stop() || result.plan) stop_worker.store(true, std::memory_order_relaxed);
+  for (auto& worker : workers) {
+    if (!worker.valid()) continue;
+    try {
+      auto actions = worker.get();
+      if (actions.plan && candidates.submit(std::move(*actions.plan), run, actions.reason.c_str()))
+        result.first_certified_s = std::min(result.first_certified_s, actions.first_certified_s);
+      result.trace.insert(result.trace.end(), actions.trace.begin(), actions.trace.end());
+    } catch (const std::exception& error) {
+      result.trace.push_back(std::string("ACTION_WORKER:") + error.what());
+    }
+  }
+}
+
 std::optional<Plan> search_formation_channel(const Request& r,const Run& run,Result& result,Clock::time_point& first_proof,
-                                             const SolveOptions& options){
+                                             const SolveOptions& options,const GuideReady& guide_ready){
   const auto stopped=[&](){return run.stop();};
   const auto boxes=channel_repair::rectangles(*r.grid,stopped);
   if(boxes.empty())return {};
@@ -769,6 +867,7 @@ std::optional<Plan> search_formation_channel(const Request& r,const Run& run,Res
     if(stopped())break;
     const auto start=Clock::now();
     auto path=formation_channel(r,boxes,angles,step,stopped);
+    if(path.size()>=2 && guide_ready && !stopped())guide_ready(path,{});
     double proof_s=0.;
     std::string status="NO_CHANNEL";
     std::optional<Plan> solution;
@@ -829,6 +928,7 @@ std::optional<Plan> search_formation_channel(const Request& r,const Run& run,Res
       if(path.size()>=2)realize();
     }
     if(solution && !stopped()){
+      if(guide_ready)guide_ready(path,*solution);
       const auto previous=duration(*solution);
       const auto gate_valid=options.accept_route ? solution : std::nullopt;
       const auto polish_end=std::min(run.end,Clock::now()+std::chrono::milliseconds(2600));
@@ -836,7 +936,7 @@ std::optional<Plan> search_formation_channel(const Request& r,const Run& run,Res
       const auto turn_end=std::min(run.end-(run.end-Clock::now())/8,
                                   Clock::now()+std::chrono::milliseconds(1500));
       const auto join=aisle_join(*solution,r.limits.radius,path);
-      bool cruising=moving_turn(r,boxes,path,run.until(turn_end),*solution,proof_s);
+      bool cruising=moving_turn(r,boxes,path,run.until(turn_end),*solution,proof_s,false,bool(guide_ready));
       // The start-anchored yaw bins can pick an unnecessarily long turn
       // when the measured start yaw changes slightly. Keep that certified
       // fallback and try a different angular discretization.
@@ -846,7 +946,7 @@ std::optional<Plan> search_formation_channel(const Request& r,const Run& run,Res
         const Run retry=run.until(retry_end);
         auto alternate=formation_channel_on_goal_grid(r,boxes,angles,step,[&](){return retry.stop();});
         if(alternate.size()>=2 && std::abs(alternate.back().yaw-alternate.front().yaw)<=pi)
-          cruising=moving_turn(r,boxes,alternate,retry,*solution,proof_s,true);
+          cruising=moving_turn(r,boxes,alternate,retry,*solution,proof_s,true,bool(guide_ready));
         if(cruising)result.trace.push_back("CERTIFIED_GOAL_GRID");
       }
       if(cruising)result.trace.push_back("CERTIFIED_MOVING_CARGO_TURN");

@@ -4,6 +4,7 @@
 #include "channel_spline.hpp"
 #include "channel_repair.hpp"
 #include "search_internal.hpp"
+#include "action_search.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -533,6 +534,27 @@ std::array<double,4> wheels(Mode mode,const Body& b,const Limits& l) {
   }return out;
 }
 
+void time_linear_phase(Phase& motion,double length,double speed,double acceleration,double jerk,double dwell) {
+  double best=std::numeric_limits<double>::infinity();
+  for(double ramp:{0.,cruise_ramps[0],cruise_ramps[1],cruise_ramps[2],cruise_ramps[3]}){
+    // The narrow ramps mix two clocks. The sum of their derivative
+    // bounds remains valid even when the two acceleration peaks differ.
+    auto bound=[&](int order){
+      auto peak=[&](double w){
+        if(order==1)return 1./(1.-w);
+        if(order==2)return 1.5/(w*(1.-w));
+        return 6./(w*w*(1.-w));
+      };
+      if(!ramp)return order==1?1.875:order==2?10./std::sqrt(3.):60.;
+      return .875*peak(ramp)+.125*peak(.125);
+    };
+    const double peak=bound(1),accel=bound(2),third=bound(3);
+    const double tau=1.025*std::max({dwell,peak*length/speed,
+      std::sqrt(accel*length/acceleration),std::cbrt(third*length/jerk)});
+    if(tau<best){best=tau;motion.duration=tau;motion.cruise_ramp_fraction=ramp;}
+  }
+}
+
 Piece stationary_piece(const Pose2d& pose) {
   Piece piece;
   piece.x.fill(pose.x);
@@ -1032,6 +1054,16 @@ Result solve_route(const Request& r,Clock::time_point deadline,const Cancel& can
       // Leave a quarter of the request for an independent proof or the joint
       // solver when the discrete headings cannot produce a feasible channel.
       const auto search=run.until(deadline-(deadline-begin)/4);
+      if(opts.enable_action_search && opts.reference_seed.empty()){
+        ActionCandidates candidates(r,opts,result,begin);
+        auto direct=direct_formation(r,search);
+        if(direct) candidates.submit(std::move(*direct),search,"PURE_A",true);
+        if(!result.plan) plan_formation_actions(r,search,opts,candidates,result,begin);
+        result.trace.push_back("ACTION_GEOMETRY:SWEEPS="+std::to_string(geometry->sweeps())+
+                               ":REUSED="+std::to_string(geometry->hits()));
+        if(result.plan) return result;
+        result.trace.push_back("ACTION_SEARCH_FALLBACK");
+      }else{
       Clock::time_point first{};
       auto candidate=opts.reference_seed.empty()?direct_formation(r,search):std::nullopt;
       if(candidate && !route_accepted(*candidate))candidate.reset();
@@ -1062,6 +1094,7 @@ Result solve_route(const Request& r,Clock::time_point deadline,const Cancel& can
         result.first_certified_s=std::chrono::duration<double>(first-begin).count();
         result.first_policy_compliant_s=elapsed();
         return result;
+      }
       }
     }catch(const std::exception& e){result.trace.push_back(std::string("FORMATION_SEED:")+e.what());}
   }
@@ -1864,8 +1897,58 @@ void align_terminal(const Request& r,const Run& run,Result& result) {
 } // namespace
 
 Result solve(const Request& r,Clock::time_point deadline,const Cancel& cancel,const SolveOptions& opts){
+  using namespace search_detail;
+  Result actions;
+  const auto begin=Clock::now();
+  if(opts.enable_action_search && opts.enable_edits && opts.initial_sequence.empty() &&
+     opts.reference_seed.empty() && r.grid && r.vehicles.size()==1 && !r.cargo &&
+     r.cargo_polygon.empty() && r.limits.radius>0. && r.limits.speed>0. &&
+     distance({r.start.reference.x,r.start.reference.y},{r.goal.reference.x,r.goal.reference.y})>1e-7){
+    try{
+      SeedGeometry geometry(r);
+      const Run run{begin+(deadline-begin)/16,cancel,&geometry};
+      ActionCandidates candidates(r,opts,actions,begin);
+      search_motion_actions(r,{r.start.reference,r.goal.reference},run,candidates,actions);
+      if(!actions.plan && !run.stop()){
+        const auto route=grid_seed(r,run,false,1,nullptr,nullptr,false,true);
+        if(route.size()>2){
+          std::vector<Pose2d> stations{r.start.reference};
+          Point previous=route.front();
+          for(std::size_t i=1;i+1<route.size();++i){
+            if(distance(previous,route[i])<1.75*r.limits.radius)continue;
+            previous=route[i];
+            stations.push_back({previous.x,previous.y,0.});
+          }
+          stations.push_back(r.goal.reference);
+          search_motion_actions(r,stations,run,candidates,actions);
+        }
+      }
+      if(actions.plan && std::count_if(actions.plan->phases.begin(),actions.plan->phases.end(),
+          [](const Phase& p){return p.kind==Kind::Motion;})==1 &&
+         actions.plan->phases.back().mode==Mode::A && !(cancel && cancel()))
+        return actions;
+    }catch(const std::exception& e){actions.trace.push_back(std::string("SINGLE_ACTION_GENERATION:")+e.what());}
+  }
+  const auto native_begin=Clock::now();
   auto result=search_detail::solve_route(r,deadline,cancel,opts,search_detail::SolvePass::Full);
-  search_detail::align_terminal(r,search_detail::Run{deadline,cancel},result);
+  const Run final{deadline,cancel};
+  if(actions.plan && !(cancel && cancel())){
+    if(result.plan && !final.stop()){
+      ActionCandidates candidates(r,opts,actions,begin);
+      candidates.submit(std::move(*result.plan),final,result.reason.c_str());
+    }
+    actions.trace.insert(actions.trace.end(),result.trace.begin(),result.trace.end());
+    actions.attempts.insert(actions.attempts.end(),result.attempts.begin(),result.attempts.end());
+    return actions;
+  }
+  if(!actions.trace.empty()){
+    const double setup=std::chrono::duration<double>(native_begin-begin).count();
+    if(result.first_certified_s>0.)result.first_certified_s+=setup;
+    if(result.first_policy_compliant_s>0.)result.first_policy_compliant_s+=setup;
+    result.seed_seconds+=actions.seed_seconds;
+    result.trace.insert(result.trace.begin(),actions.trace.begin(),actions.trace.end());
+  }
+  if(result.terminal_alignment=="not_requested")align_terminal(r,final,result);
   if(cancel&&cancel()){
     result.plan.reset();
     result.status=result.reason="CANCELLED";

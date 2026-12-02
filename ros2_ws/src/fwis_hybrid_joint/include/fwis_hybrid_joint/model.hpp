@@ -125,6 +125,7 @@ struct SolveOptions {
   std::vector<Mode> initial_sequence; // optional cold seed for structural ablations
   bool enable_edits{true};
   bool movable_switches{true};
+  bool enable_action_search{true}; // false replays the v3 candidate generator and policy
   std::vector<fwis_planning_core::Point2d> reference_seed; // soft world-frame route
   std::vector<double> reference_seed_yaw; // optional unwrapped or wrapped formation headings
   std::function<bool(const Plan&,Clock::time_point,const Cancel&)> accept_route;
