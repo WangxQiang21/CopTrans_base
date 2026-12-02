@@ -339,8 +339,15 @@ void refine_cruise(const Request& r,const std::vector<channel_repair::Box>& boxe
         for(double radius:{6.0,3.0,1.5}){
           if(run.stop())break;
           std::optional<double> entry;
-          if(!first)entry=r.start.heading[0];
-          else if(width==1)entry=motions[first].heading0[0];
+          const Point direction{guide.xy[1].x-guide.xy[0].x,guide.xy[1].y-guide.xy[0].y};
+          const double tangent=std::atan2(direction.y,direction.x);
+          if(!first || width==1){
+            const double heading=first?motions[first].heading0[0]:r.start.heading[0];
+            // Preserve the entry tangent when it is already close. Otherwise
+            // a tangent forced onto the source O heading bends even a straight
+            // cruise; evaluate the physical transition from the actual pose.
+            if(std::abs(std::cos(tangent-heading))>=std::cos(pi/8.))entry=heading;
+          }
           auto curve=guide.curve(spacing,radius,entry);
           if(!cruise_timing(r,map,curve,guide.length)){
             const Run repair_run{std::min(run.end,Clock::now()+std::chrono::milliseconds(180)),run.cancel};
@@ -413,9 +420,9 @@ auto fitting_obstacles(const std::vector<channel_repair::Box>& boxes,double reso
   return padded;
 }
 
-// The first certified channel can include two spins around a fixed-F pivot.
+// The first certified action chain can include two spins around a fixed-F pivot.
 // Fit the cargo turn while translating. Both the certified curve and the
-// original lattice bends are useful seeds, since the first fit may already
+// original action endpoints are useful seeds, since the first fit may already
 // have rounded away a turn needed to negotiate a narrow passage.
 bool moving_turn(const Request& r,const std::vector<channel_repair::Box>& boxes,
                  const std::vector<Pose2d>& path,const Run& run,Plan& incumbent,double& proof_s){

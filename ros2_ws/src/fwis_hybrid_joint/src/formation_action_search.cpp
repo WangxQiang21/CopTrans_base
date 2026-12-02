@@ -310,6 +310,8 @@ struct ActionLabel {
   Pose2d block_start;
   double block_s{};
   double elapsed{};
+  double switch_cost{};
+  double cost() const {return elapsed+switch_cost;}
 };
 
 bool same_boundary(const ActionLabel& a,const ActionLabel& b,std::size_t n) {
@@ -441,6 +443,13 @@ void MotionSearch::add(std::size_t parent,int cell,Pose2d to,bool pivot,Mode mod
   }
   ActionLabel proposal{cell,parent,end,std::move(edge),start,0.,0.};
   auto& draft=proposal.edge;
+  // Charge a mode change separately from its measured preparation time.
+  proposal.switch_cost=from.switch_cost;
+  if(draft.spin){
+    proposal.switch_cost+=r_.limits.prepare_time*(parent?2.:1.);
+  }else if(parent && from.edge.move.mode!=mode){
+    proposal.switch_cost+=r_.limits.prepare_time;
+  }
 
   if(parent && !draft.spin && !draft.curved && !from.edge.curved &&
      from.edge.pivot==pivot && from.edge.move.mode==mode &&
@@ -477,11 +486,11 @@ void MotionSearch::add(std::size_t parent,int cell,Pose2d to,bool pivot,Mode mod
   auto duplicate=std::find_if(group.begin(),group.end(),[&](std::size_t id){
     return same_boundary(nodes_[id],proposal,count);
   });
-  if(duplicate!=group.end() && nodes_[*duplicate].elapsed<=proposal.elapsed+1.e-9)return;
+  if(duplicate!=group.end() && nodes_[*duplicate].cost()<=proposal.cost()+1.e-9)return;
   constexpr std::size_t labels_per_cell=5;
   if(cell>=0 && duplicate==group.end() && group.size()>=labels_per_cell){
-    duplicate=std::max_element(group.begin(),group.end(),[&](auto a,auto b){return nodes_[a].elapsed<nodes_[b].elapsed;});
-    if(nodes_[*duplicate].elapsed<=proposal.elapsed)return;
+    duplicate=std::max_element(group.begin(),group.end(),[&](auto a,auto b){return nodes_[a].cost()<nodes_[b].cost();});
+    if(nodes_[*duplicate].cost()<=proposal.cost())return;
   }
   ++checked;
   if(!clear(from,draft,end,to))return;
@@ -492,7 +501,7 @@ void MotionSearch::add(std::size_t parent,int cell,Pose2d to,bool pivot,Mode mod
   nodes_.push_back(std::move(proposal));
   const double speed=std::min(r_.limits.speed,r_.limits.cargo_center_speed>0.?r_.limits.cargo_center_speed:r_.limits.speed);
   const double heuristic=cell>=0?remaining_[cell]/speed:0.;
-  queue_.emplace(nodes_[index].elapsed+6.*heuristic,index);
+  queue_.emplace(nodes_[index].cost()+6.*heuristic,index);
 }
 
 void MotionSearch::rolling_turn(std::size_t index,int cell,Pose2d to) {

@@ -10,7 +10,7 @@ bool aligned(const Result& result) {
   return result.terminal_alignment == "aligned" || result.terminal_alignment == "already_aligned";
 }
 
-auto mission_cost(const Plan& plan) {
+auto mission_cost(const Plan& plan, double switch_time) {
   int switches = 0;
   int stops = 0;
   std::optional<Mode> previous;
@@ -22,8 +22,10 @@ auto mission_cost(const Plan& plan) {
     }
     previous = phase.mode;
   }
-  // Resolution of the task-time comparison, independent of submission order.
-  return std::tuple{std::llround(duration(plan) * 100.), switches, stops, duration(plan)};
+  // The protocol base preparation time is also the preference against switching.
+  const double seconds = duration(plan);
+  const double score = seconds + switches * switch_time;
+  return std::tuple{std::llround(score * 100.), switches, stops, seconds};
 }
 
 bool time_limit(std::string_view reason) {
@@ -72,7 +74,8 @@ bool ActionCandidates::submit(Plan plan, const Run& run, const char* source, boo
   }
   const bool better = timed && (!result_.plan ||
     (aligned(candidate) != aligned(result_) ? aligned(candidate) :
-      mission_cost(*candidate.plan) < mission_cost(*result_.plan)));
+      mission_cost(*candidate.plan, request_.limits.prepare_time) <
+      mission_cost(*result_.plan, request_.limits.prepare_time)));
   const bool permitted = better &&
     (!options_.accept_route || options_.accept_route(*candidate.plan, run.end, run.cancel));
   const bool executable = permitted && certify(request_, *candidate.plan, run.end, run.cancel).executable;
