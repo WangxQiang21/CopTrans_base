@@ -17,6 +17,8 @@ cd /home/wq/Whut/CopTrans_base
 
 单车、双车和三车共用当前工作区的 `hybrid_joint` C++ 规划核心。双车地图提供叶片轮廓、挂点和道路约束，执行时使用叶片刚体跟踪适配器。单车和三车使用 C++ 跟踪器和 `standard` 速度档。脚本核对源码与 Release 构建产物，有变更时自动构建。双车归档中的 `shared_core_used` 记录最终轨迹是否由共享核心认证和定时。
 
+三车规划让通过连续扫掠的 A/O/S 动作候选与通道候选共同竞争，按原约束认证后比较整趟计划时长。日志 `timing_trace.jsonl` 中的 `first_certified_s` 是首条认证轨迹的规划墙钟，`policy_reason` 是获选候选的来源，`action_search` 记录动作搜索展开和扫掠次数。[12 例新旧分支联调对照](reports/experiments/2026-12-02/action-search-comparison/comparison.md)
+
 ## 1. 跑 12 个论文用例
 
 每个编号固定了**地图、货物起终位置及朝向**。正反向用例交换完整位姿。选择编号后会自动运行，RViz 可用来观察轨迹和货物包络。
