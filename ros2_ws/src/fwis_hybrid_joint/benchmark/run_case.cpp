@@ -4,6 +4,8 @@
 #include "fwis_hybrid_joint/route.hpp"
 #include "../src/clock.hpp"
 #include "../src/rigid_polygon.hpp"
+#include "../src/mtcg_sections.hpp"
+#include "../src/search_internal.hpp"
 #include <json/json.h>
 #include <algorithm>
 #include <cmath>
@@ -497,6 +499,120 @@ Value diagnostics(const hj::Request& r,const hj::Plan& p) {
   v["join_speed_mps"]=speed;v["curvature_jump"]=curvature;
   return v;
 }
+Value analyze_sections(const hj::Request& r,const Value& input,hj::Clock::time_point deadline) {
+  std::vector<hj::mtcg::Station> stations;
+  for (const auto& row:input["stations"]) {
+    const auto s=array<double,6>(row);
+    stations.push_back({s[0],s[1],s[2],s[3],s[4],s[5]});
+  }
+  const auto result=hj::mtcg::analyze(r,stations,input.get("prefilter",true).asBool(),deadline);
+  Value out;
+  out["status"]=result.complete?"ANALYZED":"INCOMPLETE";
+  if (input.isMember("witness_ids")) {
+    if (!result.complete) return out;
+    hj::Plan motions;
+    std::size_t station=0;
+    for (const auto& id:input["witness_ids"]) {
+      if (!id.isUInt64() || !std::binary_search(result.spatially_certified.begin(),
+                                                result.spatially_certified.end(),id.asUInt64()))
+        throw std::invalid_argument("uncertified MTCG witness id");
+      const auto& edge=result.trials[id.asUInt64()];
+      if (edge.from!=station) throw std::invalid_argument("disconnected MTCG witness");
+      station=edge.to;
+      auto ph=edge.motion;
+      if (ph.mode!=hj::Mode::S) {
+        auto prev=hj::evaluate_geometry(r,ph,0.);
+        hj::Headings travel{};
+        for (int j=1;j<=12;++j) {
+          auto next=hj::evaluate_geometry(r,ph,j/12.);
+          for (std::size_t i=0;i<r.vehicles.size();++i) {
+            const auto& p=prev.bodies[i].pose;
+            const auto& q=next.bodies[i].pose;
+            travel[i]+=std::hypot(q.x-p.x,q.y-p.y);
+          }
+          prev=next;
+        }
+        const auto& l=r.limits;
+        hj::search_detail::time_linear_phase(ph,*std::max_element(travel.begin(),travel.end()),
+          l.speed,l.acceleration,l.jerk,l.min_motion_duration);
+      }
+      motions.phases.push_back(std::move(ph));
+    }
+    if (station+1!=stations.size() || motions.phases.empty())
+      throw std::invalid_argument("MTCG witness did not reach terminal station");
+    const auto timed=[&](const hj::Plan& shape) {
+      auto solution=hj::retime_geometry(r,shape,deadline);
+      if (solution.plan && !hj::route_satisfied(r.ordered_reference_gates,*solution.plan,deadline)) {
+        solution.plan.reset();
+        solution.reason="ORDERED_REFERENCE_GATES";
+      }
+      return solution;
+    };
+    auto solved=timed(motions);
+    if (solved.plan) out["section_stop_duration_s"]=hj::duration(*solved.plan);
+    out["shared_cruise_clock"]=false;
+    const auto continuous=hj::mtcg::join_cruises(r,motions,deadline);
+    if (continuous.phases.size()<motions.phases.size() && hj::Clock::now()<deadline) {
+      auto refined=timed(continuous);
+      out["refinement_reason"]=refined.reason;
+      if (refined.plan && (!solved.plan || hj::duration(*refined.plan)<hj::duration(*solved.plan))) {
+        solved=std::move(refined);
+        out["shared_cruise_clock"]=true;
+      }
+    }
+    out["reason"]=solved.reason;
+    if (solved.plan) {
+      out["status"]="CERTIFIED_WITNESS";
+      out["plan"]=encode(*solved.plan);
+      out["duration_s"]=hj::duration(*solved.plan);
+      out["mode_sequence"]=mode_sequence(*solved.plan);
+    } else {
+      out["status"]="UNCERTIFIED_WITNESS";
+    }
+    return out;
+  }
+  out["construction_s"]=result.construction_s;
+  out["assessment_s"]=result.assessment_s;
+  out["trials"]=Json::UInt64(result.trials.size());
+  out["screened_out"]=Json::UInt64(result.screened_out);
+  out["swept"]=Json::UInt64(result.swept);
+  out["inconclusive"]=Json::UInt64(result.inconclusive);
+  out["certified_ids"]=json_array(result.spatially_certified);
+  out["sections"]=Value(Json::arrayValue);
+  for (std::size_t k=0;k<stations.size();++k) {
+    Value counts;
+    for (const char* name:{"A","O","S","A_pivot"}) counts[name]=0;
+    out["sections"].append(counts);
+  }
+  for (auto index:result.spatially_certified) {
+    const auto& edge=result.trials[index];
+    const std::string kind=edge.from==edge.to && edge.motion.mode==hj::Mode::A ?
+      "A_pivot" : std::string(1,letter(edge.motion.mode));
+    auto& count=out["sections"][Json::ArrayIndex(edge.from)][kind];
+    count=count.asUInt()+1;
+    if (input.get("boundaries",false).asBool()) {
+      Value witness;
+      witness["id"]=Json::UInt64(index);
+      witness["from"]=Json::UInt64(edge.from); witness["to"]=Json::UInt64(edge.to);
+      witness["mode"]=std::string(1,letter(edge.motion.mode));
+      witness["gear"]=json_array(edge.motion.gear);
+      for (auto u:{0.,1.}) {
+        auto s=hj::evaluate_geometry(r,edge.motion,u);
+        Value b;
+        b["reference"]=json_array(std::array{s.reference.x,s.reference.y,s.reference.yaw});
+        for (std::size_t i=0;i<r.vehicles.size();++i) {
+          b["heading"].append(s.bodies[i].pose.yaw);
+          b["curvature"].append(s.bodies[i].curvature);
+          b["oblique_angle"].append(s.bodies[i].oblique_angle);
+        }
+        witness[u==0.?"entry":"exit"]=b;
+      }
+      out["relations"].append(witness);
+    }
+  }
+  return out;
+}
+
 Value run(const Value& input) {
   auto begin=hj::Clock::now();
   const auto operation=input["operation"].asString();
@@ -508,11 +624,21 @@ Value run(const Value& input) {
   const auto polygon=cargo_polygon(input["request"]["cargo_polygon"]);
   if (operation=="check_footprint") return check_footprint(r,polygon,input);
   r.cargo_polygon=polygon;
+  const auto& opt=input["options"];
+  if (opt.isObject()) {
+    r.replay_cargo_polygon=cargo_polygon(opt["replay_cargo_polygon"]);
+    r.replay_cargo_padding=opt.get("replay_cargo_padding",0.).asDouble();
+  }
   const auto gates=route_gates(input["request"]["ordered_reference_gates"]);
   r.ordered_reference_gates=gates;
   const double budget=input["budget_s"].asDouble();
   auto deadline=begin+std::chrono::duration_cast<hj::Clock::duration>(std::chrono::duration<double>(budget));
   Value out;
+  if (operation=="mtcg_sections") {
+    if (input.isMember("plan") || input.isMember("motion"))
+      throw std::invalid_argument("MTCG section analysis requires blind inputs");
+    return analyze_sections(r,input,deadline);
+  }
   if (operation=="certify" || operation=="sample") {
     const auto trajectory=plan(input["plan"]);
     auto proof=hj::certify(r,trajectory,deadline);
@@ -532,10 +658,7 @@ Value run(const Value& input) {
       input.isMember("plan") || (input.isMember("motion") && operation!="retime_geometry"))
     throw std::invalid_argument("unrecognized or non-blind solve");
   hj::SolveOptions options;
-  const auto& opt=input["options"];
   if (opt.isObject()) {
-    r.replay_cargo_polygon=cargo_polygon(opt["replay_cargo_polygon"]);
-    r.replay_cargo_padding=opt.get("replay_cargo_padding",0.).asDouble();
     for (char c:opt["sequence"].asString()) options.initial_sequence.push_back(mode(c));
     options.enable_edits=opt.get("enable_edits",options.enable_edits).asBool();
     options.movable_switches=opt.get("movable_switches",options.movable_switches).asBool();

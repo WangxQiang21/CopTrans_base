@@ -14,6 +14,9 @@ public:
   };
 
   explicit SeedGeometry(const Request& request);
+  fwis_planning_core::CollisionReason placement(Pose2d pose, const Headings& headings) const {
+    return map_.check(pose,headings.data(),request_.vehicles.size()).reason;
+  }
   Audit sweep(const Phase&, Clock::time_point, const Cancel&);
   Audit check(const Request&, const Plan&, Clock::time_point, const Cancel&,
               std::vector<double>* duration_bounds = nullptr);

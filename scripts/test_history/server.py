@@ -15,6 +15,7 @@ from replay import map_payload, run_detail
 
 STATIC = Path(__file__).resolve().with_name("static")
 ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
+          "/mtcg": ("mtcg.html", "text/html"), "/mtcg.js": ("mtcg.js", "text/javascript"),
           "/replay.js": ("replay.js", "text/javascript"), "/styles.css": ("styles.css", "text/css")}
 
 
@@ -79,6 +80,14 @@ class HistoryHandler(BaseHTTPRequestHandler):
         if route.path in ASSETS:
             name, mime = ASSETS[route.path]
             self.send((STATIC / name).read_bytes(), mime + "; charset=utf-8")
+            return
+        if route.path == "/api/mtcg":
+            archives = sorted({path for root in self.server.index.roots
+                               for path in (root.parent / "experiments").glob("*/mtcg-p0.json")})
+            if not archives:
+                self.json({"error": "所选归档目录没有 MTCG 区段实验"}, 404)
+            else:
+                self.json(json.loads(archives[-1].read_text()))
             return
         if route.path == "/api/index":
             refresh = parse_qs(route.query).get("refresh") == ["1"]

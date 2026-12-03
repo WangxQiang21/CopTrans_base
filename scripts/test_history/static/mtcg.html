@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>v5 编队区段实验 · CopTrans</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/mtcg.js"></script>
+</head>
+<body>
+  <header class="topbar"><div class="topbar-inner">
+    <a class="brand" href="/#history">CopTrans</a>
+    <nav aria-label="工作台导航"><a href="/#history">开发历史</a><a href="/#paper">论文用例</a>
+      <a href="/#compare">版本对比</a><a href="/mtcg" aria-current="page">v5 区段实验</a></nav>
+  </div></header>
+  <main class="workspace">
+    <h1>v5 刚性编队区段实验</h1>
+    <p id="source" class="muted" role="status">正在读取离线实验…</p>
+    <div id="summary" class="kpis"></div>
+    <div id="cases"></div>
+    <section class="panel panel-pad" aria-labelledby="method">
+      <h2 id="method">如何读这组数据</h2>
+      <p>每个区段至少有一条连续扫掠通过的 A 或 O 平移才计入覆盖。相邻区段还须对上货物位姿和所有底盘航向。首尾接通后按真实轮向准备时间定时，整条轨迹再独立认证。</p>
+      <p>“逐边 / 预筛”比较同一组区段动作的空间认证耗时，取重复测量中位数。“离线墙钟”统计单次任务到返回结果，包括进程和数据交换。v5 每次尝试都计时，获得整轨证书的行才有 v5 计划运输时间。</p>
+      <p>本轮评估已集结的车货系统。集结阶段、实际执行时间、实测车间净距、跟踪及队形误差均为未测。</p>
+    </section>
+  </main>
+</body>
+</html>

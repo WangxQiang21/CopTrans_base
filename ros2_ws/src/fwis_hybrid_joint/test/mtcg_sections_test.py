@@ -1,0 +1,64 @@
+import json
+import subprocess
+import sys
+import unittest
+
+BINARY = sys.argv.pop(1)
+
+
+def request(blocked=False):
+    # A single cell intersects the cargo one quarter of the way through an
+    # eight-metre section, away from all three prefilter placements.
+    grid = dict(width=160, height=120, resolution=.1, origin=[-8., -6.],
+                occupied_runs=[[60*160+59, 1]] if blocked else [])
+    def boundary(x):
+        return dict(reference=[x, 0., 0.], heading=[0., 0., 0.],
+                    constrain_reference_yaw=True, constrain_heading=[True, True, False])
+    limits = dict(radius=.9, speed=.5, acceleration=.45, jerk=2., lateral_acceleration=2.,
+                  spin_speed=.55, spin_acceleration=.7, spin_jerk=3., yaw_rate=2.5,
+                  yaw_acceleration=0., yaw_jerk=0., wheelbase=.494, track=.364, wheel_speed=3.,
+                  steer_angle=1.5707963267948966, steer_rate=.8, steer_acceleration=1.5,
+                  prepare_time=.7)
+    return dict(grid=grid, cargo=[0., 0., 1.1, .5], vehicles=[[0., -.6, .4, .3], [0., .6, .4, .3]],
+                start=boundary(-4.), goal=boundary(4.), limits=limits, allow_reverse=False,
+                task_duration_cap=300.)
+
+
+def run(r, xs, **options):
+    msg = dict(operation="mtcg_sections", request=r, budget_s=6.,
+               stations=[[x, 0., 0., 0., 0., 0.] for x in xs], **options)
+    return json.loads(subprocess.check_output([BINARY], input=json.dumps(msg), text=True))
+
+
+class SectionTest(unittest.TestCase):
+    def test_obstacle_between_prefilter_samples(self):
+        r = request(blocked=True)
+        for prefilter in [False, True]:
+            out = run(r, [-4, 4], prefilter=prefilter)
+            self.assertEqual(out["status"], "ANALYZED")
+            self.assertEqual(out["certified_ids"], [])
+            self.assertGreater(out["swept"], 0)
+
+    def test_spin_preserves_load_and_independent_headings(self):
+        r = request()
+        r["start"]["heading"] = [.18, -.22, 0.]
+        out = run(r, [-4, 0, 4], boundaries=True)
+        self.assertEqual(out["certified_ids"], run(r, [-4, 0, 4], prefilter=False)["certified_ids"])
+        spin = next(edge for edge in out["relations"] if edge["mode"]=="S" and edge["from"]==0)
+        self.assertEqual(spin["entry"]["reference"], spin["exit"]["reference"])
+        self.assertEqual(spin["entry"]["heading"], [.18, -.22])
+
+    def test_straight_cruise_uses_one_clock(self):
+        r, xs = request(), [-4, -1, 2, 4]
+        edges = run(r, xs, boundaries=True)["relations"]
+        ids = [next(e["id"] for e in edges if e["mode"]=="A" and e["from"]==i and e["to"]==i+1)
+               for i in range(len(xs)-1)]
+        out = run(r, xs, witness_ids=ids)
+        self.assertEqual(out["status"], "CERTIFIED_WITNESS")
+        self.assertTrue(out["shared_cruise_clock"])
+        self.assertLess(out["duration_s"], out["section_stop_duration_s"])
+        self.assertEqual(len([p for p in out["plan"] if p["kind"]=="motion"]), 1)
+
+
+if __name__=="__main__":
+    unittest.main()

@@ -38,7 +38,7 @@ inline std::vector<Span> bezier_spans(std::vector<double> control, int spans) {
 // Interpolate all channel stations with clamped endpoint tangents and zero
 // endpoint curvature. The tiny shared collocation system has at most 17 rows.
 template <class Point>
-std::array<std::vector<Span>,2> fit(const std::vector<Point>& route, double start_angle, double end_angle) {
+std::array<std::vector<Span>,2> fit_derivatives(const std::vector<Point>& route, Point entry, Point exit) {
   const int n = static_cast<int>(route.size()) - 1, count = n + 5;
   std::vector<std::vector<double>> system(count, std::vector<double>(count + 2));
   for (int i = 0; i < count; ++i) {
@@ -58,12 +58,10 @@ std::array<std::vector<Span>,2> fit(const std::vector<Point>& route, double star
     system[j][count] = route[j].x;
     system[j][count+1] = route[j].y;
   }
-  const double entry = std::hypot(route[1].x - route[0].x, route[1].y - route[0].y);
-  const double exit = std::hypot(route[n].x - route[n-1].x, route[n].y - route[n-1].y);
-  system[n+1][count] = entry * std::cos(start_angle);
-  system[n+1][count+1] = entry * std::sin(start_angle);
-  system[n+2][count] = exit * std::cos(end_angle);
-  system[n+2][count+1] = exit * std::sin(end_angle);
+  system[n+1][count] = entry.x;
+  system[n+1][count+1] = entry.y;
+  system[n+2][count] = exit.x;
+  system[n+2][count+1] = exit.y;
   for (int i = 0; i < count; ++i) {
     int best = i;
     for (int row = i+1; row < count; ++row)
@@ -85,6 +83,15 @@ std::array<std::vector<Span>,2> fit(const std::vector<Point>& route, double star
     result[axis] = bezier_spans(std::move(control), n);
   }
   return result;
+}
+
+template <class Point>
+std::array<std::vector<Span>,2> fit(const std::vector<Point>& route, double start_angle, double end_angle) {
+  const auto n=route.size()-1;
+  const double entry=std::hypot(route[1].x-route[0].x,route[1].y-route[0].y);
+  const double exit=std::hypot(route[n].x-route[n-1].x,route[n].y-route[n-1].y);
+  return fit_derivatives(route,Point{entry*std::cos(start_angle),entry*std::sin(start_angle)},
+                         Point{exit*std::cos(end_angle),exit*std::sin(end_angle)});
 }
 // On a spatial channel select the cargo orientation using a short dynamic
 // program. The per-car tangents remain free variables of the subsequent NLP.
