@@ -508,15 +508,14 @@ Value analyze_sections(const hj::Request& r,const Value& input,hj::Clock::time_p
   const auto result=hj::mtcg::analyze(r,stations,input.get("prefilter",true).asBool(),deadline);
   Value out;
   out["status"]=result.complete?"ANALYZED":"INCOMPLETE";
-  if (input.isMember("witness_ids")) {
-    if (!result.complete) return out;
+  const auto time_witness=[&](const std::vector<std::size_t>& ids) {
+    Value out;
     hj::Plan motions;
     std::size_t station=0;
-    for (const auto& id:input["witness_ids"]) {
-      if (!id.isUInt64() || !std::binary_search(result.spatially_certified.begin(),
-                                                result.spatially_certified.end(),id.asUInt64()))
+    for (auto id:ids) {
+      if (!std::binary_search(result.spatially_certified.begin(),result.spatially_certified.end(),id))
         throw std::invalid_argument("uncertified MTCG witness id");
-      const auto& edge=result.trials[id.asUInt64()];
+      const auto& edge=result.trials[id];
       if (edge.from!=station) throw std::invalid_argument("disconnected MTCG witness");
       station=edge.to;
       auto ph=edge.motion;
@@ -570,6 +569,23 @@ Value analyze_sections(const hj::Request& r,const Value& input,hj::Clock::time_p
       out["status"]="UNCERTIFIED_WITNESS";
     }
     return out;
+  };
+  if (input.isMember("witness_ids") && result.complete) {
+    std::vector<std::size_t> ids;
+    for (const auto& id:input["witness_ids"]) {
+      if (!id.isUInt64()) throw std::invalid_argument("invalid MTCG witness id");
+      ids.push_back(id.asUInt64());
+    }
+    return time_witness(ids);
+  }
+  if (input.get("probe",false).asBool() && result.complete) {
+    const auto started=hj::Clock::now();
+    const auto probe=hj::mtcg::connect(r,result,stations.size(),deadline);
+    out["connection_s"]=std::chrono::duration<double>(hj::Clock::now()-started).count();
+    out["connected"]=!probe.edges.empty();
+    out["furthest"]=Json::UInt64(probe.furthest);
+    if (!probe.complete) out["status"]="INCOMPLETE";
+    if (!probe.edges.empty()) out["witness"]=time_witness(probe.edges);
   }
   out["construction_s"]=result.construction_s;
   out["assessment_s"]=result.assessment_s;

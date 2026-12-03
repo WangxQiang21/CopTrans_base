@@ -1,10 +1,8 @@
 """Validate MTCG section reachability on frozen paper requests (offline)."""
 import argparse
-from collections import defaultdict
 from datetime import datetime
 import gzip
 import hashlib
-import heapq
 import json
 import math
 import os
@@ -249,73 +247,6 @@ def native(binary, payload):
     return answer
 
 
-def connected(edges, request, last):
-    """Geometry-only connectivity. Every indexed match gets an exact tolerance check."""
-    count = len(request["vehicles"])
-
-    def state(b):
-        return [*b["reference"], *b["heading"][:count]]
-
-    def matches(a, b, yaw=True, mask=None):
-        if math.hypot(a[0]-b[0], a[1]-b[1])>1e-8:
-            return False
-        constrained = [yaw, *(mask[:count] if mask is not None else [True]*count)]
-        return all(not active or abs(math.remainder(x-y, math.tau))<1e-8
-                   for x, y, active in zip(a[2:], b[2:], constrained))
-
-    # Gear or wheel changes require a stop and Prepare. This reachability
-    # probe permits that stop; independent full-plan certification decides
-    # if its duration, dynamics and all joins actually satisfy the request.
-    states, buckets, graph = [], defaultdict(list), defaultdict(list)
-
-    def intern(k, s):
-        ix, iy = math.floor(s[0]*1e6), math.floor(s[1]*1e6)
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                for idx in buckets[k, ix+dx, iy+dy]:
-                    if matches(s, states[idx][1]):
-                        return idx
-        idx = len(states)
-        states.append((k, s))
-        buckets[k, ix, iy].append(idx)
-        return idx
-
-    for edge in edges:
-        a, b = state(edge["entry"]), state(edge["exit"])
-        left, right = intern(edge["from"], a), intern(edge["to"], b)
-        distance = math.hypot(a[0]-b[0], a[1]-b[1])
-        graph[left].append((right, edge["mode"], distance, edge["id"]))
-    start, goal = request["start"], request["goal"]
-    queue, best, parents = [], {}, {}
-    for idx, (k, s) in enumerate(states):
-        if k==0 and matches(s, state(start), start["constrain_reference_yaw"], start["constrain_heading"]):
-            best[idx, ""] = (0, 0., 0)
-            heapq.heappush(queue, ((0, 0., 0), idx, ""))
-    furthest = 0
-    while queue:
-        cost, idx, prev = heapq.heappop(queue)
-        if best[idx, prev]!=cost:
-            continue
-        k, s = states[idx]
-        furthest = max(furthest, k)
-        if k==last and matches(s, state(goal), goal["constrain_reference_yaw"], goal["constrain_heading"]):
-            chain = []
-            key = (idx, prev)
-            while key in parents:
-                key, edge_id = parents[key]
-                chain.append(edge_id)
-            return list(reversed(chain)), last
-        for target, mode, distance, edge_id in graph[idx]:
-            score = (cost[0]+int(bool(prev) and prev!=mode), cost[1]+(distance if mode=="O" else 0.),
-                     cost[2]+1)
-            key = (target, mode)
-            if key not in best or score<best[key]:
-                best[key] = score
-                parents[key] = (idx, prev), edge_id
-                heapq.heappush(queue, (score, target, mode))
-    return [], furthest
-
-
 def evaluate(case, folder, blade, binary, repeats, baseline_binary):
     if blade:
         model, archive = read(folder / "native_model.json"), read(folder / "offline.json")
@@ -362,7 +293,7 @@ def evaluate(case, folder, blade, binary, repeats, baseline_binary):
         for arm in arms:
             witness = rep==0 and arm=="filtered"
             tick = time.perf_counter()
-            out = native(binary, dict(task, prefilter=arm=="filtered", boundaries=witness,
+            out = native(binary, dict(task, prefilter=arm=="filtered", probe=witness,
                                       budget_s=max(.001, budget-row["guide_s"])))
             if out["status"]!="ANALYZED":
                 return dict(row, status="INCOMPLETE", arm=arm, swept=out["swept"], trials=out["trials"])
@@ -370,24 +301,22 @@ def evaluate(case, folder, blade, binary, repeats, baseline_binary):
             sets[arm] = set(out["certified_ids"])
             if witness:
                 by_section = out["sections"]
-                edges = out.get("relations", [])
-                chain, furthest = connected(edges, request, row["intervals"])
                 row["v5_wall_s"] = row["guide_s"]+time.perf_counter()-tick
                 row.update(trials=out["trials"], screened_out=out["screened_out"], swept=out["swept"],
-                           certified=len(edges), inconclusive=out["inconclusive"], per_section=by_section,
+                           certified=len(sets[arm]), inconclusive=out["inconclusive"], per_section=by_section,
                            covered=sum(bool(s["A"] or s["O"]) for s in by_section[:-1]),
-                           boundary_connected=bool(chain), furthest=furthest, construction_s=out["construction_s"])
+                           boundary_connected=out["connected"], furthest=out["furthest"],
+                           connection_s=out["connection_s"], construction_s=out["construction_s"])
+                if "witness" in out:
+                    row["witness"] = out["witness"]
         if rep==0:
             row["lost"]=len(sets["exhaustive"]-sets["filtered"])
             row["added"]=len(sets["filtered"]-sets["exhaustive"])
         if sets["exhaustive"]!=sets["filtered"]:
             row["status"]="MISMATCH"
     row.update(timing=timing, exhaustive_s=median(timing["exhaustive"]), filtered_s=median(timing["filtered"]))
-    remaining = budget-row["v5_wall_s"]
-    if chain and remaining>0:
-        tick = time.perf_counter()
-        witness = native(binary, dict(task, witness_ids=chain, budget_s=remaining))
-        row["v5_wall_s"] += time.perf_counter()-tick
+    if "witness" in row:
+        witness = row["witness"]
         plan = witness.pop("plan", None)
         if plan:
             seq = [p["mode"] for p in plan if p["kind"]=="motion"]
@@ -398,9 +327,6 @@ def evaluate(case, folder, blade, binary, repeats, baseline_binary):
                 witness["status"] = "UNCERTIFIED_WITNESS"
             elif row["v5_wall_s"]>budget:
                 witness["status"] = "WITNESS_AFTER_BUDGET"
-        row["witness"] = witness
-    elif chain:
-        row["witness"] = dict(status="BUDGET_EXHAUSTED")
     row.setdefault("status", "ANALYZED")
     return row
 

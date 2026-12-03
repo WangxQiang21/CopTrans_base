@@ -3,8 +3,10 @@
 #include "channel_spline.hpp"
 #include <algorithm>
 #include <map>
+#include <queue>
 #include <set>
 #include <stdexcept>
+#include <tuple>
 
 namespace fwis_hybrid_joint::mtcg {
 namespace {
@@ -276,6 +278,76 @@ Assessment analyze(const Request& r, const std::vector<Station>& stations, bool 
   result.construction_s+=elapsed(stage);
   assess(false);
   result.complete=!stopped() && result.swept+result.screened_out==result.trials.size();
+  return result;
+}
+
+Connection connect(const Request& r, const Assessment& graph, std::size_t stations,
+                   Clock::time_point deadline) {
+  struct Edge { std::size_t to, index; Mode mode; double oblique; };
+  struct Vertex { std::size_t station; Pose2d pose; Headings heading; std::vector<Edge> edges; };
+  std::vector<Vertex> states;
+  std::vector<std::vector<std::size_t>> groups(stations);
+  const auto near_xy=[](Pose2d p,Pose2d q){return std::hypot(p.x-q.x,p.y-q.y)<1e-8;};
+  const auto intern=[&](std::size_t k, const Sample& s) {
+    const auto h=headings(r,s);
+    for (auto idx:groups[k]) {
+      const auto& v=states[idx];
+      if (near_xy(v.pose,s.reference) && std::abs(angle(v.pose.yaw-s.reference.yaw))<1e-9 &&
+          equivalent(v.heading,h,r.vehicles.size())) return idx;
+    }
+    const auto idx=states.size();
+    groups[k].push_back(idx); states.push_back({k,s.reference,h,{}});
+    return idx;
+  };
+  Connection result;
+  for (auto i:graph.spatially_certified) {
+    if (Clock::now()>=deadline) return result;
+    const auto& e=graph.trials[i];
+    const auto a=evaluate_geometry(r,e.motion,0.), b=evaluate_geometry(r,e.motion,1.);
+    const auto left=intern(e.from,a), right=intern(e.to,b);
+    const double o=e.motion.mode==Mode::O?std::hypot(b.reference.x-a.reference.x,b.reference.y-a.reference.y):0.;
+    states[left].edges.push_back({right,i,e.motion.mode,o});
+  }
+  const auto matches=[&](const Vertex& v,const Boundary& task) {
+    if (!near_xy(v.pose,task.reference) ||
+        (task.constrain_reference_yaw && std::abs(angle(v.pose.yaw-task.reference.yaw))>=1e-8)) return false;
+    for (std::size_t i=0;i<r.vehicles.size();++i)
+      if (task.constrain_heading[i] && std::abs(angle(v.heading[i]-task.heading[i]))>=1e-8) return false;
+    return true;
+  };
+  // Stationary wheel setup is permitted in this connectivity probe. Keep
+  // the last mode for switch costs; true wheel travel is priced in retiming.
+  using Cost=std::tuple<int,double,std::size_t>;
+  using Label=std::pair<Cost,std::size_t>;
+  const auto absent=std::numeric_limits<std::size_t>::max();
+  std::vector<std::optional<Cost>> best(states.size()*4);
+  std::vector<std::pair<std::size_t,std::size_t>> parent(best.size(),{absent,absent});
+  std::priority_queue<Label,std::vector<Label>,std::greater<Label>> open;
+  for (auto i:groups.front()) if (matches(states[i],r.start)) {
+    best[4*i+3]=Cost{};
+    open.push({Cost{},4*i+3});
+  }
+  while (!open.empty()) {
+    if (Clock::now()>=deadline) return result;
+    const auto [cost,key]=open.top(); open.pop();
+    if (best[key]!=cost) continue;
+    const auto& v=states[key/4];
+    result.furthest=std::max(result.furthest,v.station);
+    if (v.station+1==stations && matches(v,r.goal)) {
+      for (auto p=key;parent[p].first!=absent;p=parent[p].first)
+        result.edges.push_back(parent[p].second);
+      std::reverse(result.edges.begin(),result.edges.end());
+      break;
+    }
+    const auto [changes,oblique,steps]=cost;
+    for (const auto& e:v.edges) {
+      const auto m=static_cast<std::size_t>(e.mode), next=e.to*4+m;
+      const Cost proposed{changes+(key%4!=3 && key%4!=m),oblique+e.oblique,steps+1};
+      if (best[next] && *best[next]<=proposed) continue;
+      best[next]=proposed; parent[next]={key,e.index}; open.push({proposed,next});
+    }
+  }
+  result.complete=true;
   return result;
 }
 

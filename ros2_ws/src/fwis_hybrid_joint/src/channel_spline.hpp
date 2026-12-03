@@ -36,7 +36,7 @@ inline std::vector<Span> bezier_spans(std::vector<double> control, int spans) {
 }
 
 // Interpolate all channel stations with clamped endpoint tangents and zero
-// endpoint curvature. The tiny shared collocation system has at most 17 rows.
+// endpoint curvature. The collocation system is shared by both coordinates.
 template <class Point>
 std::array<std::vector<Span>,2> fit_derivatives(const std::vector<Point>& route, Point entry, Point exit) {
   const int n = static_cast<int>(route.size()) - 1, count = n + 5;

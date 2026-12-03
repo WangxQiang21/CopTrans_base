@@ -58,6 +58,10 @@ class SectionTest(unittest.TestCase):
         self.assertTrue(out["shared_cruise_clock"])
         self.assertLess(out["duration_s"], out["section_stop_duration_s"])
         self.assertEqual(len([p for p in out["plan"] if p["kind"]=="motion"]), 1)
+        probe = run(r, xs, probe=True)
+        self.assertTrue(probe["connected"])
+        self.assertEqual(probe["witness"]["status"], "CERTIFIED_WITNESS")
+        self.assertAlmostEqual(probe["witness"]["duration_s"], out["duration_s"])
 
 
 if __name__=="__main__":

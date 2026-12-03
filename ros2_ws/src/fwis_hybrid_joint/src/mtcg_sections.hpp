@@ -23,6 +23,12 @@ struct Assessment {
 // chassis. No relation authorizes execution or assigns a phase clock.
 Assessment analyze(const Request&, const std::vector<Station>&, bool prefilter,
                    Clock::time_point deadline, const Cancel& cancel = {});
+struct Connection {
+  std::vector<std::size_t> edges;
+  std::size_t furthest{};
+  bool complete{};
+};
+Connection connect(const Request&, const Assessment&, std::size_t stations, Clock::time_point deadline);
 // Replace contiguous A driving edges in this witness by a shared spatial
 // spline and clock. The resulting geometry always requires a fresh proof.
 Plan join_cruises(const Request&, const Plan&, Clock::time_point deadline);
