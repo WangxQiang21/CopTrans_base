@@ -1,0 +1,2986 @@
+{
+  "algorithm": "MTCG P0",
+  "generated_at": "2026-12-04T02:51:56.704925+08:00",
+  "code_revision": "1f8ba8584897de5950efd73ff3446d87490709b3",
+  "branch": "hybrid-joint-v5-mtcg",
+  "repeats": 3,
+  "baseline_sources": [
+    "/home/wq/Whut/CopTrans_base/reports/runs/20261203_133308_cts_shared_aos/optimized",
+    "/home/wq/Whut/CopTrans_base/reports/runs/20261203_142459_blade_paper_pair/latest"
+  ],
+  "binary_sha256": "b7d744bee985e8f2ed70efdc725401af689b25fdd6da66c3b4622583ee3203be",
+  "cases": [
+    {
+      "case": "INDOOR_E_S1",
+      "vehicles": 3,
+      "input_sha256": "69fd65046751009029af07f21d3183a5c83c45b0f3300e7697330596e32a7d6b",
+      "budget_s": 12.0,
+      "v4_solve_s": 0.872965261,
+      "v4_transport_s": 85.92373672010326,
+      "v4_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_wall_s": 0.8931851579982322,
+      "v4_status": "CERTIFIED_POLICY_COMPLIANT",
+      "v4_terminal_alignment": "already_aligned",
+      "v4_solver_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_switches": 2,
+      "guide_s": 0.026618312986101955,
+      "intervals": 13,
+      "v5_wall_s": 0.630585335980868,
+      "trials": 4613,
+      "screened_out": 1622,
+      "swept": 2991,
+      "certified": 2695,
+      "inconclusive": 0,
+      "per_section": [
+        {
+          "A": 10,
+          "A_pivot": 0,
+          "O": 6,
+          "S": 3
+        },
+        {
+          "A": 16,
+          "A_pivot": 8,
+          "O": 15,
+          "S": 110
+        },
+        {
+          "A": 30,
+          "A_pivot": 68,
+          "O": 64,
+          "S": 188
+        },
+        {
+          "A": 26,
+          "A_pivot": 160,
+          "O": 23,
+          "S": 277
+        },
+        {
+          "A": 4,
+          "A_pivot": 4,
+          "O": 2,
+          "S": 36
+        },
+        {
+          "A": 2,
+          "A_pivot": 4,
+          "O": 0,
+          "S": 22
+        },
+        {
+          "A": 36,
+          "A_pivot": 8,
+          "O": 28,
+          "S": 60
+        },
+        {
+          "A": 16,
+          "A_pivot": 60,
+          "O": 33,
+          "S": 208
+        },
+        {
+          "A": 10,
+          "A_pivot": 56,
+          "O": 19,
+          "S": 152
+        },
+        {
+          "A": 18,
+          "A_pivot": 28,
+          "O": 6,
+          "S": 95
+        },
+        {
+          "A": 2,
+          "A_pivot": 4,
+          "O": 0,
+          "S": 22
+        },
+        {
+          "A": 38,
+          "A_pivot": 32,
+          "O": 30,
+          "S": 74
+        },
+        {
+          "A": 28,
+          "A_pivot": 120,
+          "O": 33,
+          "S": 293
+        },
+        {
+          "A": 0,
+          "A_pivot": 40,
+          "O": 0,
+          "S": 68
+        }
+      ],
+      "covered": 13,
+      "boundary_connected": true,
+      "furthest": 13,
+      "connection_s": 0.007851684,
+      "construction_s": 0.0013072280000000001,
+      "witness": {
+        "duration_s": 159.03711888170724,
+        "mode_sequence": "SASASAS",
+        "reason": "CERTIFIED_FIXED_GEOMETRY_RETIMING",
+        "refinement_reason": "CERTIFIED_FIXED_GEOMETRY_RETIMING",
+        "section_stop_duration_s": 184.82626232452054,
+        "shared_cruise_clock": true,
+        "status": "CERTIFIED_WITNESS",
+        "terminal_alignment": "already_aligned",
+        "switches": 6,
+        "prepare_s": 21.963031132733278,
+        "independent_audit": {
+          "executable": true,
+          "phase": 0,
+          "reason": "CERTIFIED",
+          "u0": 0.0,
+          "u1": 0.0,
+          "vehicle": 0
+        }
+      },
+      "lost": 0,
+      "added": 0,
+      "timing": {
+        "exhaustive": [
+          0.628435114,
+          0.628074176,
+          0.623442486
+        ],
+        "filtered": [
+          0.49940296500000003,
+          0.497738357,
+          0.49508828699999996
+        ]
+      },
+      "exhaustive_s": 0.628074176,
+      "filtered_s": 0.497738357,
+      "status": "ANALYZED"
+    },
+    {
+      "case": "INDOOR_E_S2",
+      "vehicles": 3,
+      "input_sha256": "0c71e9d114931ce5a47116879145cd481331f2a08bebf031a990e417fb7c9ce5",
+      "budget_s": 12.0,
+      "v4_solve_s": 0.881535291,
+      "v4_transport_s": 66.0964416455476,
+      "v4_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_wall_s": 0.8985720089985989,
+      "v4_status": "CERTIFIED_POLICY_COMPLIANT",
+      "v4_terminal_alignment": "already_aligned",
+      "v4_solver_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_switches": 1,
+      "guide_s": 0.015900461992714554,
+      "intervals": 8,
+      "v5_wall_s": 0.3067072329868097,
+      "trials": 2863,
+      "screened_out": 975,
+      "swept": 1888,
+      "certified": 1682,
+      "inconclusive": 0,
+      "per_section": [
+        {
+          "A": 10,
+          "A_pivot": 0,
+          "O": 6,
+          "S": 3
+        },
+        {
+          "A": 18,
+          "A_pivot": 8,
+          "O": 18,
+          "S": 110
+        },
+        {
+          "A": 36,
+          "A_pivot": 76,
+          "O": 84,
+          "S": 228
+        },
+        {
+          "A": 52,
+          "A_pivot": 180,
+          "O": 57,
+          "S": 438
+        },
+        {
+          "A": 12,
+          "A_pivot": 56,
+          "O": 22,
+          "S": 216
+        },
+        {
+          "A": 4,
+          "A_pivot": 12,
+          "O": 4,
+          "S": 30
+        },
+        {
+          "A": 0,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 0,
+          "A_pivot": 0,
+          "O": 2,
+          "S": 0
+        },
+        {
+          "A": 0,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        }
+      ],
+      "covered": 7,
+      "boundary_connected": false,
+      "furthest": 5,
+      "connection_s": 0.005176674,
+      "construction_s": 0.000816869,
+      "lost": 0,
+      "added": 0,
+      "timing": {
+        "exhaustive": [
+          0.354662705,
+          0.352168166,
+          0.349770987
+        ],
+        "filtered": [
+          0.277853213,
+          0.276665903,
+          0.273487475
+        ]
+      },
+      "exhaustive_s": 0.352168166,
+      "filtered_s": 0.276665903,
+      "status": "ANALYZED"
+    },
+    {
+      "case": "INDOOR_E_S3",
+      "vehicles": 3,
+      "input_sha256": "07b996a42de1a62dd5d7fce33ceb1532b5f9d0762dc0f77b5dd40b1695ee6de1",
+      "budget_s": 12.0,
+      "v4_solve_s": 0.726742075,
+      "v4_transport_s": 87.87474922817454,
+      "v4_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_wall_s": 0.7455336379935034,
+      "v4_status": "CERTIFIED_POLICY_COMPLIANT",
+      "v4_terminal_alignment": "already_aligned",
+      "v4_solver_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_switches": 2,
+      "guide_s": 0.02159124199533835,
+      "intervals": 15,
+      "v5_wall_s": 0.7000240319757722,
+      "trials": 5807,
+      "screened_out": 1869,
+      "swept": 3938,
+      "certified": 3572,
+      "inconclusive": 0,
+      "per_section": [
+        {
+          "A": 10,
+          "A_pivot": 0,
+          "O": 6,
+          "S": 3
+        },
+        {
+          "A": 16,
+          "A_pivot": 8,
+          "O": 15,
+          "S": 110
+        },
+        {
+          "A": 30,
+          "A_pivot": 68,
+          "O": 64,
+          "S": 188
+        },
+        {
+          "A": 26,
+          "A_pivot": 160,
+          "O": 23,
+          "S": 277
+        },
+        {
+          "A": 4,
+          "A_pivot": 4,
+          "O": 2,
+          "S": 36
+        },
+        {
+          "A": 2,
+          "A_pivot": 4,
+          "O": 0,
+          "S": 22
+        },
+        {
+          "A": 36,
+          "A_pivot": 8,
+          "O": 30,
+          "S": 60
+        },
+        {
+          "A": 16,
+          "A_pivot": 60,
+          "O": 37,
+          "S": 214
+        },
+        {
+          "A": 10,
+          "A_pivot": 56,
+          "O": 19,
+          "S": 164
+        },
+        {
+          "A": 16,
+          "A_pivot": 28,
+          "O": 4,
+          "S": 83
+        },
+        {
+          "A": 0,
+          "A_pivot": 4,
+          "O": 0,
+          "S": 16
+        },
+        {
+          "A": 76,
+          "A_pivot": 60,
+          "O": 28,
+          "S": 90
+        },
+        {
+          "A": 40,
+          "A_pivot": 140,
+          "O": 54,
+          "S": 278
+        },
+        {
+          "A": 20,
+          "A_pivot": 236,
+          "O": 44,
+          "S": 310
+        },
+        {
+          "A": 4,
+          "A_pivot": 68,
+          "O": 10,
+          "S": 145
+        },
+        {
+          "A": 0,
+          "A_pivot": 4,
+          "O": 0,
+          "S": 26
+        }
+      ],
+      "covered": 14,
+      "boundary_connected": false,
+      "furthest": 10,
+      "connection_s": 0.010010215,
+      "construction_s": 0.00155894,
+      "lost": 0,
+      "added": 0,
+      "timing": {
+        "exhaustive": [
+          0.792982131,
+          0.803398416,
+          0.799784248
+        ],
+        "filtered": [
+          0.6580822879999999,
+          0.6609365840000001,
+          0.655729051
+        ]
+      },
+      "exhaustive_s": 0.799784248,
+      "filtered_s": 0.6580822879999999,
+      "status": "ANALYZED"
+    },
+    {
+      "case": "INDOOR_S1_E",
+      "vehicles": 3,
+      "input_sha256": "4cc1a0d1e7897d65ef3311f1f551ddbdb0fe35a42d95bc45ca0d3d57f54c1158",
+      "budget_s": 12.0,
+      "v4_solve_s": 0.48506266,
+      "v4_transport_s": 84.94175496620191,
+      "v4_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_wall_s": 0.5046865300100762,
+      "v4_status": "CERTIFIED_POLICY_COMPLIANT",
+      "v4_terminal_alignment": "already_aligned",
+      "v4_solver_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_switches": 2,
+      "guide_s": 0.022342809999827296,
+      "intervals": 15,
+      "v5_wall_s": 0.817124932014849,
+      "trials": 6873,
+      "screened_out": 1847,
+      "swept": 5026,
+      "certified": 4485,
+      "inconclusive": 0,
+      "per_section": [
+        {
+          "A": 8,
+          "A_pivot": 12,
+          "O": 24,
+          "S": 39
+        },
+        {
+          "A": 12,
+          "A_pivot": 88,
+          "O": 46,
+          "S": 223
+        },
+        {
+          "A": 18,
+          "A_pivot": 64,
+          "O": 11,
+          "S": 161
+        },
+        {
+          "A": 0,
+          "A_pivot": 12,
+          "O": 0,
+          "S": 28
+        },
+        {
+          "A": 50,
+          "A_pivot": 60,
+          "O": 12,
+          "S": 84
+        },
+        {
+          "A": 36,
+          "A_pivot": 128,
+          "O": 39,
+          "S": 178
+        },
+        {
+          "A": 18,
+          "A_pivot": 80,
+          "O": 39,
+          "S": 262
+        },
+        {
+          "A": 2,
+          "A_pivot": 76,
+          "O": 0,
+          "S": 108
+        },
+        {
+          "A": 4,
+          "A_pivot": 0,
+          "O": 2,
+          "S": 8
+        },
+        {
+          "A": 6,
+          "A_pivot": 12,
+          "O": 3,
+          "S": 44
+        },
+        {
+          "A": 62,
+          "A_pivot": 176,
+          "O": 56,
+          "S": 168
+        },
+        {
+          "A": 48,
+          "A_pivot": 336,
+          "O": 76,
+          "S": 466
+        },
+        {
+          "A": 28,
+          "A_pivot": 264,
+          "O": 39,
+          "S": 382
+        },
+        {
+          "A": 8,
+          "A_pivot": 44,
+          "O": 10,
+          "S": 126
+        },
+        {
+          "A": 16,
+          "A_pivot": 20,
+          "O": 12,
+          "S": 121
+        },
+        {
+          "A": 0,
+          "A_pivot": 4,
+          "O": 0,
+          "S": 26
+        }
+      ],
+      "covered": 14,
+      "boundary_connected": false,
+      "furthest": 3,
+      "connection_s": 0.012808707,
+      "construction_s": 0.0016693579999999997,
+      "lost": 0,
+      "added": 0,
+      "timing": {
+        "exhaustive": [
+          0.950655807,
+          0.945130077,
+          0.9416441419999999
+        ],
+        "filtered": [
+          0.772081931,
+          0.773678868,
+          0.769949538
+        ]
+      },
+      "exhaustive_s": 0.945130077,
+      "filtered_s": 0.772081931,
+      "status": "ANALYZED"
+    },
+    {
+      "case": "INDOOR_S2_E",
+      "vehicles": 3,
+      "input_sha256": "34035655bcdefaedad5de5fcefe3afce1d980da80a49f08faf005e760ea47507",
+      "budget_s": 12.0,
+      "v4_solve_s": 0.842776798,
+      "v4_transport_s": 58.61508758315384,
+      "v4_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_wall_s": 0.8648489009938203,
+      "v4_status": "CERTIFIED_POLICY_COMPLIANT",
+      "v4_terminal_alignment": "already_aligned",
+      "v4_solver_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_switches": 2,
+      "guide_s": 0.015255752980010584,
+      "intervals": 8,
+      "v5_wall_s": 0.31876083498355,
+      "trials": 3015,
+      "screened_out": 951,
+      "swept": 2064,
+      "certified": 1854,
+      "inconclusive": 0,
+      "per_section": [
+        {
+          "A": 0,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 0,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 20,
+          "A_pivot": 28,
+          "O": 8,
+          "S": 36
+        },
+        {
+          "A": 18,
+          "A_pivot": 24,
+          "O": 18,
+          "S": 83
+        },
+        {
+          "A": 44,
+          "A_pivot": 132,
+          "O": 74,
+          "S": 268
+        },
+        {
+          "A": 50,
+          "A_pivot": 180,
+          "O": 48,
+          "S": 426
+        },
+        {
+          "A": 6,
+          "A_pivot": 48,
+          "O": 18,
+          "S": 154
+        },
+        {
+          "A": 14,
+          "A_pivot": 24,
+          "O": 10,
+          "S": 93
+        },
+        {
+          "A": 0,
+          "A_pivot": 4,
+          "O": 0,
+          "S": 26
+        }
+      ],
+      "covered": 6,
+      "boundary_connected": false,
+      "furthest": 0,
+      "connection_s": 0.004986705,
+      "construction_s": 0.000751568,
+      "lost": 0,
+      "added": 0,
+      "timing": {
+        "exhaustive": [
+          0.34012174,
+          0.340504056,
+          0.33949959199999996
+        ],
+        "filtered": [
+          0.290543213,
+          0.28969666,
+          0.28949838
+        ]
+      },
+      "exhaustive_s": 0.34012174,
+      "filtered_s": 0.28969666,
+      "status": "ANALYZED"
+    },
+    {
+      "case": "INDOOR_S3_E",
+      "vehicles": 3,
+      "input_sha256": "70a51f681b80ec78de93d37ccd85b967a783c33e0e76459f2c9647a63935c9d5",
+      "budget_s": 12.0,
+      "v4_solve_s": 0.598755987,
+      "v4_transport_s": 97.84497367701744,
+      "v4_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_wall_s": 0.619222848006757,
+      "v4_status": "CERTIFIED_POLICY_COMPLIANT",
+      "v4_terminal_alignment": "already_aligned",
+      "v4_solver_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_switches": 4,
+      "guide_s": 0.022699004010064527,
+      "intervals": 16,
+      "v5_wall_s": 0.8312515929865185,
+      "trials": 6398,
+      "screened_out": 1767,
+      "swept": 4631,
+      "certified": 4166,
+      "inconclusive": 0,
+      "per_section": [
+        {
+          "A": 16,
+          "A_pivot": 4,
+          "O": 13,
+          "S": 33
+        },
+        {
+          "A": 14,
+          "A_pivot": 84,
+          "O": 37,
+          "S": 200
+        },
+        {
+          "A": 16,
+          "A_pivot": 28,
+          "O": 20,
+          "S": 108
+        },
+        {
+          "A": 4,
+          "A_pivot": 16,
+          "O": 4,
+          "S": 69
+        },
+        {
+          "A": 4,
+          "A_pivot": 4,
+          "O": 4,
+          "S": 35
+        },
+        {
+          "A": 16,
+          "A_pivot": 12,
+          "O": 26,
+          "S": 87
+        },
+        {
+          "A": 16,
+          "A_pivot": 64,
+          "O": 39,
+          "S": 180
+        },
+        {
+          "A": 18,
+          "A_pivot": 40,
+          "O": 26,
+          "S": 188
+        },
+        {
+          "A": 2,
+          "A_pivot": 76,
+          "O": 0,
+          "S": 96
+        },
+        {
+          "A": 4,
+          "A_pivot": 0,
+          "O": 2,
+          "S": 8
+        },
+        {
+          "A": 6,
+          "A_pivot": 12,
+          "O": 3,
+          "S": 44
+        },
+        {
+          "A": 62,
+          "A_pivot": 176,
+          "O": 56,
+          "S": 168
+        },
+        {
+          "A": 48,
+          "A_pivot": 336,
+          "O": 76,
+          "S": 466
+        },
+        {
+          "A": 28,
+          "A_pivot": 264,
+          "O": 39,
+          "S": 382
+        },
+        {
+          "A": 8,
+          "A_pivot": 44,
+          "O": 10,
+          "S": 126
+        },
+        {
+          "A": 16,
+          "A_pivot": 20,
+          "O": 12,
+          "S": 121
+        },
+        {
+          "A": 0,
+          "A_pivot": 4,
+          "O": 0,
+          "S": 26
+        }
+      ],
+      "covered": 16,
+      "boundary_connected": true,
+      "furthest": 16,
+      "connection_s": 0.012140251,
+      "construction_s": 0.0016408619999999999,
+      "witness": {
+        "duration_s": 200.45141338554103,
+        "mode_sequence": "OOSASOOOSASAS",
+        "reason": "CERTIFIED_FIXED_GEOMETRY_RETIMING",
+        "refinement_reason": "CERTIFIED_FIXED_GEOMETRY_RETIMING",
+        "section_stop_duration_s": 237.39890206611696,
+        "shared_cruise_clock": true,
+        "status": "CERTIFIED_WITNESS",
+        "terminal_alignment": "already_aligned",
+        "switches": 9,
+        "prepare_s": 37.058445318583615,
+        "independent_audit": {
+          "executable": true,
+          "phase": 0,
+          "reason": "CERTIFIED",
+          "u0": 0.0,
+          "u1": 0.0,
+          "vehicle": 0
+        }
+      },
+      "lost": 0,
+      "added": 0,
+      "timing": {
+        "exhaustive": [
+          0.7959611580000001,
+          0.7983251039999999,
+          0.8020544510000001
+        ],
+        "filtered": [
+          0.703238138,
+          0.707894774,
+          0.7157405330000001
+        ]
+      },
+      "exhaustive_s": 0.7983251039999999,
+      "filtered_s": 0.707894774,
+      "status": "ANALYZED"
+    },
+    {
+      "case": "YARD_E_S1",
+      "vehicles": 3,
+      "input_sha256": "16bcae02340596466ca641e24138121ab11c97656fa61c3dad897ff7b1ee4fd3",
+      "budget_s": 12.0,
+      "v4_solve_s": 1.034022899,
+      "v4_transport_s": 230.3116524564636,
+      "v4_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_wall_s": 1.098783571011154,
+      "v4_status": "CERTIFIED_POLICY_COMPLIANT",
+      "v4_terminal_alignment": "already_aligned",
+      "v4_solver_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_switches": 7,
+      "guide_s": 0.05721175100188702,
+      "intervals": 35,
+      "v5_wall_s": 1.5336883619893342,
+      "trials": 14053,
+      "screened_out": 4528,
+      "swept": 9525,
+      "certified": 8695,
+      "inconclusive": 0,
+      "per_section": [
+        {
+          "A": 0,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 76,
+          "A_pivot": 16,
+          "O": 20,
+          "S": 42
+        },
+        {
+          "A": 90,
+          "A_pivot": 56,
+          "O": 26,
+          "S": 220
+        },
+        {
+          "A": 20,
+          "A_pivot": 24,
+          "O": 26,
+          "S": 132
+        },
+        {
+          "A": 34,
+          "A_pivot": 0,
+          "O": 26,
+          "S": 72
+        },
+        {
+          "A": 32,
+          "A_pivot": 0,
+          "O": 20,
+          "S": 110
+        },
+        {
+          "A": 22,
+          "A_pivot": 16,
+          "O": 18,
+          "S": 140
+        },
+        {
+          "A": 18,
+          "A_pivot": 8,
+          "O": 30,
+          "S": 107
+        },
+        {
+          "A": 12,
+          "A_pivot": 16,
+          "O": 26,
+          "S": 160
+        },
+        {
+          "A": 36,
+          "A_pivot": 32,
+          "O": 24,
+          "S": 158
+        },
+        {
+          "A": 34,
+          "A_pivot": 52,
+          "O": 40,
+          "S": 188
+        },
+        {
+          "A": 14,
+          "A_pivot": 88,
+          "O": 31,
+          "S": 234
+        },
+        {
+          "A": 38,
+          "A_pivot": 40,
+          "O": 30,
+          "S": 171
+        },
+        {
+          "A": 38,
+          "A_pivot": 28,
+          "O": 28,
+          "S": 190
+        },
+        {
+          "A": 16,
+          "A_pivot": 40,
+          "O": 32,
+          "S": 187
+        },
+        {
+          "A": 6,
+          "A_pivot": 68,
+          "O": 12,
+          "S": 122
+        },
+        {
+          "A": 0,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 0,
+          "A_pivot": 0,
+          "O": 2,
+          "S": 0
+        },
+        {
+          "A": 26,
+          "A_pivot": 36,
+          "O": 14,
+          "S": 66
+        },
+        {
+          "A": 2,
+          "A_pivot": 84,
+          "O": 2,
+          "S": 76
+        },
+        {
+          "A": 10,
+          "A_pivot": 12,
+          "O": 6,
+          "S": 30
+        },
+        {
+          "A": 62,
+          "A_pivot": 68,
+          "O": 21,
+          "S": 114
+        },
+        {
+          "A": 90,
+          "A_pivot": 136,
+          "O": 48,
+          "S": 286
+        },
+        {
+          "A": 24,
+          "A_pivot": 248,
+          "O": 50,
+          "S": 392
+        },
+        {
+          "A": 60,
+          "A_pivot": 100,
+          "O": 40,
+          "S": 255
+        },
+        {
+          "A": 20,
+          "A_pivot": 120,
+          "O": 36,
+          "S": 296
+        },
+        {
+          "A": 18,
+          "A_pivot": 84,
+          "O": 30,
+          "S": 228
+        },
+        {
+          "A": 24,
+          "A_pivot": 44,
+          "O": 12,
+          "S": 152
+        },
+        {
+          "A": 36,
+          "A_pivot": 16,
+          "O": 20,
+          "S": 145
+        },
+        {
+          "A": 34,
+          "A_pivot": 24,
+          "O": 26,
+          "S": 190
+        },
+        {
+          "A": 20,
+          "A_pivot": 4,
+          "O": 26,
+          "S": 108
+        },
+        {
+          "A": 34,
+          "A_pivot": 4,
+          "O": 26,
+          "S": 108
+        },
+        {
+          "A": 34,
+          "A_pivot": 4,
+          "O": 20,
+          "S": 146
+        },
+        {
+          "A": 24,
+          "A_pivot": 24,
+          "O": 27,
+          "S": 176
+        },
+        {
+          "A": 10,
+          "A_pivot": 68,
+          "O": 27,
+          "S": 198
+        },
+        {
+          "A": 0,
+          "A_pivot": 40,
+          "O": 0,
+          "S": 60
+        }
+      ],
+      "covered": 33,
+      "boundary_connected": false,
+      "furthest": 0,
+      "connection_s": 0.021423834,
+      "construction_s": 0.0034942560000000003,
+      "lost": 0,
+      "added": 0,
+      "timing": {
+        "exhaustive": [
+          1.687646919,
+          1.6830117039999999,
+          1.680861502
+        ],
+        "filtered": [
+          1.4396462349999999,
+          1.435227075,
+          1.436059421
+        ]
+      },
+      "exhaustive_s": 1.6830117039999999,
+      "filtered_s": 1.436059421,
+      "status": "ANALYZED"
+    },
+    {
+      "case": "YARD_E_S2",
+      "vehicles": 3,
+      "input_sha256": "cdab02c4995ec833bd7f24d3d6a710737d76384a001f36ad7fc9ed6d2dc91a10",
+      "budget_s": 12.0,
+      "v4_solve_s": 1.082220654,
+      "v4_transport_s": 159.23018957792144,
+      "v4_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_wall_s": 1.1167464629979804,
+      "v4_status": "CERTIFIED_POLICY_COMPLIANT",
+      "v4_terminal_alignment": "already_aligned",
+      "v4_solver_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_switches": 3,
+      "guide_s": 0.04035787901375443,
+      "intervals": 23,
+      "v5_wall_s": 0.869065146020148,
+      "trials": 8320,
+      "screened_out": 3189,
+      "swept": 5131,
+      "certified": 4564,
+      "inconclusive": 0,
+      "per_section": [
+        {
+          "A": 0,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 76,
+          "A_pivot": 16,
+          "O": 20,
+          "S": 42
+        },
+        {
+          "A": 90,
+          "A_pivot": 56,
+          "O": 26,
+          "S": 220
+        },
+        {
+          "A": 20,
+          "A_pivot": 24,
+          "O": 26,
+          "S": 132
+        },
+        {
+          "A": 34,
+          "A_pivot": 0,
+          "O": 26,
+          "S": 72
+        },
+        {
+          "A": 32,
+          "A_pivot": 0,
+          "O": 20,
+          "S": 110
+        },
+        {
+          "A": 24,
+          "A_pivot": 16,
+          "O": 20,
+          "S": 140
+        },
+        {
+          "A": 28,
+          "A_pivot": 12,
+          "O": 38,
+          "S": 144
+        },
+        {
+          "A": 12,
+          "A_pivot": 36,
+          "O": 26,
+          "S": 175
+        },
+        {
+          "A": 34,
+          "A_pivot": 32,
+          "O": 22,
+          "S": 158
+        },
+        {
+          "A": 34,
+          "A_pivot": 52,
+          "O": 40,
+          "S": 188
+        },
+        {
+          "A": 14,
+          "A_pivot": 88,
+          "O": 31,
+          "S": 234
+        },
+        {
+          "A": 38,
+          "A_pivot": 40,
+          "O": 30,
+          "S": 171
+        },
+        {
+          "A": 40,
+          "A_pivot": 28,
+          "O": 28,
+          "S": 190
+        },
+        {
+          "A": 20,
+          "A_pivot": 40,
+          "O": 32,
+          "S": 204
+        },
+        {
+          "A": 2,
+          "A_pivot": 32,
+          "O": 12,
+          "S": 108
+        },
+        {
+          "A": 8,
+          "A_pivot": 4,
+          "O": 4,
+          "S": 14
+        },
+        {
+          "A": 0,
+          "A_pivot": 12,
+          "O": 0,
+          "S": 22
+        },
+        {
+          "A": 20,
+          "A_pivot": 24,
+          "O": 12,
+          "S": 52
+        },
+        {
+          "A": 10,
+          "A_pivot": 40,
+          "O": 0,
+          "S": 66
+        },
+        {
+          "A": 10,
+          "A_pivot": 12,
+          "O": 2,
+          "S": 48
+        },
+        {
+          "A": 32,
+          "A_pivot": 32,
+          "O": 31,
+          "S": 96
+        },
+        {
+          "A": 18,
+          "A_pivot": 84,
+          "O": 24,
+          "S": 178
+        },
+        {
+          "A": 0,
+          "A_pivot": 12,
+          "O": 0,
+          "S": 42
+        }
+      ],
+      "covered": 21,
+      "boundary_connected": false,
+      "furthest": 0,
+      "connection_s": 0.010378283,
+      "construction_s": 0.002540845,
+      "lost": 0,
+      "added": 0,
+      "timing": {
+        "exhaustive": [
+          0.9664697369999999,
+          0.973371591,
+          0.964148566
+        ],
+        "filtered": [
+          0.806070001,
+          0.808240411,
+          0.807003245
+        ]
+      },
+      "exhaustive_s": 0.9664697369999999,
+      "filtered_s": 0.807003245,
+      "status": "ANALYZED"
+    },
+    {
+      "case": "YARD_E_S3",
+      "vehicles": 3,
+      "input_sha256": "a509e12993c72a483a3b606901c9e3434da7933ccbaf07d434b167ef82df2922",
+      "budget_s": 12.0,
+      "v4_solve_s": 0.673193325,
+      "v4_transport_s": 110.24851685528031,
+      "v4_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_wall_s": 0.7053516360174399,
+      "v4_status": "CERTIFIED_POLICY_COMPLIANT",
+      "v4_terminal_alignment": "already_aligned",
+      "v4_solver_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_switches": 2,
+      "guide_s": 0.032577431993559,
+      "intervals": 16,
+      "v5_wall_s": 0.5272205949877389,
+      "trials": 5047,
+      "screened_out": 1635,
+      "swept": 3412,
+      "certified": 3086,
+      "inconclusive": 0,
+      "per_section": [
+        {
+          "A": 0,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 76,
+          "A_pivot": 20,
+          "O": 30,
+          "S": 70
+        },
+        {
+          "A": 88,
+          "A_pivot": 56,
+          "O": 18,
+          "S": 204
+        },
+        {
+          "A": 18,
+          "A_pivot": 24,
+          "O": 18,
+          "S": 82
+        },
+        {
+          "A": 32,
+          "A_pivot": 0,
+          "O": 18,
+          "S": 30
+        },
+        {
+          "A": 30,
+          "A_pivot": 0,
+          "O": 18,
+          "S": 78
+        },
+        {
+          "A": 22,
+          "A_pivot": 16,
+          "O": 24,
+          "S": 160
+        },
+        {
+          "A": 18,
+          "A_pivot": 12,
+          "O": 30,
+          "S": 144
+        },
+        {
+          "A": 12,
+          "A_pivot": 16,
+          "O": 19,
+          "S": 148
+        },
+        {
+          "A": 36,
+          "A_pivot": 20,
+          "O": 12,
+          "S": 128
+        },
+        {
+          "A": 38,
+          "A_pivot": 40,
+          "O": 47,
+          "S": 176
+        },
+        {
+          "A": 12,
+          "A_pivot": 92,
+          "O": 28,
+          "S": 268
+        },
+        {
+          "A": 26,
+          "A_pivot": 24,
+          "O": 18,
+          "S": 98
+        },
+        {
+          "A": 24,
+          "A_pivot": 8,
+          "O": 18,
+          "S": 90
+        },
+        {
+          "A": 14,
+          "A_pivot": 16,
+          "O": 30,
+          "S": 122
+        },
+        {
+          "A": 6,
+          "A_pivot": 12,
+          "O": 14,
+          "S": 104
+        },
+        {
+          "A": 0,
+          "A_pivot": 4,
+          "O": 0,
+          "S": 30
+        }
+      ],
+      "covered": 15,
+      "boundary_connected": false,
+      "furthest": 0,
+      "connection_s": 0.007082309,
+      "construction_s": 0.001404589,
+      "lost": 0,
+      "added": 0,
+      "timing": {
+        "exhaustive": [
+          0.5565317329999999,
+          0.55635839,
+          0.5584076929999999
+        ],
+        "filtered": [
+          0.478150229,
+          0.478124108,
+          0.4820196809999999
+        ]
+      },
+      "exhaustive_s": 0.5565317329999999,
+      "filtered_s": 0.478150229,
+      "status": "ANALYZED"
+    },
+    {
+      "case": "YARD_S1_E",
+      "vehicles": 3,
+      "input_sha256": "77838118fc99037639e8fa113f34294d64c0483e807012e696b2b0383f9c165c",
+      "budget_s": 12.0,
+      "v4_solve_s": 0.893225774,
+      "v4_transport_s": 232.38565954492765,
+      "v4_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_wall_s": 0.963856518996181,
+      "v4_status": "CERTIFIED_POLICY_COMPLIANT",
+      "v4_terminal_alignment": "already_aligned",
+      "v4_solver_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_switches": 7,
+      "guide_s": 0.05487987902597524,
+      "intervals": 36,
+      "v5_wall_s": 1.0996409550425597,
+      "trials": 12056,
+      "screened_out": 4628,
+      "swept": 7428,
+      "certified": 6796,
+      "inconclusive": 0,
+      "per_section": [
+        {
+          "A": 8,
+          "A_pivot": 12,
+          "O": 9,
+          "S": 31
+        },
+        {
+          "A": 14,
+          "A_pivot": 0,
+          "O": 12,
+          "S": 34
+        },
+        {
+          "A": 34,
+          "A_pivot": 12,
+          "O": 26,
+          "S": 80
+        },
+        {
+          "A": 20,
+          "A_pivot": 0,
+          "O": 26,
+          "S": 36
+        },
+        {
+          "A": 20,
+          "A_pivot": 0,
+          "O": 26,
+          "S": 36
+        },
+        {
+          "A": 36,
+          "A_pivot": 0,
+          "O": 26,
+          "S": 42
+        },
+        {
+          "A": 32,
+          "A_pivot": 4,
+          "O": 20,
+          "S": 152
+        },
+        {
+          "A": 12,
+          "A_pivot": 12,
+          "O": 22,
+          "S": 123
+        },
+        {
+          "A": 30,
+          "A_pivot": 48,
+          "O": 33,
+          "S": 148
+        },
+        {
+          "A": 18,
+          "A_pivot": 88,
+          "O": 40,
+          "S": 206
+        },
+        {
+          "A": 50,
+          "A_pivot": 104,
+          "O": 34,
+          "S": 244
+        },
+        {
+          "A": 50,
+          "A_pivot": 104,
+          "O": 48,
+          "S": 331
+        },
+        {
+          "A": 22,
+          "A_pivot": 112,
+          "O": 48,
+          "S": 308
+        },
+        {
+          "A": 16,
+          "A_pivot": 176,
+          "O": 0,
+          "S": 150
+        },
+        {
+          "A": 2,
+          "A_pivot": 12,
+          "O": 2,
+          "S": 20
+        },
+        {
+          "A": 30,
+          "A_pivot": 24,
+          "O": 20,
+          "S": 78
+        },
+        {
+          "A": 0,
+          "A_pivot": 36,
+          "O": 0,
+          "S": 62
+        },
+        {
+          "A": 0,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 6,
+          "A_pivot": 12,
+          "O": 0,
+          "S": 18
+        },
+        {
+          "A": 6,
+          "A_pivot": 4,
+          "O": 12,
+          "S": 20
+        },
+        {
+          "A": 10,
+          "A_pivot": 8,
+          "O": 10,
+          "S": 68
+        },
+        {
+          "A": 24,
+          "A_pivot": 12,
+          "O": 12,
+          "S": 54
+        },
+        {
+          "A": 36,
+          "A_pivot": 12,
+          "O": 23,
+          "S": 140
+        },
+        {
+          "A": 12,
+          "A_pivot": 16,
+          "O": 22,
+          "S": 144
+        },
+        {
+          "A": 26,
+          "A_pivot": 32,
+          "O": 21,
+          "S": 124
+        },
+        {
+          "A": 28,
+          "A_pivot": 12,
+          "O": 12,
+          "S": 113
+        },
+        {
+          "A": 12,
+          "A_pivot": 12,
+          "O": 19,
+          "S": 108
+        },
+        {
+          "A": 26,
+          "A_pivot": 20,
+          "O": 18,
+          "S": 118
+        },
+        {
+          "A": 14,
+          "A_pivot": 24,
+          "O": 27,
+          "S": 134
+        },
+        {
+          "A": 44,
+          "A_pivot": 32,
+          "O": 28,
+          "S": 176
+        },
+        {
+          "A": 44,
+          "A_pivot": 32,
+          "O": 22,
+          "S": 164
+        },
+        {
+          "A": 30,
+          "A_pivot": 12,
+          "O": 22,
+          "S": 120
+        },
+        {
+          "A": 30,
+          "A_pivot": 12,
+          "O": 22,
+          "S": 120
+        },
+        {
+          "A": 46,
+          "A_pivot": 12,
+          "O": 22,
+          "S": 122
+        },
+        {
+          "A": 28,
+          "A_pivot": 16,
+          "O": 28,
+          "S": 196
+        },
+        {
+          "A": 4,
+          "A_pivot": 32,
+          "O": 14,
+          "S": 145
+        },
+        {
+          "A": 0,
+          "A_pivot": 4,
+          "O": 0,
+          "S": 25
+        }
+      ],
+      "covered": 34,
+      "boundary_connected": false,
+      "furthest": 16,
+      "connection_s": 0.017611381,
+      "construction_s": 0.003164184,
+      "lost": 0,
+      "added": 0,
+      "timing": {
+        "exhaustive": [
+          1.317233459,
+          1.312145858,
+          1.314239097
+        ],
+        "filtered": [
+          1.0123237459999999,
+          1.009873139,
+          1.0094314819999999
+        ]
+      },
+      "exhaustive_s": 1.314239097,
+      "filtered_s": 1.009873139,
+      "status": "ANALYZED"
+    },
+    {
+      "case": "YARD_S2_E",
+      "vehicles": 3,
+      "input_sha256": "d078656f0b8a25041d411c9ca94d7433514f13962d325b2182e0b47f8354e7b3",
+      "budget_s": 12.0,
+      "v4_solve_s": 0.885185345,
+      "v4_transport_s": 164.4603864427938,
+      "v4_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_wall_s": 0.9220881530200131,
+      "v4_status": "CERTIFIED_POLICY_COMPLIANT",
+      "v4_terminal_alignment": "already_aligned",
+      "v4_solver_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_switches": 5,
+      "guide_s": 0.04105602201889269,
+      "intervals": 24,
+      "v5_wall_s": 0.7454412410152145,
+      "trials": 7977,
+      "screened_out": 3158,
+      "swept": 4819,
+      "certified": 4291,
+      "inconclusive": 0,
+      "per_section": [
+        {
+          "A": 8,
+          "A_pivot": 12,
+          "O": 24,
+          "S": 39
+        },
+        {
+          "A": 30,
+          "A_pivot": 88,
+          "O": 27,
+          "S": 231
+        },
+        {
+          "A": 22,
+          "A_pivot": 96,
+          "O": 2,
+          "S": 118
+        },
+        {
+          "A": 0,
+          "A_pivot": 12,
+          "O": 0,
+          "S": 22
+        },
+        {
+          "A": 10,
+          "A_pivot": 0,
+          "O": 4,
+          "S": 0
+        },
+        {
+          "A": 4,
+          "A_pivot": 24,
+          "O": 15,
+          "S": 68
+        },
+        {
+          "A": 0,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 0,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 28,
+          "A_pivot": 48,
+          "O": 23,
+          "S": 68
+        },
+        {
+          "A": 72,
+          "A_pivot": 76,
+          "O": 22,
+          "S": 167
+        },
+        {
+          "A": 48,
+          "A_pivot": 92,
+          "O": 32,
+          "S": 204
+        },
+        {
+          "A": 18,
+          "A_pivot": 40,
+          "O": 33,
+          "S": 212
+        },
+        {
+          "A": 28,
+          "A_pivot": 84,
+          "O": 27,
+          "S": 207
+        },
+        {
+          "A": 16,
+          "A_pivot": 28,
+          "O": 25,
+          "S": 173
+        },
+        {
+          "A": 40,
+          "A_pivot": 36,
+          "O": 24,
+          "S": 216
+        },
+        {
+          "A": 30,
+          "A_pivot": 72,
+          "O": 47,
+          "S": 217
+        },
+        {
+          "A": 12,
+          "A_pivot": 76,
+          "O": 23,
+          "S": 238
+        },
+        {
+          "A": 10,
+          "A_pivot": 4,
+          "O": 4,
+          "S": 48
+        },
+        {
+          "A": 32,
+          "A_pivot": 4,
+          "O": 14,
+          "S": 55
+        },
+        {
+          "A": 18,
+          "A_pivot": 0,
+          "O": 14,
+          "S": 30
+        },
+        {
+          "A": 18,
+          "A_pivot": 0,
+          "O": 14,
+          "S": 30
+        },
+        {
+          "A": 32,
+          "A_pivot": 0,
+          "O": 14,
+          "S": 30
+        },
+        {
+          "A": 22,
+          "A_pivot": 0,
+          "O": 9,
+          "S": 46
+        },
+        {
+          "A": 12,
+          "A_pivot": 16,
+          "O": 10,
+          "S": 104
+        },
+        {
+          "A": 0,
+          "A_pivot": 12,
+          "O": 0,
+          "S": 31
+        }
+      ],
+      "covered": 21,
+      "boundary_connected": false,
+      "furthest": 3,
+      "connection_s": 0.010688172,
+      "construction_s": 0.0019685609999999997,
+      "lost": 0,
+      "added": 0,
+      "timing": {
+        "exhaustive": [
+          0.8806795040000001,
+          0.877066529,
+          0.875158526
+        ],
+        "filtered": [
+          0.683044494,
+          0.68850969,
+          0.678774937
+        ]
+      },
+      "exhaustive_s": 0.877066529,
+      "filtered_s": 0.683044494,
+      "status": "ANALYZED"
+    },
+    {
+      "case": "YARD_S3_E",
+      "vehicles": 3,
+      "input_sha256": "c120268ebd4ab83e422cd148be8ba04eb5b6674bce35eb05a951d9a64ec3671f",
+      "budget_s": 12.0,
+      "v4_solve_s": 0.764891784,
+      "v4_transport_s": 113.9505579870249,
+      "v4_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_wall_s": 0.7963543350051623,
+      "v4_status": "CERTIFIED_POLICY_COMPLIANT",
+      "v4_terminal_alignment": "already_aligned",
+      "v4_solver_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_switches": 1,
+      "guide_s": 0.03406038699904457,
+      "intervals": 15,
+      "v5_wall_s": 0.5909614310075995,
+      "trials": 3974,
+      "screened_out": 1461,
+      "swept": 2513,
+      "certified": 2193,
+      "inconclusive": 0,
+      "per_section": [
+        {
+          "A": 8,
+          "A_pivot": 8,
+          "O": 9,
+          "S": 39
+        },
+        {
+          "A": 30,
+          "A_pivot": 12,
+          "O": 30,
+          "S": 94
+        },
+        {
+          "A": 30,
+          "A_pivot": 24,
+          "O": 21,
+          "S": 158
+        },
+        {
+          "A": 28,
+          "A_pivot": 20,
+          "O": 18,
+          "S": 132
+        },
+        {
+          "A": 16,
+          "A_pivot": 28,
+          "O": 31,
+          "S": 156
+        },
+        {
+          "A": 44,
+          "A_pivot": 32,
+          "O": 14,
+          "S": 162
+        },
+        {
+          "A": 26,
+          "A_pivot": 36,
+          "O": 21,
+          "S": 168
+        },
+        {
+          "A": 8,
+          "A_pivot": 16,
+          "O": 15,
+          "S": 98
+        },
+        {
+          "A": 28,
+          "A_pivot": 12,
+          "O": 18,
+          "S": 90
+        },
+        {
+          "A": 32,
+          "A_pivot": 12,
+          "O": 18,
+          "S": 98
+        },
+        {
+          "A": 18,
+          "A_pivot": 0,
+          "O": 18,
+          "S": 22
+        },
+        {
+          "A": 18,
+          "A_pivot": 0,
+          "O": 18,
+          "S": 22
+        },
+        {
+          "A": 32,
+          "A_pivot": 0,
+          "O": 18,
+          "S": 22
+        },
+        {
+          "A": 14,
+          "A_pivot": 0,
+          "O": 14,
+          "S": 36
+        },
+        {
+          "A": 10,
+          "A_pivot": 12,
+          "O": 15,
+          "S": 60
+        },
+        {
+          "A": 0,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 4
+        }
+      ],
+      "covered": 15,
+      "boundary_connected": false,
+      "furthest": 6,
+      "connection_s": 0.005100687,
+      "construction_s": 0.0010127769999999999,
+      "lost": 0,
+      "added": 0,
+      "timing": {
+        "exhaustive": [
+          0.6004207340000001,
+          0.596531111,
+          0.602797739
+        ],
+        "filtered": [
+          0.5436079119999999,
+          0.543093807,
+          0.5447441749999999
+        ]
+      },
+      "exhaustive_s": 0.6004207340000001,
+      "filtered_s": 0.5436079119999999,
+      "status": "ANALYZED"
+    },
+    {
+      "case": "blade_mountain_hard",
+      "vehicles": 2,
+      "input_sha256": "0c0027699d13e3009cff5fb90044f065c628ada33077d5cb79cb360292ef0cd3",
+      "budget_s": 38.0,
+      "v4_solve_s": 7.577793498,
+      "v4_transport_s": 413.13698387585725,
+      "v4_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_wall_s": 7.963800158991944,
+      "v4_status": "CERTIFIED_POLICY_COMPLIANT",
+      "v4_terminal_alignment": "not_requested",
+      "v4_solver_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_switches": 0,
+      "guide_s": 0.4413068580033723,
+      "intervals": 64,
+      "v5_wall_s": 2.2669221489923075,
+      "trials": 9393,
+      "screened_out": 8148,
+      "swept": 1245,
+      "certified": 1189,
+      "inconclusive": 0,
+      "per_section": [
+        {
+          "A": 4,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 2
+        },
+        {
+          "A": 8,
+          "A_pivot": 4,
+          "O": 0,
+          "S": 18
+        },
+        {
+          "A": 4,
+          "A_pivot": 4,
+          "O": 0,
+          "S": 18
+        },
+        {
+          "A": 3,
+          "A_pivot": 2,
+          "O": 0,
+          "S": 9
+        },
+        {
+          "A": 1,
+          "A_pivot": 2,
+          "O": 0,
+          "S": 6
+        },
+        {
+          "A": 2,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 6,
+          "A_pivot": 2,
+          "O": 0,
+          "S": 6
+        },
+        {
+          "A": 23,
+          "A_pivot": 18,
+          "O": 0,
+          "S": 23
+        },
+        {
+          "A": 2,
+          "A_pivot": 14,
+          "O": 0,
+          "S": 20
+        },
+        {
+          "A": 1,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 0,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 0,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 0,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 0,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 0,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 3,
+          "A_pivot": 2,
+          "O": 0,
+          "S": 4
+        },
+        {
+          "A": 2,
+          "A_pivot": 12,
+          "O": 0,
+          "S": 14
+        },
+        {
+          "A": 2,
+          "A_pivot": 2,
+          "O": 0,
+          "S": 5
+        },
+        {
+          "A": 2,
+          "A_pivot": 2,
+          "O": 0,
+          "S": 7
+        },
+        {
+          "A": 1,
+          "A_pivot": 2,
+          "O": 0,
+          "S": 5
+        },
+        {
+          "A": 1,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 1,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 2,
+          "A_pivot": 2,
+          "O": 0,
+          "S": 5
+        },
+        {
+          "A": 1,
+          "A_pivot": 2,
+          "O": 0,
+          "S": 5
+        },
+        {
+          "A": 1,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 6,
+          "A_pivot": 4,
+          "O": 0,
+          "S": 9
+        },
+        {
+          "A": 6,
+          "A_pivot": 2,
+          "O": 0,
+          "S": 12
+        },
+        {
+          "A": 2,
+          "A_pivot": 4,
+          "O": 0,
+          "S": 10
+        },
+        {
+          "A": 1,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 2,
+          "A_pivot": 2,
+          "O": 0,
+          "S": 5
+        },
+        {
+          "A": 5,
+          "A_pivot": 2,
+          "O": 0,
+          "S": 11
+        },
+        {
+          "A": 9,
+          "A_pivot": 6,
+          "O": 0,
+          "S": 24
+        },
+        {
+          "A": 4,
+          "A_pivot": 4,
+          "O": 0,
+          "S": 20
+        },
+        {
+          "A": 2,
+          "A_pivot": 2,
+          "O": 0,
+          "S": 9
+        },
+        {
+          "A": 2,
+          "A_pivot": 2,
+          "O": 0,
+          "S": 7
+        },
+        {
+          "A": 2,
+          "A_pivot": 2,
+          "O": 0,
+          "S": 5
+        },
+        {
+          "A": 2,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 1,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 2,
+          "A_pivot": 2,
+          "O": 0,
+          "S": 5
+        },
+        {
+          "A": 4,
+          "A_pivot": 2,
+          "O": 0,
+          "S": 9
+        },
+        {
+          "A": 10,
+          "A_pivot": 4,
+          "O": 0,
+          "S": 20
+        },
+        {
+          "A": 10,
+          "A_pivot": 6,
+          "O": 0,
+          "S": 30
+        },
+        {
+          "A": 4,
+          "A_pivot": 4,
+          "O": 0,
+          "S": 17
+        },
+        {
+          "A": 3,
+          "A_pivot": 2,
+          "O": 0,
+          "S": 7
+        },
+        {
+          "A": 1,
+          "A_pivot": 2,
+          "O": 0,
+          "S": 5
+        },
+        {
+          "A": 3,
+          "A_pivot": 2,
+          "O": 0,
+          "S": 4
+        },
+        {
+          "A": 11,
+          "A_pivot": 18,
+          "O": 0,
+          "S": 24
+        },
+        {
+          "A": 6,
+          "A_pivot": 6,
+          "O": 0,
+          "S": 15
+        },
+        {
+          "A": 4,
+          "A_pivot": 12,
+          "O": 0,
+          "S": 20
+        },
+        {
+          "A": 5,
+          "A_pivot": 4,
+          "O": 0,
+          "S": 14
+        },
+        {
+          "A": 7,
+          "A_pivot": 2,
+          "O": 0,
+          "S": 12
+        },
+        {
+          "A": 16,
+          "A_pivot": 8,
+          "O": 10,
+          "S": 38
+        },
+        {
+          "A": 5,
+          "A_pivot": 28,
+          "O": 0,
+          "S": 50
+        },
+        {
+          "A": 2,
+          "A_pivot": 2,
+          "O": 0,
+          "S": 9
+        },
+        {
+          "A": 6,
+          "A_pivot": 2,
+          "O": 0,
+          "S": 9
+        },
+        {
+          "A": 14,
+          "A_pivot": 6,
+          "O": 0,
+          "S": 25
+        },
+        {
+          "A": 12,
+          "A_pivot": 6,
+          "O": 0,
+          "S": 43
+        },
+        {
+          "A": 9,
+          "A_pivot": 4,
+          "O": 0,
+          "S": 27
+        },
+        {
+          "A": 3,
+          "A_pivot": 4,
+          "O": 0,
+          "S": 12
+        },
+        {
+          "A": 2,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 3,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 2,
+          "A_pivot": 2,
+          "O": 0,
+          "S": 5
+        },
+        {
+          "A": 1,
+          "A_pivot": 2,
+          "O": 0,
+          "S": 5
+        },
+        {
+          "A": 3,
+          "A_pivot": 2,
+          "O": 2,
+          "S": 9
+        },
+        {
+          "A": 0,
+          "A_pivot": 2,
+          "O": 0,
+          "S": 8
+        }
+      ],
+      "covered": 59,
+      "boundary_connected": false,
+      "furthest": 10,
+      "connection_s": 0.002566967,
+      "construction_s": 0.0025657790000000002,
+      "lost": 0,
+      "added": 0,
+      "timing": {
+        "exhaustive": [
+          2.836459761,
+          2.8434353120000004,
+          2.845770796
+        ],
+        "filtered": [
+          1.806748919,
+          1.801623316,
+          1.782787882
+        ]
+      },
+      "exhaustive_s": 2.8434353120000004,
+      "filtered_s": 1.801623316,
+      "status": "ANALYZED"
+    },
+    {
+      "case": "blade_right_angle_hard",
+      "vehicles": 2,
+      "input_sha256": "0ce19db26cafb3c92efd410f5b1a10a92884de554983a4d7ef1b2f8579f2d72b",
+      "budget_s": 38.0,
+      "v4_solve_s": 3.068724133,
+      "v4_transport_s": 100.06432536437677,
+      "v4_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_wall_s": 3.15533609999693,
+      "v4_status": "CERTIFIED_POLICY_COMPLIANT",
+      "v4_terminal_alignment": "not_requested",
+      "v4_solver_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_switches": 0,
+      "guide_s": 0.11233268599607982,
+      "intervals": 16,
+      "v5_wall_s": 0.5226970719813835,
+      "trials": 3745,
+      "screened_out": 1790,
+      "swept": 1955,
+      "certified": 1840,
+      "inconclusive": 0,
+      "per_section": [
+        {
+          "A": 12,
+          "A_pivot": 0,
+          "O": 6,
+          "S": 3
+        },
+        {
+          "A": 42,
+          "A_pivot": 18,
+          "O": 56,
+          "S": 99
+        },
+        {
+          "A": 12,
+          "A_pivot": 102,
+          "O": 10,
+          "S": 126
+        },
+        {
+          "A": 0,
+          "A_pivot": 2,
+          "O": 0,
+          "S": 5
+        },
+        {
+          "A": 0,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 8,
+          "A_pivot": 6,
+          "O": 2,
+          "S": 12
+        },
+        {
+          "A": 28,
+          "A_pivot": 32,
+          "O": 12,
+          "S": 60
+        },
+        {
+          "A": 26,
+          "A_pivot": 60,
+          "O": 12,
+          "S": 94
+        },
+        {
+          "A": 24,
+          "A_pivot": 30,
+          "O": 18,
+          "S": 119
+        },
+        {
+          "A": 3,
+          "A_pivot": 44,
+          "O": 0,
+          "S": 57
+        },
+        {
+          "A": 0,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 0,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 11,
+          "A_pivot": 12,
+          "O": 8,
+          "S": 23
+        },
+        {
+          "A": 25,
+          "A_pivot": 38,
+          "O": 28,
+          "S": 79
+        },
+        {
+          "A": 41,
+          "A_pivot": 90,
+          "O": 54,
+          "S": 134
+        },
+        {
+          "A": 12,
+          "A_pivot": 36,
+          "O": 9,
+          "S": 93
+        },
+        {
+          "A": 0,
+          "A_pivot": 2,
+          "O": 0,
+          "S": 5
+        }
+      ],
+      "covered": 12,
+      "boundary_connected": false,
+      "furthest": 3,
+      "connection_s": 0.004507033,
+      "construction_s": 0.0009296650000000001,
+      "lost": 0,
+      "added": 0,
+      "timing": {
+        "exhaustive": [
+          0.5178029749999999,
+          0.52541127,
+          0.5165848000000001
+        ],
+        "filtered": [
+          0.39731583700000006,
+          0.400006284,
+          0.39416946700000005
+        ]
+      },
+      "exhaustive_s": 0.5178029749999999,
+      "filtered_s": 0.39731583700000006,
+      "status": "ANALYZED"
+    },
+    {
+      "case": "blade_roundabout_hard",
+      "vehicles": 2,
+      "input_sha256": "a61aec4c1fedabb932d5a9b027105364fbce6d1ca21f3d87a68b8913cadcca2e",
+      "budget_s": 38.0,
+      "v4_solve_s": 1.6123447,
+      "v4_transport_s": 92.77994607260877,
+      "v4_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_wall_s": 1.7131509729952086,
+      "v4_status": "CERTIFIED_POLICY_COMPLIANT",
+      "v4_terminal_alignment": "not_requested",
+      "v4_solver_audit": {
+        "executable": true,
+        "phase": 0,
+        "reason": "CERTIFIED",
+        "u0": 0.0,
+        "u1": 0.0,
+        "vehicle": 0
+      },
+      "v4_switches": 0,
+      "guide_s": 0.14191335800569504,
+      "intervals": 16,
+      "v5_wall_s": 0.5672034409944899,
+      "trials": 2446,
+      "screened_out": 1189,
+      "swept": 1257,
+      "certified": 1229,
+      "inconclusive": 0,
+      "per_section": [
+        {
+          "A": 5,
+          "A_pivot": 0,
+          "O": 1,
+          "S": 2
+        },
+        {
+          "A": 10,
+          "A_pivot": 8,
+          "O": 0,
+          "S": 26
+        },
+        {
+          "A": 24,
+          "A_pivot": 6,
+          "O": 28,
+          "S": 58
+        },
+        {
+          "A": 10,
+          "A_pivot": 26,
+          "O": 4,
+          "S": 79
+        },
+        {
+          "A": 1,
+          "A_pivot": 8,
+          "O": 0,
+          "S": 17
+        },
+        {
+          "A": 2,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 4,
+          "A_pivot": 2,
+          "O": 6,
+          "S": 14
+        },
+        {
+          "A": 20,
+          "A_pivot": 10,
+          "O": 42,
+          "S": 57
+        },
+        {
+          "A": 26,
+          "A_pivot": 36,
+          "O": 36,
+          "S": 141
+        },
+        {
+          "A": 11,
+          "A_pivot": 30,
+          "O": 38,
+          "S": 133
+        },
+        {
+          "A": 2,
+          "A_pivot": 26,
+          "O": 0,
+          "S": 57
+        },
+        {
+          "A": 2,
+          "A_pivot": 0,
+          "O": 0,
+          "S": 0
+        },
+        {
+          "A": 6,
+          "A_pivot": 0,
+          "O": 4,
+          "S": 4
+        },
+        {
+          "A": 5,
+          "A_pivot": 2,
+          "O": 0,
+          "S": 7
+        },
+        {
+          "A": 9,
+          "A_pivot": 2,
+          "O": 8,
+          "S": 12
+        },
+        {
+          "A": 15,
+          "A_pivot": 24,
+          "O": 18,
+          "S": 79
+        },
+        {
+          "A": 0,
+          "A_pivot": 6,
+          "O": 0,
+          "S": 20
+        }
+      ],
+      "covered": 16,
+      "boundary_connected": true,
+      "furthest": 16,
+      "connection_s": 0.002792556,
+      "construction_s": 0.000859612,
+      "witness": {
+        "duration_s": 117.22796715865998,
+        "mode_sequence": "A",
+        "reason": "CERTIFIED_FIXED_GEOMETRY_RETIMING",
+        "refinement_reason": "CERTIFIED_FIXED_GEOMETRY_RETIMING",
+        "section_stop_duration_s": 206.29713102862655,
+        "shared_cruise_clock": true,
+        "status": "CERTIFIED_WITNESS",
+        "terminal_alignment": "not_requested",
+        "switches": 0,
+        "prepare_s": 0,
+        "independent_audit": {
+          "executable": true,
+          "phase": 0,
+          "reason": "CERTIFIED",
+          "u0": 0.0,
+          "u1": 0.0,
+          "vehicle": 0
+        }
+      },
+      "lost": 0,
+      "added": 0,
+      "timing": {
+        "exhaustive": [
+          0.33357861199999994,
+          0.339954476,
+          0.336429349
+        ],
+        "filtered": [
+          0.250565382,
+          0.253912413,
+          0.255859604
+        ]
+      },
+      "exhaustive_s": 0.336429349,
+      "filtered_s": 0.253912413,
+      "status": "ANALYZED"
+    }
+  ],
+  "v4_revision": "c79a0518dd7829314642f96e1eabdcaa65f5d044",
+  "v4_binary_sha256": "cb857fe6dc26a4e3717c5a9ef5fdbd7e01fb54b8f097ceb934e4f31c18d579f4"
+}
