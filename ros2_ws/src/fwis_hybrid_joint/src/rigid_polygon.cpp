@@ -81,21 +81,15 @@ std::vector<Triangle> triangulate(CargoPolygon vertices) {
   return triangles;
 }
 
-// The intersection of the convex triangle with a horizontal slab is convex.
-// Its extreme x values are triangle vertices or edge/slab intersections.
-std::pair<double,double> slab_extent(const Triangle& triangle, double lower, double upper) {
-  double left=std::numeric_limits<double>::infinity(), right=-left;
-  const auto include=[&](double x) {left=std::min(left,x); right=std::max(right,x);};
-  for (std::size_t i=0; i<3; ++i) {
-    const auto a=triangle[i], b=triangle[(i+1)%3];
-    if (lower<=a.y && a.y<=upper) include(a.x);
-    if (a.y==b.y) continue;
-    for (double y:{lower,upper}) {
-      if (std::min(a.y,b.y)<=y && y<=std::max(a.y,b.y))
-        include(std::clamp(a.x+(y-a.y)/(b.y-a.y)*(b.x-a.x),std::min(a.x,b.x),std::max(a.x,b.x)));
-    }
+// The polygon is validated as simple before this crossing test is used.
+bool inside(Point2d point,const CargoPolygon& outline) {
+  bool found=false;
+  for(std::size_t i=0;i<outline.size();++i){
+    const auto a=outline[i],b=outline[(i+1)%outline.size()];
+    if((a.y>point.y)!=(b.y>point.y) &&
+       point.x<a.x+(point.y-a.y)*(b.x-a.x)/(b.y-a.y))found=!found;
   }
-  return {left,right};
+  return found;
 }
 } // namespace
 
@@ -104,70 +98,120 @@ FormationCollision::FormationCollision(const Request& r, const CargoPolygon& pol
   resolution_(r.grid->resolution()),right_(origin_.x+r.grid->width()*resolution_),
   top_(origin_.y+r.grid->height()*resolution_)
 {
-  if (polygon.empty()) return;
-  triangles_=triangulate(polygon);
-  for (const auto& p:polygon) radius_=std::max(radius_,std::hypot(p.x,p.y));
+  if (polygon.empty() && r.replay_cargo_polygon.empty()) return;
+  if(!std::isfinite(r.replay_cargo_padding) || r.replay_cargo_padding<0.)
+    throw std::invalid_argument("invalid map-aligned cargo reserve");
+  replay_padding_=r.replay_cargo_padding;
+  auto outline=[&](CargoPolygon vertices){
+    if(vertices.empty())return vertices;
+    triangulate(vertices);
+    if(vertices.front().x==vertices.back().x && vertices.front().y==vertices.back().y)vertices.pop_back();
+    for(const auto& p:vertices)radius_=std::max(radius_,std::hypot(p.x,p.y));
+    return vertices;
+  };
+  polygon_=outline(polygon);
+  replay_polygon_=outline(r.replay_cargo_polygon);
   if (!std::isfinite(radius_)) throw std::invalid_argument("invalid cargo polygon radius");
 
+  // Store occupied runs and join vertically overlapping runs. One original
+  // cell per component witnesses strict containment by the payload.
   occupied_rows_.resize(r.grid->height());
-  for (std::size_t row=0; row<r.grid->height(); ++row)
-    for (std::size_t col=0; col<r.grid->width(); ++col)
-      if (r.grid->occupied(col,row)) occupied_rows_[row].push_back(col);
-}
-
-bool FormationCollision::polygon_clear(Pose2d reference, double padding) const {
-  const fwis_planning_core::Transform2d transform(reference);
-  // A square expansion covers the Euclidean swept displacement. The small
-  // round-off allowance also keeps exact touches on either adjacent cell.
-  const double scale=1+std::abs(origin_.x)+std::abs(origin_.y)+std::abs(right_)+std::abs(top_)+radius_;
-  const double guard = padding+64*std::numeric_limits<double>::epsilon()*scale;
-  const double half=resolution_/2+guard;
-  for (const auto& local:triangles_) {
-    Triangle triangle;
-    std::transform(local.begin(),local.end(),triangle.begin(),[&](Point2d p){return transform.apply(p);});
-    double bottom=top_, top=origin_.y;
-    for (const auto& p:triangle) {
-      if (!(origin_.x+guard < p.x && p.x < right_-guard &&
-            origin_.y+guard < p.y && p.y < top_-guard)) return false;
-      bottom=std::min(bottom,p.y);
-      top=std::max(top,p.y);
+  std::vector<std::size_t> parents;
+  std::vector<Point> witnesses;
+  auto root=[&](std::size_t i){
+    while(i!=parents[i]){parents[i]=parents[parents[i]];i=parents[i];}
+    return i;
+  };
+  for(std::size_t row=0;row<r.grid->height();++row){
+    auto& runs=occupied_rows_[row];
+    for(std::size_t col=0;col<r.grid->width();){
+      if(!r.grid->occupied(col,row)){++col;continue;}
+      const auto first=col++;
+      while(col<r.grid->width() && r.grid->occupied(col,row))++col;
+      runs.push_back({first,col-1,parents.size()});
+      witnesses.push_back({origin_.x+(first+.5)*resolution_,origin_.y+(row+.5)*resolution_});
+      parents.push_back(parents.size());
     }
-    const auto first=static_cast<std::size_t>(std::max(0.,std::floor((bottom-guard-origin_.y)/resolution_)-1));
-    const auto last=static_cast<std::size_t>(std::min(double(occupied_rows_.size()-1),
-        std::floor((top+guard-origin_.y)/resolution_)+1));
-    for (std::size_t row=first; row<=last; ++row) {
-      const auto& columns=occupied_rows_[row];
-      if (columns.empty()) continue;
-      const double center_y=origin_.y+(row+.5)*resolution_;
-      const auto [left,right]=slab_extent(triangle,center_y-half,center_y+half);
-      if (left>right) continue;
-      const auto center_x=[&](std::size_t col){return origin_.x+(col+.5)*resolution_;};
-      const auto cell=std::lower_bound(columns.begin(),columns.end(),left-half,
-        [&](std::size_t col,double x){return center_x(col)<x;});
-      if (cell!=columns.end() && center_x(*cell)<=right+half) return false;
+    if(!row)continue;
+    const auto& previous=occupied_rows_[row-1];
+    std::size_t begin=0;
+    for(const auto& run:runs){
+      while(begin<previous.size() && previous[begin].last<run.first)++begin;
+      for(auto j=begin;j<previous.size() && previous[j].first<=run.last;++j)
+        parents[root(run.component)]=root(previous[j].component);
     }
   }
+  for(std::size_t i=0;i<parents.size();++i)if(root(i)==i)occupied_components_.push_back(witnesses[i]);
+}
+
+bool FormationCollision::polygon_clear(const CargoPolygon& outline,Pose2d reference,double padding) const {
+  if(outline.empty())return true;
+  const fwis_planning_core::Transform2d transform(reference);
+  const double scale=1+std::abs(origin_.x)+std::abs(origin_.y)+std::abs(right_)+std::abs(top_)+radius_;
+  const double guard=padding+128*std::numeric_limits<double>::epsilon()*scale;
+  const double half=resolution_/2+guard;
+  CargoPolygon world;
+  world.reserve(outline.size());
+  double xmin=right_,xmax=origin_.x,ymin=top_,ymax=origin_.y;
+  for(const auto& p:outline){
+    const auto q=transform.apply(p);
+    if(!(origin_.x+guard<q.x && q.x<right_-guard && origin_.y+guard<q.y && q.y<top_-guard))
+      return false;
+    xmin=std::min(xmin,q.x);xmax=std::max(xmax,q.x);
+    ymin=std::min(ymin,q.y);ymax=std::max(ymax,q.y);
+    world.push_back(q);
+  }
+  const auto center_x=[&](std::size_t col){return origin_.x+(col+.5)*resolution_;};
+  // An expanded occupied component overlaps the payload exactly if its
+  // cells meet the outline, or if the component is wholly inside it.
+  for(std::size_t i=0;i<world.size();++i){
+    auto a=world[i],b=world[(i+1)%world.size()];
+    if(a.y>b.y)std::swap(a,b);
+    const auto first=std::max(0,int(std::floor((a.y-guard-origin_.y)/resolution_))-1);
+    const auto last=std::min(int(occupied_rows_.size())-1,
+                            int(std::floor((b.y+guard-origin_.y)/resolution_))+1);
+    for(int row=first;row<=last;++row){
+      const auto& runs=occupied_rows_[row];
+      if(runs.empty())continue;
+      const double y=origin_.y+(row+.5)*resolution_;
+      if(y+half<a.y || y-half>b.y)continue;
+      double lo=a.x,hi=b.x;
+      if(a.y<b.y){
+        const double dx=b.x-a.x,dy=b.y-a.y;
+        lo=a.x+dx*(std::max(a.y,y-half)-a.y)/dy;
+        hi=a.x+dx*(std::min(b.y,y+half)-a.y)/dy;
+      }
+      if(lo>hi)std::swap(lo,hi);
+      const auto run=std::lower_bound(runs.begin(),runs.end(),lo-half,
+        [&](const OccupiedRun& span,double x){return center_x(span.last)<x;});
+      if(run!=runs.end() && center_x(run->first)<=hi+half)return false;
+    }
+  }
+  for(const auto& p:occupied_components_)
+    if(xmin<=p.x && p.x<=xmax && ymin<=p.y && p.y<=ymax && inside(p,world))return false;
   return true;
 }
 
 fwis_planning_core::CollisionResult FormationCollision::check(
     Pose2d reference, const double* headings, std::size_t count, double padding) const {
   if (!std::isfinite(padding) || padding<0) throw std::invalid_argument("invalid collision padding");
-  if (!triangles_.empty() && !polygon_clear(reference,padding))
+  if(!polygon_clear(polygon_,reference,padding) ||
+     !polygon_clear(replay_polygon_,reference,padding+replay_padding_))
     return {fwis_planning_core::CollisionReason::cargo_map,0,0,1,0};
   auto result=bodies_.check(reference,headings,count,padding);
-  result.map_queries+=!triangles_.empty();
+  result.map_queries+=!polygon_.empty();
   return result;
 }
 
 bool FormationCollision::rectangular_translation_clear(Pose2d midpoint,const Headings& heads,
     std::size_t count,Point2d half_travel,double padding) const {
-  return triangles_.empty() && bodies_.check_translation(midpoint,heads.data(),count,half_travel,padding).reason==
+  return polygon_.empty() && replay_polygon_.empty() &&
+    bodies_.check_translation(midpoint,heads.data(),count,half_travel,padding).reason==
     fwis_planning_core::CollisionReason::clear;
 }
 
 const char* FormationCollision::reason(fwis_planning_core::CollisionReason collision) const noexcept {
-  if (!triangles_.empty() && collision==fwis_planning_core::CollisionReason::cargo_map)
+  if (!polygon_.empty() && collision==fwis_planning_core::CollisionReason::cargo_map)
     return "CARGO_POLYGON_COLLISION";
   return fwis_planning_core::reason_name(collision);
 }

@@ -114,6 +114,8 @@ def parse_arguments(argv, scenarios, registry, experiments):
                         help="Run a fixed route automatically unless --interactive is also set")
     parser.add_argument("--record", choices=("on", "off"), default="off",
                         help="Capture an extra topic bag. Compact local experiment logs are always saved.")
+    parser.add_argument("--replay-hz", type=positive_seconds, default=10.,
+                        help="Archive measured motion at this rate, up to 25 Hz (default 10)")
     history = parser.add_mutually_exclusive_group()
     history.add_argument("--replay", metavar="EXPERIMENT_ID", help="Re-run a local experiment with its archived settings")
     history.add_argument("--retest", metavar="EXPERIMENT_ID", help="Use archived map and selected poses with the currently selected planner and limits")
@@ -126,6 +128,8 @@ def parse_arguments(argv, scenarios, registry, experiments):
     if any(arg.split("=", 1)[0] in ("--gui", "--rviz") for arg in argv):
         parser.error("Gazebo GUI and RViz2 GUI are always enabled; --gui and --rviz are unavailable")
     args = parser.parse_args(argv)
+    if args.replay_hz > 25.:
+        parser.error("--replay-hz cannot exceed the 25 Hz measured-state timer")
     if args.workbench:
         if args.case or args.experiment or args.replay or args.retest:
             parser.error("The workbench starts a new interactive route")
@@ -337,7 +341,7 @@ def resolve(argv, config_directory, scenario_directory, output, *, include_quali
                   tracking_implementation=args.tracker_implementation,
                   planning_playback=not args.without_planning_playback,
                   acceptance=registry["acceptance"], gazebo_gui=not args.headless, rviz_gui=not args.headless,
-                  record=args.record,
+                  record=args.record, replay_hz=args.replay_hz,
                   timeout_s=args.timeout or float(experiment.get("wall_timeout_s", registry["defaults"]["timeout_s"])),
                   no_build=args.no_build,
                   observation_s=registry["defaults"]["observation_s"], interactive=args.interactive)

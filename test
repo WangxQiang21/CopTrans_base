@@ -3,8 +3,19 @@ set -e -o pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 workspace="$root/ros2_ws"
+run_root=$(realpath -m -- "${COPTRANS_RUN_ROOT:-$root/reports/runs}")
 install_base=$(realpath -m -- "${COPTRANS_INSTALL_BASE:-$workspace/install}")
 source_stamp="$install_base/.coptrans-source.sha256"
+
+if [[ ${1:-} == --history ]]; then
+    shift
+    # Historic CDR messages are decoded locally when the ROS types are installed.
+    if [[ -r /opt/ros/humble/setup.bash && -r $install_base/local_setup.bash ]]; then
+        source /opt/ros/humble/setup.bash
+        source "$install_base/local_setup.bash"
+    fi
+    exec python3 "$root/scripts/test_history/server.py" "$@"
+fi
 
 usage() {
     cat <<'EOF'
@@ -13,11 +24,13 @@ Gazebo + RViz 联合调试
   bash test single port_01                         单车，在 RViz 选择车辆起终点
   bash test double blade_mountain_hard              双车叶片，自动规划并执行
   bash test multi factory_indoor_01/paper_cts        三车，逐辆标车位，再标货物起终点
-  bash test CASE [CASE ...]                         运行论文三车闭环
-  bash test --all                                   顺序运行 12 个论文用例
-  bash test --all --assembly-strategy full          用九组合预规划做集结对照
+  bash test CASE [CASE ...]                         运行指定的论文用例
+  bash test --all                                   顺序运行全部 15 个论文用例
+  bash test --all --task double                     运行 3 个双车叶片论文用例
+  bash test --all --task multi                      运行 12 个三车 CTS 论文用例
   bash test --list-maps                             查看可运行的地图
-  bash test --list-cases                             列出 12 个论文用例
+  bash test --list-cases                             列出论文用例编号
+  bash test --history                               打开本地测试历史工具
 
 直接输入普通地图名时使用三车。在三车命令末尾加 --experiment full_route 可跑预设路线。
 每项仿真都启动 Gazebo 和 RViz。地图布局和起终点的用法见 README.md。
@@ -133,16 +146,61 @@ stamp_release() {
 paper_cases() {
     local source="$root/ros2_ws/src"
     PYTHONPATH="$source/fwis_bringup:$source/ranger_mini_gz${PYTHONPATH:+:$PYTHONPATH}" \
-        python3 - "$source/fwis_bringup/config" <<'PAPER_PY'
+        python3 - "$source/fwis_bringup/config" "${1:-}" <<'PAPER_PY'
 from pathlib import Path
 import sys
 
 from fwis_bringup.cts_cases import load_cases
+from fwis_bringup.experiment_log import read_config
 
-for name, case in load_cases(Path(sys.argv[1])).items():
-    if case["suite"] == "paper":
+directory, task = Path(sys.argv[1]), sys.argv[2]
+if task in ("", "multi"):
+    for name, case in load_cases(directory).items():
+        if case["suite"] == "paper":
+            print(name)
+if task in ("", "double"):
+    for name in read_config(directory / "blade_paper_routes.yaml"):
         print(name)
 PAPER_PY
+}
+
+run_blade() {
+    local scene_or_plan=$1 dry_run=false no_build=false source_digest install_receipt option
+    local source_pkg="$workspace/src/ranger_mini_gz"
+    local -a blade_options=()
+    shift
+    for option in "$@"; do
+        case "$option" in
+            --no-build) no_build=true ;;
+            --dry-run) dry_run=true; blade_options+=("$option") ;;
+            *) blade_options+=("$option") ;;
+        esac
+    done
+    if [[ $dry_run == false ]]; then
+        [[ -n ${DISPLAY:-} || -n ${WAYLAND_DISPLAY:-} ]] || case_error '请在图形桌面终端运行，Gazebo 和 RViz 需要显示环境。'
+        export OPENBLAS_NUM_THREADS=${OPENBLAS_NUM_THREADS:-1} OMP_NUM_THREADS=${OMP_NUM_THREADS:-1}
+        source /opt/ros/humble/setup.bash
+        setup_casadi
+        mkdir -p "$run_root"
+        exec 7>"$run_root/.test.lock"
+        flock -n 7 || case_error '已有联调正在运行，请先结束当前仿真。'
+        source_digest=$(fingerprint)
+        if ! install_receipt=$(matching_release "$source_digest"); then
+            [[ $no_build == false ]] || case_error '源码或安装产物与已验证的 Release 不一致，请去掉 --no-build 后重试。'
+            printf '正在构建当前工作区的 Release。\n'
+            build_release
+            [[ $(fingerprint) == "$source_digest" ]] || case_error '构建期间源码有变化，请重新运行。'
+            install_receipt=$(release_receipt)
+            stamp_release "$source_digest" "${install_receipt%%$'\n'*}"
+        fi
+        source "$install_base/setup.bash"
+        exec 7>&-
+        export COPTRANS_ARCHIVE_BUILD_SHA256="$source_digest"
+        printf '双车运输使用 Hybrid Joint 规划核心和叶片刚体跟踪，源码 %s\n' "${source_digest:0:12}"
+    fi
+    export PYTHONPATH="$source_pkg${PYTHONPATH:+:$PYTHONPATH}"
+    exec python3 -m ranger_mini_gz.blade_experiment --archive "$run_root" \
+        --scene-package-dir "$source_pkg" run --rviz "${blade_options[@]}" -- "$scene_or_plan"
 }
 
 for argument in "$@"; do
@@ -189,36 +247,13 @@ case "${1:-}" in
         case_error '请用 bash test 地图名 或 bash test 用例编号 运行联合调试。运行 bash test --help 查看用法。' ;;
     double)
         shift
-        [[ ${1:-} == blade_* ]] || case_error '请指定双车叶片地图，例如 bash test double blade_mountain_hard。' ;;
+        [[ ${1:-} == blade_* ]] || case_error '请指定双车叶片地图，例如 bash test double blade_mountain_hard。'
+        set -- "$@" --task double ;;
+    --blade-run|--blade-plan)
+        shift
+        [[ -n ${1:-} && $1 != -* ]] || case_error '请指定双车地图，例如 bash test blade_mountain_hard。'
+        run_blade "$@" ;;
 esac
-if [[ ${1:-} == blade_* || ${1:-} == --blade-run || ${1:-} == --blade-plan ]]; then
-    case "${1:-}" in
-        --blade-run|--blade-plan) shift ;;
-    esac
-    [[ -n ${1:-} && $1 != -* ]] || case_error '请指定双车地图，例如 bash test blade_mountain_hard。'
-    [[ -n ${DISPLAY:-} || -n ${WAYLAND_DISPLAY:-} ]] || case_error '请在图形桌面终端运行，Gazebo 和 RViz 需要显示环境。'
-    export OPENBLAS_NUM_THREADS=${OPENBLAS_NUM_THREADS:-1} OMP_NUM_THREADS=${OMP_NUM_THREADS:-1}
-    source /opt/ros/humble/setup.bash
-    setup_casadi
-    mkdir -p "$root/reports/runs"
-    exec 7>"$root/reports/runs/.test.lock"
-    flock -n 7 || case_error '已有联调正在运行，请先结束当前仿真。'
-    source_digest=$(fingerprint)
-    if ! install_receipt=$(matching_release "$source_digest"); then
-        printf '正在构建当前工作区的 Release。\n'
-        build_release
-        [[ $(fingerprint) == "$source_digest" ]] || case_error '构建期间源码有变化，请重新运行。'
-        install_receipt=$(release_receipt)
-        stamp_release "$source_digest" "${install_receipt%%$'\n'*}"
-    fi
-    source "$install_base/setup.bash"
-    exec 7>&-
-    printf '双车运输使用 Hybrid Joint 规划核心和叶片刚体跟踪，源码 %s\n' "${source_digest:0:12}"
-    source_pkg="$root/ros2_ws/src/ranger_mini_gz"
-    export PYTHONPATH="$source_pkg${PYTHONPATH:+:$PYTHONPATH}"
-    exec python3 -m ranger_mini_gz.blade_experiment --archive "$root/reports/runs" \
-        --scene-package-dir "$source_pkg" run --rviz "$@"
-fi
 case "${1:-}" in
     --sim) shift ;;
 esac
@@ -228,7 +263,7 @@ case "${1:-}" in
 esac
 selection=${1:-}
 scene=${selection%%/*}
-if [[ -n $selection && $selection != -* ]] &&
+if [[ -n $selection && $selection != -* && $scene != blade_* ]] &&
    { [[ -n $task ]] || [[ $scene =~ ^[[:alnum:]_-]+$ && -f $root/ros2_ws/src/ranger_mini_gz/scenarios/$scene.yaml ]]; }; then
     shift
     map_options=(--task "${task:-multi}" --scenario "$scene")
@@ -251,7 +286,8 @@ fi
 cases=()
 options=()
 all=false
-task_given=false
+preview=false
+case_task=
 while (($#)) && [[ $1 != -* ]]; do
     cases+=("$1")
     shift
@@ -267,8 +303,16 @@ while (($#)); do
             cases+=("$1")
             ;;
         --case=*) cases+=("${1#--case=}") ;;
-        --task|--task=*) task_given=true; options+=("$1") ;;
-        --no-build|--dry-run) options+=("$1") ;;
+        --task)
+            [[ -n ${2:-} && $2 != -* ]] || case_error '--task 需要车辆配置。'
+            shift
+            case_task=$1
+            ;;
+        --task=*)
+            case_task=${1#--task=}
+            [[ -n $case_task ]] || case_error '--task 需要车辆配置。'
+            ;;
+        --dry-run) preview=true; options+=("$1") ;;
         *) options+=("$1") ;;
     esac
     shift
@@ -280,14 +324,13 @@ for case_id in "${cases[@]}"; do
     [[ -n $case_id ]] || case_error '--case 需要用例编号。'
 done
 if [[ $all == true ]]; then
-    paper_list=$(paper_cases)
+    [[ -z $case_task || $case_task == double || $case_task == multi ]] || case_error '论文批量用例支持 --task double 或 --task multi。'
+    paper_list=$(paper_cases "$case_task")
     mapfile -t cases <<< "$paper_list"
 fi
 if ((${#cases[@]})); then
-    if [[ $task_given == false ]]; then
-        options=(--task multi "${options[@]}")
-    fi
     if ((${#cases[@]} > 1)); then
+        if [[ -n $case_task ]]; then options=(--task "$case_task" "${options[@]}"); fi
         # Validate the whole selection before opening a graphical session.
         declare -A checked
         for case_id in "${cases[@]}"; do
@@ -298,10 +341,15 @@ if ((${#cases[@]})); then
             bash "$root/test" "${options[@]}" --case "$case_id" --dry-run > /dev/null
         done
         status=0
+        export COPTRANS_BATCH_ID="${COPTRANS_BATCH_ID:-batch_$(date +%Y%m%d_%H%M%S)_${BASHPID}}"
         trap 'exit 130' INT
         trap 'exit 143' TERM
         for case_id in "${cases[@]}"; do
-            printf '运行用例 %s\n' "$case_id" >&2
+            if [[ $preview == true ]]; then
+                printf '%s\n' '---'
+            else
+                printf '运行用例 %s\n' "$case_id" >&2
+            fi
             bash "$root/test" "${options[@]}" --case "$case_id" || {
                 code=$?
                 if ((code == 130 || code == 143)); then
@@ -313,11 +361,16 @@ if ((${#cases[@]})); then
         done
         exit "$status"
     fi
-    options+=(--case "${cases[0]}")
+    if [[ ${cases[0]} == blade_* ]]; then
+        [[ -z $case_task || $case_task == double ]] || case_error '双车叶片用例需要 --task double。'
+        run_blade "${cases[0]}" "${options[@]}"
+    fi
+    options=(--task "${case_task:-multi}" "${options[@]}" --case "${cases[0]}")
+elif [[ -n $case_task ]]; then
+    options=(--task "$case_task" "${options[@]}")
 fi
 set -- "${options[@]}"
 temporary=$(mktemp "${TMPDIR:-/tmp}/coptrans-test.XXXXXXXX")
-run_root=$(realpath -m -- "$root/reports/runs")
 archive_tool="$workspace/src/fwis_bringup/fwis_bringup/experiment_log.py"
 archive_dir=
 spool_root=
@@ -411,6 +464,20 @@ mkdir -p -- "$run_dir"/{metrics,trajectories,screenshots,ros}
     printf '\n'
 } >"$run_dir/command.txt"
 cp -- "$temporary" "$run_dir/resolved_config.yaml"
+{
+    if git -C "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        printf 'git_commit='
+        git -C "$root" rev-parse HEAD
+        printf 'git_branch='
+        git -C "$root" branch --show-current
+        if [[ -n $(git -C "$root" status --porcelain) ]]; then
+            printf 'git_dirty=true\n'
+        else
+            printf 'git_dirty=false\n'
+        fi
+    fi
+    printf 'machine_arch=%s\n' "$(uname -m)"
+} >"$run_dir/environment.txt"
 python3 "$archive_tool" collect "$run_dir" "$archive_dir"
 printf 'Experiment ID %s\n' "${archive_dir##*/}"
 printf 'Experiment mode %s\n' "${config[5]}"
@@ -461,16 +528,8 @@ setup_casadi
 {
     printf 'ROS_DISTRO=%s\nROS_DOMAIN_ID=%s\nROS_LOCALHOST_ONLY=%s\nGZ_PARTITION=%s\nGZ_IP=%s\n' \
         "$ROS_DISTRO" "$ROS_DOMAIN_ID" "$ROS_LOCALHOST_ONLY" "$GZ_PARTITION" "$GZ_IP"
-    printf 'git_commit='
-    git -C "$root" rev-parse HEAD
-    git_state=$(git -C "$root" status --porcelain)
-    if [[ -n $git_state ]]; then
-        printf 'git_dirty=true\n'
-    else
-        printf 'git_dirty=false\n'
-    fi
     printf 'gazebo_sim=%s\n' "$gazebo_version"
-} >"$run_dir/environment.txt"
+} >>"$run_dir/environment.txt"
 python3 "$archive_tool" collect "$run_dir" "$archive_dir"
 python3 - "$run_dir" <<'PY'
 import json

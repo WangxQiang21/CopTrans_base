@@ -1,10 +1,14 @@
 #include "fwis_hybrid_joint/model.hpp"
+#include "clock.hpp"
 #include "seed_geometry.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
+#include <tuple>
 
 namespace fwis_hybrid_joint {
 namespace {
@@ -19,8 +23,24 @@ struct I {
   I(double x) : l(x), h(x) {}
   I(double a, double b) : l(a), h(b) {}
 };
-double down(double x) {return std::nextafter(x,-inf);}
-double up(double x) {return std::nextafter(x,inf);}
+template<bool upward>
+double round_out(double x) {
+  constexpr double destination=upward?inf:-inf;
+  if constexpr (std::numeric_limits<double>::is_iec559 && sizeof(double)==sizeof(std::uint64_t)) {
+    if(x==0.)return upward?std::numeric_limits<double>::denorm_min():-std::numeric_limits<double>::denorm_min();
+    if(x==destination || std::isnan(x))return x;
+    std::uint64_t bits;
+    std::memcpy(&bits,&x,sizeof(bits));
+    if((x>0.)==upward)++bits;
+    else --bits;
+    std::memcpy(&x,&bits,sizeof(x));
+    return x;
+  } else {
+    return std::nextafter(x,destination);
+  }
+}
+double down(double x) {return round_out<false>(x);}
+double up(double x) {return round_out<true>(x);}
 I operator+(I a,I b) {return {down(a.l+b.l),up(a.h+b.h)};}
 I operator-(I a,I b) {return {down(a.l-b.h),up(a.h-b.l)};}
 I operator*(I a,I b) {
@@ -98,6 +118,11 @@ I hull(const Poly &p,int degree,double a,double b) {
 }
 template<int Order=4>
 Jet polynomial(const Quintic &coeff,double a,double b) {
+  if(std::all_of(coeff.begin()+1,coeff.end(),[&](double x){return x==coeff.front();})){
+    Jet result;
+    result.c[0]=I(coeff.front());
+    return result;
+  }
   Poly p; for (int i=0;i!=6;++i) p[i]=I(coeff[i]);
   Jet result;
   for (int k=0;k<=Order;++k) {
@@ -135,6 +160,20 @@ I progress_at(double u,double ramp) {
 }
 GridIK inverse_clock(double station,double ramp) {
   if (station<=0 || station>=1) return {station,station};
+  if (ramp>0) {
+    const I peak=I(1)/(I(1)-I(ramp));
+    const I slope=ramp<.125?I(.875)*peak+I(.125)/(I(1)-I(.125)):peak;
+    const I linear=I(.5)+(I(station)-I(.5))/slope;
+    const double edge=std::max(.125,ramp);
+    if (linear.l>=edge && linear.h<=1-edge) return {linear.l,linear.h};
+  }
+  // Use the fast double evaluator only to propose a bracket. Outward-
+  // rounded evaluations at both endpoints must prove that it contains
+  // the inverse before the certificate uses it.
+  const double guess=hybrid_clock::inverse(station,ramp);
+  constexpr double padding=4.e-12;
+  const double lo=std::max(0.,guess-padding),hi=std::min(1.,guess+padding);
+  if(progress_at(lo,ramp).h<station && progress_at(hi,ramp).l>station)return {lo,hi};
   // Two one-sided searches preserve the bracket even if the function
   // evaluation contains the target due to floating-point rounding. Share
   // the enclosure whenever the bisections evaluate the same midpoint.
@@ -546,6 +585,37 @@ bool finite_coeff(const Quintic &p) {
 bool constant(const Quintic &p) {
   return std::all_of(p.begin()+1,p.end(),[&](double x){return x==p.front();});
 }
+
+SeedGeometry::TimingProof audit_intervals(const Request& r,const FormationCollision& map,
+    const Phase& ph,Clock::time_point deadline,const Cancel& cancel,bool spatial_proof,bool bound) {
+  // A previously swept, structurally checked stationary phase has no
+  // velocity, acceleration, jerk or steering-rate interval to subdivide.
+  if(spatial_proof && ph.kind!=Kind::Motion)return {{true,"CERTIFIED"},ph.duration};
+  double ratio=0.;
+  IntervalAudit audit{r,ph,map,deadline,cancel,0,spatial_proof,bound?&ratio:nullptr};
+  const auto count=ph.pieces.size();
+  auto left=inverse_clock(0.,ph.cruise_ramp_fraction);
+  for(std::size_t j=0;j<count;++j){
+    const auto right=inverse_clock(double(j+1)/count,ph.cruise_ramp_fraction);
+    if(!audit.visit(j,0,1,left[0],right[1],0))return {std::move(audit.result),0.};
+    left=right;
+  }
+  return {{true,"CERTIFIED"},ph.kind==Kind::Motion?
+    std::max(r.limits.min_motion_duration,ph.duration*ratio):ph.duration};
+}
+
+std::string phase_shape_key(const Phase& phase) {
+  std::string key;
+  auto append=[&](const auto& array){
+    key.append(reinterpret_cast<const char*>(array.data()),sizeof(array[0])*array.size());
+  };
+  key.push_back(static_cast<char>(phase.kind)); key.push_back(static_cast<char>(phase.mode));
+  if(phase.kind==Kind::Motion && phase.mode!=Mode::S)append(phase.gear);
+  if(phase.kind!=Kind::Motion || phase.mode!=Mode::A)append(phase.heading0);
+  if(phase.kind==Kind::Motion && phase.mode==Mode::S)append(phase.heading1);
+  for(const auto& p:phase.pieces){append(p.x);append(p.y);append(p.yaw);}
+  return key;
+}
 } // namespace
 
 static Audit check_plan(const Request& r,const Plan& plan,const CargoPolygon& polygon,
@@ -651,18 +721,11 @@ static Audit check_plan(const Request& r,const Plan& plan,const CargoPolygon& po
           return {false,"UNNECESSARY_INTERNAL_A_STOP",idx};
         prepare=0; last_motion=end; last_gear=ph.gear; have_motion=true;
       }
-      double ratio=0.;
-      IntervalAudit audit{r,ph,map,deadline,cancel,idx,geometry!=nullptr,duration_bounds?&ratio:nullptr};
-      const auto count=ph.pieces.size();
-      auto left=inverse_clock(0.,ph.cruise_ramp_fraction);
-      for(std::size_t j=0;j<count;++j) {
-        const auto right=inverse_clock(double(j+1)/count,ph.cruise_ramp_fraction);
-        if (!audit.visit(j,0,1,left[0],right[1],0)) return audit.result;
-        left=right;
-      }
+      auto proof=geometry?geometry->check_timing(r,ph,deadline,cancel):
+        audit_intervals(r,map,ph,deadline,cancel,false,duration_bounds!=nullptr);
+      if(!proof.audit.executable){proof.audit.phase=idx;return proof.audit;}
       prev_end=end;
-      if(duration_bounds)(*duration_bounds)[idx]=ph.kind==Kind::Motion?
-        std::max(l.min_motion_duration,ph.duration*ratio):ph.duration;
+      if(duration_bounds)(*duration_bounds)[idx]=proof.duration_bound;
     }
     return {true,"CERTIFIED"};
   } catch(const std::exception &e) {return {false,e.what()};}
@@ -680,32 +743,65 @@ Audit SeedGeometry::sweep(const Phase& phase,Clock::time_point deadline,const Ca
     if(!finite_coeff(p.x) || !finite_coeff(p.y) || !finite_coeff(p.yaw))return {false,"NONFINITE_COEFFICIENT"};
   // Exact, request-local key. The two clocks may differ arbitrarily as long as
   // they traverse the same complete station interval. S includes winding.
-  std::string key;
-  auto append=[&](const auto& array){
-    key.append(reinterpret_cast<const char*>(array.data()),sizeof(array[0])*array.size());
-  };
-  key.push_back(static_cast<char>(phase.kind)); key.push_back(static_cast<char>(phase.mode));
-  if(phase.kind==Kind::Motion && phase.mode!=Mode::S)append(phase.gear);
-  if(phase.kind!=Kind::Motion || phase.mode!=Mode::A)append(phase.heading0);
-  if(phase.kind==Kind::Motion && phase.mode==Mode::S)append(phase.heading1);
-  for(const auto& p:phase.pieces){append(p.x);append(p.y);append(p.yaw);}
+  auto key=phase_shape_key(phase);
   const auto found=phases_.find(key);
   if(found!=phases_.end()){++hits_;return found->second;}
   ++sweeps_;
   Audit result{true,"CERTIFIED"};
   try {
-    for(std::size_t j=0;j<phase.pieces.size() && result.executable;++j)
+    const auto count=phase.pieces.size();
+    if(count>1 && phase.kind==Kind::Motion && phase.mode!=Mode::S){
+      // The mount headings for A/O are independent of the global clock and
+      // the number of equal station spans. A span's local proof is reusable.
+      Phase span;
+      span.mode=phase.mode;
+      span.gear=phase.gear;
+      span.heading0=phase.heading0;
+      span.pieces.resize(1);
+      for(std::size_t j=0;j<count && result.executable;++j){
+        span.pieces.front()=phase.pieces[j];
+        result=sweep(span,deadline,cancel);
+        if(!result.executable){result.u0=(j+result.u0)/count;result.u1=(j+result.u1)/count;}
+      }
+    }else for(std::size_t j=0;j<count && result.executable;++j)
       result=sweep_piece(request_,map_,phase,j,0.,1.,0,deadline,cancel);
   }catch(const std::exception& e){result={false,e.what()};}
   if(result.reason!="CERTIFICATION_BUDGET")phases_.emplace(std::move(key),result);
   return result;
 }
 
+SeedGeometry::TimingProof SeedGeometry::check_timing(const Request& r,const Phase& phase,
+    Clock::time_point deadline,const Cancel& cancel) {
+  const auto limits=[](const Limits& l){
+    return std::tie(l.radius,l.speed,l.acceleration,l.jerk,l.lateral_acceleration,
+      l.spin_speed,l.spin_acceleration,l.spin_jerk,l.yaw_rate,l.yaw_acceleration,l.yaw_jerk,
+      l.wheelbase,l.track,l.wheel_speed,l.steer_angle,l.steer_rate,l.steer_acceleration,
+      l.min_motion_duration,l.cargo_center_speed,l.high_steer_angle,l.high_steer_speed);
+  };
+  // Local fits can change the task cap or the boundaries while retaining
+  // exactly the same dynamics. Do not reuse proofs across limit changes.
+  if(r.vehicles!=request_.vehicles || r.cargo!=request_.cargo || limits(r.limits)!=limits(request_.limits))
+    return audit_intervals(r,map_,phase,deadline,cancel,true,true);
+  auto key=phase_shape_key(phase);
+  for(const auto* value:{&phase.duration,&phase.cruise_ramp_fraction})
+    key.append(reinterpret_cast<const char*>(value),sizeof(*value));
+  auto existing=timing_.find(key);
+  if(existing!=timing_.end())return existing->second;
+  auto proof=audit_intervals(r,map_,phase,deadline,cancel,true,true);
+  if(proof.audit.reason!="CERTIFICATION_BUDGET")timing_.emplace(std::move(key),proof);
+  return proof;
+}
+
 Audit SeedGeometry::check(const Request& r,const Plan& plan,Clock::time_point deadline,
                          const Cancel& cancel,std::vector<double>* bounds) {
+  const auto same_outline=[](const CargoPolygon& a,const CargoPolygon& b){
+    return std::equal(a.begin(),a.end(),b.begin(),b.end(),
+                      [](auto u,auto v){return u.x==v.x && u.y==v.y;});
+  };
   if(r.grid!=request_.grid || r.cargo!=request_.cargo || r.vehicles!=request_.vehicles ||
-     !std::equal(r.cargo_polygon.begin(),r.cargo_polygon.end(),request_.cargo_polygon.begin(),
-                 request_.cargo_polygon.end(),[](auto a,auto b){return a.x==b.x && a.y==b.y;}) ||
+     !same_outline(r.cargo_polygon,request_.cargo_polygon) ||
+     !same_outline(r.replay_cargo_polygon,request_.replay_cargo_polygon) ||
+     r.replay_cargo_padding!=request_.replay_cargo_padding ||
      r.limits.radius!=request_.limits.radius || r.limits.steer_angle!=request_.limits.steer_angle ||
      r.limits.wheelbase!=request_.limits.wheelbase || r.limits.track!=request_.limits.track)
     throw std::invalid_argument("seed geometry belongs to a different layout or map");

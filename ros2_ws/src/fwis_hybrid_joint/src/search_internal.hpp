@@ -33,6 +33,6 @@ void align_terminal(const Request&,const Run&,Result&);
 class ActionCandidates;
 void plan_formation_actions(const Request&,const std::vector<std::array<double,4>>& obstacles,
                             const Run&,ActionCandidates&,Result&);
-void refine_formation_actions(const Request&,const std::vector<std::array<double,4>>& obstacles,
-                              const Run&,const Plan&,ActionCandidates&);
+double refine_formation_actions(const Request&,const std::vector<std::array<double,4>>& obstacles,
+                                const Run&,Plan,ActionCandidates&);
 }

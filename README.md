@@ -11,34 +11,46 @@ cd /home/wq/Whut/CopTrans_base
 | 手动测试单车 | `bash test single port_01` | 在 RViz 标注车的起点和终点，预览后执行 |
 | 测试双车叶片 | `bash test double blade_mountain_hard` | 自动规划并执行预设路线 |
 | 手动测试三车 | `bash test multi factory_indoor_01/paper_cts` | 逐辆标注车位，再标注货物的起点和终点 |
+| 浏览本地测试历史 | `bash test --history` | 查看历史、回放车辆并比较论文用例 |
 | 查看地图 | `bash test --list-maps` | 列出场景名及三车集结布局 |
 | 跑一条论文路线 | `bash test INDOOR_S2_E` | 三车自动集结、运输 |
-| 跑全部论文路线 | `bash test --all` | 12 条三车闭环依次运行 |
+| 跑全部论文用例 | `bash test --all` | 12 个三车 CTS 和 3 个双车叶片用例依次联调 |
 
 单车、双车和三车共用当前工作区的 `hybrid_joint` C++ 规划核心。双车地图提供叶片轮廓、挂点和道路约束，执行时使用叶片刚体跟踪适配器。单车和三车使用 C++ 跟踪器和 `standard` 速度档。脚本核对源码与 Release 构建产物，有变更时自动构建。双车归档中的 `shared_core_used` 记录最终轨迹是否由共享核心认证和定时。
 
 三车运输默认在车货状态空间扩展 A/O/S 动作，状态保留三个挂点对应的车身朝向和轮端衔接条件。地图代价用于排序，每条实际动作入队前检查车货连续扫掠。到达目标后合并可连续的动作并定时，整轨通过原约束认证后才提交。日志 `timing_trace.jsonl` 的 `first_certified_s` 是首条认证轨迹的规划墙钟，`policy_reason` 的 `ACTION_LATTICE` 与 `ACTION_LATTICE_REFINED` 分别表示直接定时和连续精修的动作链。`action_search` 记录动作搜索展开和扫掠次数。搜索和整轨排序都计入模式切换代价，实际 Prepare 仍按轮端准备条件定时。[切换优化与闭环对照](reports/experiments/2026-12-02/action-search-rewrite/comparison.md) · [重构前的联调基线](reports/experiments/2026-12-02/action-search-comparison/comparison.md)
 
-## 1. 跑 12 个论文用例
+历史工作台默认读取 `reports/runs`。启动后打开 [本地历史页面](http://127.0.0.1:8765/)。自定义目录、填写优化项目和回放采样的用法见 [本地测试历史说明](scripts/test_history/README.md)。
 
-每个编号固定了**地图、货物起终位置及朝向**。正反向用例交换完整位姿。选择编号后会自动运行，RViz 可用来观察轨迹和货物包络。
+## 1. 跑 15 个论文用例
+
+每个编号固定了**地图、货物起终位置及朝向**。三车正反向用例交换完整位姿。双车从已挂载状态按场景预设路线运行。选择编号后会自动启动 Gazebo 和 RViz。
 
 | 地图 | 到共同终点 E | 从 E 返回 |
 | --- | --- | --- |
 | 室内仓库 `factory_indoor_01 / paper_cts` | `INDOOR_S1_E`、`INDOOR_S2_E`、`INDOOR_S3_E` | `INDOOR_E_S1`、`INDOOR_E_S2`、`INDOOR_E_S3` |
 | 室外装卸场 `paper_yard / paper_cts` | `YARD_S1_E`、`YARD_S2_E`、`YARD_S3_E` | `YARD_E_S1`、`YARD_E_S2`、`YARD_E_S3` |
 
+| 双车叶片地图 | 用例编号 |
+| --- | --- |
+| 山区收窄版 | `blade_mountain_hard` |
+| 直角街巷收窄版 | `blade_right_angle_hard` |
+| 环岛收窄版 | `blade_roundabout_hard` |
+
 ```bash
 bash test --list-cases
 bash test INDOOR_S2_E
-bash test INDOOR_S2_E YARD_E_S2
+bash test blade_mountain_hard
+bash test INDOOR_S2_E blade_mountain_hard
 bash test --all
+bash test --all --task double
+bash test --all --task multi
 bash test --case YARD_S1_E --dock-assignment 1,3,2
 ```
 
 `--case` 可重复，效果等同于列出多个编号。三车默认使用楔形编队，也可写 `--formation wedge`。`--dock-assignment 1,3,2` 依次指定 robot1、robot2、robot3 的挂点。论文起终点坐标见用例配置，其中航向用**度**。[论文用例配置](ros2_ws/src/fwis_bringup/config/cts_paper_routes.yaml)
 
-默认使用 `lazy` 集结策略，先求一组挂点的三条路径，有冲突或明显绕行时才补搜。`bash test --all --assembly-strategy full` 可使用先求九组车辆—挂点组合的对照策略。两种策略都启动 Gazebo 和 RViz，并使用调速、停车占位和车间连续扫掠认证。
+默认使用 `lazy` 集结策略，先求一组挂点的三条路径，有冲突或明显绕行时才补搜。`bash test --all --task multi --assembly-strategy full` 可使用先求九组车辆—挂点组合的对照策略。两种策略都启动 Gazebo 和 RViz，并使用调速、停车占位和车间连续扫掠认证。
 
 一次调用 C++ 集结模块即可完成挂点组合搜索、单车路径候选生成、占位绕行、车间调速和连续碰撞认证。Python 提供场景输入和 ROS 交互。`result.yaml` 的 `assembly_elapsed_s` 是集结规划墙钟时间，`assembly_native_search_s` 是 C++ 内的搜索时间，`assembly_duration_s` 是已选轨迹的计划时长。实际挂接耗时以 Gazebo 中共同执行时刻到三车都停靠的记录为准。
 

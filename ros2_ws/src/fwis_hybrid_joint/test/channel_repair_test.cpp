@@ -45,6 +45,9 @@ TEST(ChannelRepair, ForwardJacobianMatchesResidualDifferences)
   const auto current = g.jets(g.controls(initial));
   const auto zero = g.controls(Eigen::VectorXd::Zero(initial.size()));
   Eigen::VectorXd actual(g.rows()), local(g.rows()), plus(g.rows()), minus(g.rows());
+  std::vector<std::uint8_t> active(g.rows(),1);
+  g.residual(current, nullptr, local, nullptr, &active);
+  EXPECT_NE(active.end(), std::find(active.begin(), active.end(), 0));
   constexpr double step = 1.e-6;
   bool shortened = false;
   for (int variable = 0; variable < initial.size(); ++variable) {
@@ -52,7 +55,7 @@ TEST(ChannelRepair, ForwardJacobianMatchesResidualDifferences)
     auto derivative = g.jets(g.controls(unit) - zero);
     g.residual(current, &derivative, actual);
     const auto support = g.support(derivative);
-    g.residual(current, &derivative, local, &support);
+    g.residual(current, &derivative, local, &support, &active);
     EXPECT_TRUE((local.array() == actual.array()).all()) << "direction " << variable;
     shortened = shortened || support.end - support.begin < samples;
     g.residual(g.jets(g.controls(initial + step * unit)), nullptr, plus);

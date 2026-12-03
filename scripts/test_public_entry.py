@@ -67,6 +67,26 @@ def test_dense_indoor_layout_can_be_run_from_the_map_list():
     assert config["gazebo_gui"] and config["rviz_gui"]
 
 
+def test_paper_batch_dispatches_all_cases_to_joint_simulation(tmp_path):
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    launcher = ["bash", str(root / "test")]
+    expected = subprocess.check_output([*launcher, "--list-cases"], cwd=root, text=True).splitlines()
+    blades = ["blade_mountain_hard", "blade_right_angle_hard", "blade_roundabout_hard"]
+    assert len(expected) == len(set(expected)) == 15
+    assert expected[-3:] == blades
+    archive = tmp_path / "runs"
+    environment = dict(os.environ, COPTRANS_RUN_ROOT=str(archive), DISPLAY="", WAYLAND_DISPLAY="")
+    result = subprocess.run([*launcher, "--all", "--dry-run"], cwd=root, env=environment,
+                            check=True, capture_output=True, text=True)
+    configs = list(yaml.safe_load_all(result.stdout))
+    assert [config.get("cts_case") or config["scenario"] for config in configs] == expected
+    assert [config["task"] for config in configs] == ["multi"]*12 + ["double"]*3
+    assert all(config["gazebo_gui"] and config["rviz_gui"] for config in configs)
+    assert not archive.exists()
+
+
 @pytest.mark.parametrize("merged", [False, True])
 def test_installed_fingerprint_detects_replaced_or_missing_planner(tmp_path, merged):
     for package, names in RUNTIME_ARTIFACTS.items():

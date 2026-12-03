@@ -39,10 +39,12 @@ class GateWitnesses
 {
 public:
   GateWitnesses(const std::vector<RouteGate> & gates, Clock::time_point deadline,
-    const Cancel & cancel) : gates_(gates), deadline_(deadline), cancel_(cancel) {}
+    const Cancel & cancel, std::size_t next) :
+    gates_(gates), deadline_(deadline), cancel_(cancel), next_(next) {}
 
   bool reached() const {return next_ == gates_.size();}
   bool expired() const {return expired_;}
+  std::size_t next() const {return next_;}
 
   void visit(const Quintic & x, const Quintic & y, double guard, unsigned depth = 0)
   {
@@ -89,26 +91,35 @@ private:
 };
 }  // namespace
 
-bool route_satisfied(const std::vector<RouteGate> & gates, const Plan & plan,
-  Clock::time_point deadline, const Cancel & cancel)
+std::size_t advance_route(const std::vector<RouteGate> & gates, std::size_t next,
+  const Phase & phase, Clock::time_point deadline, const Cancel & cancel)
 {
-  if (gates.empty()) {return true;}
-  if (!std::all_of(gates.begin(), gates.end(), valid_route_gate)) {return false;}
-  GateWitnesses search(gates, deadline, cancel);
-  for (const auto & phase : plan.phases) {
-    for (const auto & piece : phase.pieces) {
+  if (next>=gates.size())return gates.size();
+  GateWitnesses search(gates, deadline, cancel, next);
+  for (const auto & piece : phase.pieces) {
       double scale = 1.;
       for (const auto & coord : {piece.x, piece.y}) {
         for (double value : coord) {
-          if (!std::isfinite(value)) {return false;}
+          if (!std::isfinite(value)) {return next;}
           scale = std::max(scale, std::abs(value));
         }
       }
       search.visit(piece.x, piece.y, 512. * std::numeric_limits<double>::epsilon() * scale);
-      if (search.expired()) {return false;}
-      if (search.reached()) {return true;}
-    }
+      if (search.expired()) {return next;}
+      if (search.reached()) {break;}
   }
-  return false;
+  return search.next();
+}
+
+bool route_satisfied(const std::vector<RouteGate> & gates, const Plan & plan,
+  Clock::time_point deadline, const Cancel & cancel)
+{
+  if (!std::all_of(gates.begin(), gates.end(), valid_route_gate)) {return false;}
+  std::size_t next=0;
+  for (const auto & phase : plan.phases) {
+    next=advance_route(gates,next,phase,deadline,cancel);
+    if (next==gates.size()) return true;
+  }
+  return gates.empty();
 }
 }  // namespace fwis_hybrid_joint

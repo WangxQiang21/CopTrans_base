@@ -80,11 +80,14 @@ TEST(HybridCertificate, ClockTrialsReuseOnlyIdenticalGeometryAndStillEnforceDyna
   std::vector<double> bounds;
   ASSERT_TRUE(geom.check(r,plan,end,{},&bounds).executable);
   ASSERT_EQ(bounds.size(),1u);
+  auto slow=r;slow.limits.speed=.05;
+  EXPECT_FALSE(geom.check(slow,plan,end,{}).executable);
+  EXPECT_TRUE(geom.check(r,plan,end,{}).executable);
   plan.phases[0].duration=bounds[0]*1.00001;
   EXPECT_TRUE(h::certify(r,plan,end).executable);
   plan.phases[0].duration=1.;plan.phases[0].cruise_ramp_fraction=.125;
   EXPECT_FALSE(geom.check(r,plan,end,{}).executable);
-  EXPECT_EQ(geom.sweeps(),1u);EXPECT_EQ(geom.hits(),1u);
+  EXPECT_EQ(geom.sweeps(),1u);EXPECT_EQ(geom.hits(),3u);
   plan.phases[0].pieces[0].x[2]-=.1;
   EXPECT_TRUE(geom.sweep(plan.phases[0],end,{}).executable);
   EXPECT_EQ(geom.sweeps(),2u);

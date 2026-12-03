@@ -31,7 +31,7 @@ import yaml
 
 from fwis_bringup.experiment_log import collect
 from fwis_bringup.cts_cases import cargo_reference
-from fwis_bringup.experiment_telemetry import ControllerLog, TREND_S
+from fwis_bringup.experiment_telemetry import ControllerLog
 from fwis_bringup.formation_route import PERMIT_TOPIC, fit_reference, make_routes, pose_matches, pose_tuple
 from fwis_bringup.interactive_formation import FormationPlacement, endpoint_markers
 from fwis_bringup.run_metrics import RunMetrics
@@ -139,7 +139,7 @@ class RunExperiment(Node):
         self.trace_events = []
         self.traced_twist = set()
         self.metrics = RunMetrics(self.directory, self.scene, self.task,
-                                  motion_log_period=TREND_S if self.archive else 0.)
+                                  motion_log_period=1. / self.config.get("replay_hz", 10.) if self.archive else 0.)
         if self.config.get("assembly"):
             from fwis_bringup.assembly_execution import AssemblyExecution
             self.assembly = AssemblyExecution(self, (map_metadata, cells))

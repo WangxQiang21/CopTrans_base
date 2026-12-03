@@ -64,6 +64,9 @@ struct Request {
   double task_duration_cap{300.0};
   bool align_terminal_chassis{false};
   CargoPolygon cargo_polygon; // optional exact outline in the formation frame
+  std::vector<std::array<double,4>> ordered_reference_gates;
+  CargoPolygon replay_cargo_polygon; // additionally swept with a map-aligned square reserve
+  double replay_cargo_padding{};
 };
 struct Plan { std::vector<Phase> phases; };
 struct Body {

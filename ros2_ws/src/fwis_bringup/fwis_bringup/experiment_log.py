@@ -23,6 +23,12 @@ SCHEMA = 1
 ID_PATTERN = re.compile(r"\d{8}_\d{6}_[A-Za-z0-9_-]+\Z")
 
 
+def development_fields():
+    fields = {"batch_id": "COPTRANS_BATCH_ID", "optimization_title": "COPTRANS_OPTIMIZATION_TITLE",
+              "optimization_summary": "COPTRANS_OPTIMIZATION_SUMMARY"}
+    return {key: os.environ[var] for key, var in fields.items() if os.environ.get(var)}
+
+
 def read_config(path):
     text = path.read_text()
     # PyYAML's YAML 1.1 resolver treats JSON exponents such as 1e-05 as strings.
@@ -172,6 +178,16 @@ def collect(spool, destination, *, final=False):
                 "retest_of": config.get("retest_of"),
                 "git_commit": environment.get("git_commit"), "git_dirty": environment.get("git_dirty"),
                 "omitted_by_budget": omissions}
+    manifest.update({key: initial[key] for key in ("batch_id", "optimization_title", "optimization_summary")
+                     if key in initial})
+    manifest.update(development_fields(), branch=environment.get("git_branch") or None,
+                    task=config.get("task"), case_id=config.get("cts_case"),
+                    test_type="closed_loop", speed_profile=config.get("speed_profile"),
+                    controller_backend=config.get("controller_backend"), replay_hz=config.get("replay_hz"),
+                    build_sha256=environment.get("coptrans_source_sha256"),
+                    machine_info={"architecture": environment.get("machine_arch"),
+                                  "gazebo_sim": environment.get("gazebo_sim")},
+                    command_file="command.txt")
     if result:
         manifest["finished_at"] = initial.get("finished_at") or datetime.now().astimezone().isoformat()
     content = json.dumps(manifest, indent=2, ensure_ascii=False, allow_nan=False) + "\n"

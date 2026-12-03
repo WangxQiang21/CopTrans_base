@@ -509,6 +509,7 @@ Value run(const Value& input) {
   if (operation=="check_footprint") return check_footprint(r,polygon,input);
   r.cargo_polygon=polygon;
   const auto gates=route_gates(input["request"]["ordered_reference_gates"]);
+  r.ordered_reference_gates=gates;
   const double budget=input["budget_s"].asDouble();
   auto deadline=begin+std::chrono::duration_cast<hj::Clock::duration>(std::chrono::duration<double>(budget));
   Value out;
@@ -531,12 +532,10 @@ Value run(const Value& input) {
       input.isMember("plan") || (input.isMember("motion") && operation!="retime_geometry"))
     throw std::invalid_argument("unrecognized or non-blind solve");
   hj::SolveOptions options;
-  if (!gates.empty())
-    options.accept_route=[&gates](const auto& trajectory,auto until,const auto& cancelled){
-      return hj::route_satisfied(gates,trajectory,until,cancelled);
-    };
   const auto& opt=input["options"];
   if (opt.isObject()) {
+    r.replay_cargo_polygon=cargo_polygon(opt["replay_cargo_polygon"]);
+    r.replay_cargo_padding=opt.get("replay_cargo_padding",0.).asDouble();
     for (char c:opt["sequence"].asString()) options.initial_sequence.push_back(mode(c));
     options.enable_edits=opt.get("enable_edits",options.enable_edits).asBool();
     options.movable_switches=opt.get("movable_switches",options.movable_switches).asBool();

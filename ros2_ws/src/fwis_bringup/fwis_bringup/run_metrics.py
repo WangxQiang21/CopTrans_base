@@ -18,6 +18,7 @@ class RunMetrics:
         self.motion = (directory / "metrics" / "motion.jsonl").open("w", buffering=1)
         self.motion_log_period = motion_log_period
         self.last_logged_stamp = -float("inf")
+        self.next_motion_stamp = None
         self.reset()
 
     def reset(self):
@@ -69,11 +70,18 @@ class RunMetrics:
             if len(commands) == len(indices):
                 self.twist_separation = max(self.twist_separation, *(
                     abs(a[0] - b[0]) for a, b in combinations(commands.values(), 2)))
-        if stamp < self.last_logged_stamp or stamp - self.last_logged_stamp >= self.motion_log_period - 1e-9:
+        if self.next_motion_stamp is None or stamp < self.last_logged_stamp:
+            self.next_motion_stamp = stamp
+        if stamp >= self.next_motion_stamp - 1e-9:
             if measured is not None:
                 row.update(odom_twist=measured, mode_feedback=modes)
             self.motion.write(json.dumps(row, allow_nan=False) + "\n")
             self.last_logged_stamp = stamp
+            if self.motion_log_period:
+                intervals = int((stamp - self.next_motion_stamp + 1e-9) / self.motion_log_period) + 1
+                self.next_motion_stamp += intervals * self.motion_log_period
+            else:
+                self.next_motion_stamp = stamp
         self.samples += 1
         return reference
 

@@ -1,4 +1,5 @@
 #include "fwis_hybrid_joint/model.hpp"
+#include "fwis_hybrid_joint/route.hpp"
 #include "nlp_api.h"
 #include "clock.hpp"
 #include "channel_spline.hpp"
@@ -991,11 +992,17 @@ Result solve_route(const Request& r,Clock::time_point deadline,const Cancel& can
                    SolvePass pass){
   const auto begin=Clock::now();Run run{deadline,cancel};Result result;
   auto elapsed=[&](){return std::chrono::duration<double>(Clock::now()-begin).count();};
-  auto route_accepted=[&](const Plan& plan){return !opts.accept_route || opts.accept_route(plan,deadline,cancel);};
+  auto route_accepted=[&](const Plan& plan){
+    return route_satisfied(r.ordered_reference_gates,plan,deadline,cancel) &&
+           (!opts.accept_route || opts.accept_route(plan,deadline,cancel));
+  };
   const auto n=r.vehicles.size();
   if(!r.grid || n<1 || n>Headings{}.size() || (n>1 && !r.cargo) ||
      (n==1 && (r.cargo || !r.cargo_polygon.empty())) || !(r.task_duration_cap>=.1) ||
      opts.initial_sequence.size()>HJ_MAX_PHASES){result.status="INVALID_REQUEST";result.reason="invalid map, formation, time cap or sequence";return result;}
+  if(!std::all_of(r.ordered_reference_gates.begin(),r.ordered_reference_gates.end(),valid_route_gate)){
+    result.status="INVALID_REQUEST";result.reason="INVALID_REFERENCE_GATE";return result;
+  }
   if((!opts.reference_seed_yaw.empty() && opts.reference_seed_yaw.size()!=opts.reference_seed.size()) ||
      std::any_of(opts.reference_seed.begin(),opts.reference_seed.end(),[](Point p){return !std::isfinite(p.x)||!std::isfinite(p.y);}) ||
      std::any_of(opts.reference_seed_yaw.begin(),opts.reference_seed_yaw.end(),[](double angle){return !std::isfinite(angle);})){
@@ -1029,8 +1036,10 @@ Result solve_route(const Request& r,Clock::time_point deadline,const Cancel& can
   const double projection=(direct[1].x-direct[0].x)*std::cos(r.start.heading[0])+(direct[1].y-direct[0].y)*std::sin(r.start.heading[0]);
   const int sign=r.allow_reverse && projection<0?-1:1;
   std::optional<SeedGeometry> geometry;
-  if(pass==SolvePass::Full && n>1 && r.cargo && opts.enable_edits &&
-     opts.initial_sequence.empty() && opts.reference_seed.empty()){
+  const bool action_ablation=!opts.enable_edits && !r.cargo_polygon.empty() &&
+    opts.initial_sequence==std::vector{Mode::A};
+  if(pass==SolvePass::Full && n>1 && r.cargo && opts.reference_seed.empty() &&
+     ((opts.enable_edits && opts.initial_sequence.empty()) || action_ablation)){
     try {
       geometry.emplace(r);
       run.geometry=&*geometry;

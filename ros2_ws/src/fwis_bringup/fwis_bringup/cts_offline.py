@@ -1,14 +1,19 @@
 """Run the frozen long-route suite through native planning without ROS nodes or Gazebo."""
 
 import argparse
+from datetime import datetime
 import gzip
 from hashlib import sha256
 import json
 from pathlib import Path
+import platform
+import shlex
 import subprocess
+import sys
 
 from fwis_bringup.assembly_plan import encode_grid, native_call, native_executable, plan_assembly
 from fwis_bringup.cts_cases import load_cases
+from fwis_bringup.experiment_log import development_fields
 from fwis_bringup.formation_route import fit_reference
 from fwis_bringup.test_config import planner_limits
 from ranger_mini_gz.scene_generator import load_scene, read_map, write_map
@@ -150,8 +155,15 @@ def main():
                                                          text=True).strip(),
                    map_checksums={f"{name}/{variant}": checksum for (name, variant), checksum in layouts.items()},
                    transport_only=args.transport_only, results=[])
+    summary.update(development_fields(), test_type="offline", started_at=datetime.now().astimezone().isoformat(),
+                   branch=subprocess.check_output(["git", "-C", str(root), "branch", "--show-current"],
+                                                  text=True).strip() or None,
+                   git_dirty=bool(subprocess.check_output(["git", "-C", str(root), "status", "--porcelain"])),
+                   speed_profile=args.speed_profile, command=shlex.join(sys.argv),
+                   machine_info={"architecture": platform.machine()})
     if len(layouts) == 1:
         summary["map_sha256"] = next(iter(layouts.values()))
+    save(out / "summary.json", summary)
     for case_id in ids:
         command = ["bash", root / "test", "--task", "multi", "--case", case_id, "--dry-run",
                    "--dock-assignment", args.dock_assignment, "--speed-profile", args.speed_profile]
@@ -163,10 +175,14 @@ def main():
         except (RuntimeError, ValueError, OSError) as error:
             row = dict(case=case_id, status="failed", reason=str(error))
         row.update(scenario=scene.name, scene_variant=scene.variant, map_sha256=cases[case_id]["map_sha256"],
+                   planner_backend=config["planner_backend"], speed_profile=config["speed_profile"],
+                   solve_budget_s=config["planner_overrides"]["solve_budget_s"],
                    cargo_start_xy_deg=cases[case_id]["start"], cargo_goal_xy_deg=cases[case_id]["goal"])
         summary["results"].append(row)
         save(out / "summary.json", summary)
         print(json.dumps(row, ensure_ascii=False, allow_nan=False), flush=True)
+    summary["finished_at"] = datetime.now().astimezone().isoformat()
+    save(out / "summary.json", summary)
     print(f"Offline results: {out / 'summary.json'}")
     return 0 if all(row["status"] == "passed" for row in summary["results"]) else 1
 

@@ -1,5 +1,6 @@
 #pragma once
 #include <Eigen/Dense>
+#include <cstdint>
 #include <map>
 #include "channel_spline.hpp"
 #include "fwis_hybrid_joint/model.hpp"
@@ -213,7 +214,7 @@ struct Geometry
     return {begin, end, row};
   }
   void residual(const Jets & v, const Jets * direction, VectorXd & err,
-    const SampleRange * support = nullptr)const
+    const SampleRange * support = nullptr, std::vector<std::uint8_t> * active = nullptr)const
   {
     const bool derivative = direction != nullptr;
     auto at = [&](int order, int i, int a) {
@@ -259,6 +260,10 @@ struct Geometry
         const double a = f[2] / 2, bh = f[3] / 2;
         const Tangent ac = magnitude(cs), as = magnitude(sn), wx = a * ac + bh * as, wy = bh * ac + a * as;
         for (const auto & rect : obstacles[i]) {
+          if (derivative && active && !(*active)[row]) {
+            push(0.);
+            continue;
+          }
           const Tangent qx = x + rx - rect[0], qy = y + ry - rect[1];
           const double hx = rect[2], hy = rect[3];
           Tangent margin = maximum(magnitude(qx) - hx - wx, magnitude(qy) - hy - wy);
@@ -267,6 +272,9 @@ struct Geometry
             const auto across = magnitude(qy * cs - qx * sn) - bh - hx * as - hy * ac;
             margin = maximum(margin, maximum(along, across));
           }
+          // On the strictly inactive side the slope is zero for every
+          // column. Keep equality active for the directional derivative.
+          if (!derivative && active) (*active)[row] = margin.value <= .045;
           push(110. * maximum(0., .045 - margin));
         }
       }
@@ -355,19 +363,20 @@ inline bool repair(
   }
   auto jets = geom.jets(geom.controls(v));
   MatrixXd jac(m, q);
-  geom.residual(jets, nullptr, f);
+  std::vector<std::uint8_t> active_rows(m,1), trial_rows(m,1);
+  geom.residual(jets, nullptr, f, nullptr, &active_rows);
   double cost = f.squaredNorm(), lambda = .001;
   int accepted = 0;
   for (int it = 0; it < 85 && !stop(); ++it) {
     for (int j = 0; j < q; ++j) {
       if (stop()) return false;
-      geom.residual(jets, &seeds[j].jets, tmp, &seeds[j].support);
+      geom.residual(jets, &seeds[j].jets, tmp, &seeds[j].support, &active_rows);
       jac.col(j) = tmp;
     }
     // Compact inactive map rows before the small damped least-squares step.
     int active = 0;
     for (int i = 0; i < m; ++i) {
-      if (f[i] != 0. || jac.row(i).squaredNorm() > 0.) {
+      if (active_rows[i] && (f[i] != 0. || jac.row(i).squaredNorm() > 0.)) {
         if (i != active) {
           jac.row(active) = jac.row(i);
         }
@@ -386,12 +395,13 @@ inline bool repair(
       const VectorXd step = damped.ldlt().solve(-grad);
       const auto trial = (v + step).eval();
       auto new_jets = geom.jets(geom.controls(trial));
-      geom.residual(new_jets, nullptr, tmp);
+      geom.residual(new_jets, nullptr, tmp, nullptr, &trial_rows);
       const double next = tmp.squaredNorm();
       if (next < cost) {
         v = trial;
         jets = std::move(new_jets);
         f = tmp;
+        active_rows.swap(trial_rows);
         const double diff = cost - next;
         cost = next;
         lambda = std::max(1e-9, lambda * .45);

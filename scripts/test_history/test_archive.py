@@ -1,0 +1,152 @@
+import gzip
+import json
+
+from archive import ArchiveIndex, NOTE_FILE, within
+from replay import map_payload, run_detail
+
+
+def write(path, data):
+    path.parent.mkdir(exist_ok=True, parents=True)
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def test_index_defers_payload_and_distinguishes_offline(tmp_path):
+    batch = tmp_path / "20261203_001000_native"
+    case = batch / "INDOOR_S2_E"
+    case.mkdir(parents=True)
+    write(batch / "summary.json", {
+        "code": "123456", "branch": "integration", "transport_only": True,
+        "optimization_title": "旧备注",
+        "results": [{"case": "INDOOR_S2_E", "status": "passed", "transport_s": 0.49,
+                     "transport_duration_s": 52.0, "mode_sequence": "AS"}],
+    })
+    (case / "transport.json.gz").write_bytes(b"not gzip")
+    index = ArchiveIndex([tmp_path, batch])
+    index.scan()
+    assert sum(case["task"] == "multi" for case in index.cases) == 12
+    assert [case["id"] for case in index.cases if case["task"] == "double"] == [
+        "blade_mountain_hard", "blade_right_angle_hard", "blade_roundabout_hard",
+    ]
+    assert len(index.runs) == 1
+    run = next(iter(index.runs.values()))
+    assert run.record["branch"] == "integration"
+    assert not run.warnings
+    detail = run_detail(run)
+    assert any("无法解析" in warning for warning in detail["warnings"])
+    assert detail["metrics"]["planner_s"] == .49
+    assert detail["metrics"]["execution_s"] is None
+    assert detail["metrics"]["spacing_m"] is None
+    assert detail["actual_count"] == 0
+    assert index.batches()[0]["total"] == 1
+    index.annotate(run, "", "仅修改摘要")
+    assert (batch / NOTE_FILE).is_file()
+    index.scan()
+    assert len(index.runs) == 1
+    assert next(iter(index.runs.values())).record["title"] is None
+
+
+def test_historical_blade_case_can_link_to_closed_loop_replay(tmp_path):
+    case = tmp_path / "20261201_123025_blade_report" / "blade_mountain_hard"
+    trial = case / "gazebo_trial"
+    write(case / "offline.json", {"scene": case.name, "status": "passed", "source_sha256": "geometry"})
+    write(trial / "result.json", {"scene": case.name, "passed": True,
+                                  "gazebo_gui_requested": True, "rviz_requested": True,
+                                  "batch_id": "paper", "build_sha256": "runtime",
+                                  "tracking": {"status": "passed", "transport_duration_s": 492.96}})
+    index = ArchiveIndex([tmp_path])
+    index.scan()
+    record = next(run.record for run in index.runs.values() if run.folder == trial)
+    assert record["case_id"] == case.name
+    assert record["kind"] == "closed_loop" and record["joint_gui"]
+    assert record["batch_id"] == "paper" and record["build_sha256"] == "runtime"
+    assert record["time_source"] == "directory" and record["started_at"].startswith("2026-12-01")
+    assert record["status"] == "passed" and record["metrics"]["execution_s"] == 492.96
+    write(trial / "result.json", {"scene": case.name, "passed": False,
+                                  "tracking": {"status": "failed", "transport_duration_s": .96}})
+    index.scan()
+    partial = next(run.record for run in index.runs.values() if run.folder == trial)
+    assert partial["status"] == "failed" and partial["metrics"]["execution_s"] is None
+    (trial / "result.json").unlink()
+    index.scan()
+    abandoned = next(run.record for run in index.runs.values() if run.folder == trial)
+    assert abandoned["status"] == "incomplete"
+
+
+def test_blade_comparison_groups_keep_their_own_stages_and_inputs(tmp_path):
+    case = tmp_path / "paired" / "latest" / "blade_mountain_hard"
+    trial = case / "gazebo_trial"
+    inputs = dict(map_sha256="grid", map_yaml_sha256="yaml", geometry={"vehicles": [[-7, 0], [7, 0]]},
+                  limits={"maximum_speed": 1.2}, speed_profile="blade_default", budget_s={"solve": 8},
+                  solve_input_sha256="request")
+    identity = dict(scene=case.name, comparison_id="paired", comparison_role="latest", build_sha256="v4",
+                    speed_profile="blade_default")
+    write(case / "offline.json", dict(identity, status="passed", map_sha256="grid", duration_s=492.40,
+                                      batch_id="paired_latest_plan", comparison_inputs=inputs))
+    write(trial / "result.json", dict(identity, passed=True, batch_id="paired_latest_loop", plant_sha256="plant",
+                                     gazebo_gui_requested=True, rviz_requested=True, requested_real_time_factor=2.,
+                                     tracking={"status":"passed", "transport_duration_s":492.96}))
+    index = ArchiveIndex([tmp_path])
+    index.scan()
+    batches = index.batches()
+    assert {batch["kind"] for batch in batches} == {"offline", "closed_loop"}
+    for batch in batches:
+        assert batch["task"] == "double" and batch["comparison_id"] == "paired"
+        row = run_detail(index.runs[batch["members"][case.name]], full=False)
+        conditions = row["conditions"]
+        assert conditions["budget_s"] == {"solve": 8}
+        assert conditions["request_settings"]["solve_input_sha256"] == "request"
+        if batch["kind"] == "closed_loop":
+            assert conditions["request_settings"]["real_time_factor"] == 2.
+            assert conditions["request_settings"]["plant_sha256"] == "plant"
+            assert row["metrics"]["execution_s"] == 492.96
+
+
+def test_closed_loop_simulation_clock_and_missing_values(tmp_path):
+    run = tmp_path / "20261203_003000_test"
+    write(run / "experiment.json", {"schema": 1, "test_type": "closed_loop",
+                                   "branch": "history", "batch_id": "paper_test"})
+    write(run / "resolved_config.yaml", {"mode": "sim", "cts_case": "YARD_E_S2", "task": "multi"})
+    write(run / "result.yaml", {"status": "failed", "reason": "example",
+                               "metrics": {"actual_samples": 0, "max_pairwise_spacing_error_m": 0.}})
+    trace = [
+        {"event": "permit_enabled", "plan_id": 2, "start_ns": 10_000_000_000},
+        {"event": "permit_enabled", "plan_id": 3, "start_ns": 14_000_000_000},
+        {"event": "finish", "plan_id": 2, "ros_time_ns": 15_000_000_000},
+    ]
+    (run / "timing_trace.jsonl").write_text("\n".join(map(json.dumps,trace)))
+    state = dict(poses={"1":[1.,2.,0.]},mode_feedback={"1":1})
+    motion = run / "metrics/motion.jsonl.gz"
+    motion.parent.mkdir()
+    with gzip.open(motion,"wt") as stream:
+        for t in [10.,10.1,10.2,10.15,13.8,13.9]:
+            stream.write(json.dumps(dict(state,stamp_s=t))+"\n")
+    index = ArchiveIndex([tmp_path])
+    index.scan()
+    detail = run_detail(next(iter(index.runs.values())))
+    assert detail["status"] == "failed"
+    assert detail["release_s"] == 10.
+    assert detail["metrics"]["execution_s"] == 5.
+    assert detail["metrics"]["spacing_m"] is None
+    assert detail["actual_count"] == 5
+    assert detail["gaps"] == [(10.2,13.8)]
+    assert detail["actual_frames"][1]["modes"] == {"1":"O"}
+
+
+def test_map_origin_and_directory_confinement(tmp_path):
+    run = tmp_path / "20261203_004000_map"
+    write(run / "experiment.json", {"scenario": "fixture"})
+    write(run / "scene/map.yaml", {"image": "map.pgm", "resolution": .1, "origin": [-2.,3.,.2]})
+    with gzip.open(run / "scene/map.pgm.gz","wb") as stream:
+        stream.write(b"P5\n# dimensions\n2 2\n255\n"+bytes([10,255,127,0]))
+    outside = tmp_path / "other.json"
+    outside.write_text("{}")
+    (run/"unsafe.json").symlink_to(outside)
+    index = ArchiveIndex([tmp_path])
+    index.scan()
+    record = next(iter(index.runs.values()))
+    assert within(run,"unsafe.json") is None
+    assert record.file("../other.json") is None
+    info, image = map_payload(record)
+    assert info["origin"] == [-2.,3.,.2]
+    assert (info["width"],info["height"]) == (2,2)
+    assert image.startswith(b"\x89PNG\r\n\x1a\n")

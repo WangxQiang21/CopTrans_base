@@ -17,13 +17,16 @@ public:
 
 private:
   using Point = fwis_planning_core::Point2d;
-  using Triangle = std::array<Point, 3>;
-  bool polygon_clear(Pose2d reference, double padding) const;
+  struct OccupiedRun {std::size_t first,last,component;};
+  bool polygon_clear(const CargoPolygon&,Pose2d reference,double padding) const;
 
   fwis_planning_core::CollisionKernel bodies_;
   Point origin_;
   double resolution_, right_, top_, radius_{};
-  std::vector<Triangle> triangles_;
-  std::vector<std::vector<std::size_t>> occupied_rows_;
+  CargoPolygon polygon_;
+  CargoPolygon replay_polygon_;
+  double replay_padding_{};
+  std::vector<std::vector<OccupiedRun>> occupied_rows_;
+  std::vector<Point> occupied_components_;
 };
 }

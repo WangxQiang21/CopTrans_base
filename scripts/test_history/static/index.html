@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>CopTrans · 测试历史</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#history" aria-label="CopTrans 测试历史">
+        <span class="brand-symbol" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span>CopTrans</span>
+      </a>
+      <nav id="navigation" aria-label="工作台导航">
+        <a data-page="history" href="#history">开发历史</a>
+        <a data-page="paper" href="#paper">论文用例</a>
+        <a data-page="compare" href="#compare">版本对比</a>
+      </nav>
+      <div class="top-actions">
+        <details class="archive-popover">
+          <summary>归档目录</summary>
+          <div class="popover">
+            <h2>已加载的本地目录</h2>
+            <div id="roots" class="paths muted">正在读取…</div>
+            <p>更换目录时，以 <code>bash test --history --root 路径</code> 启动。可重复指定 <code>--root</code>。</p>
+          </div>
+        </details>
+        <button id="refresh" type="button">刷新归档</button>
+      </div>
+    </div>
+  </header>
+  <main id="main" class="workspace" tabindex="-1">
+    <div id="notice" role="status" aria-live="polite"></div>
+    <div id="view"><p class="loading">正在索引实验摘要…</p></div>
+  </main>
+  <noscript>CopTrans 测试历史需要启用 JavaScript。</noscript>
+</body>
+</html>

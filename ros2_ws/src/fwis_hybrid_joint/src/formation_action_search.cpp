@@ -1,4 +1,5 @@
 #include "action_search.hpp"
+#include "fwis_hybrid_joint/route.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -71,6 +72,8 @@ class Lattice {
   using Mask=std::vector<std::uint8_t>;
   std::vector<Mask> layers_,turns_,near_wall_;
   std::vector<std::array<Mask,4>> translations_;
+  std::unordered_map<int,bool> sparse_occupancy_;
+  bool dense_{};
   Point point(int xy)const{return {origin_.x+step_*(xy%width_),origin_.y+step_*(xy/width_)};}
   bool inside(const Placement& p,Point q)const{
     const double x=q.x+p.offset.x,y=q.y+p.offset.y;
@@ -128,6 +131,13 @@ class Lattice {
     }
     return mask;
   }
+  bool blocked(int h,int xy) {
+    if(!r_.cargo_polygon.empty())return false; // The exact polygon is checked on the physical edge.
+    if(dense_)return occupancy(h)[xy];
+    const auto [it,inserted]=sparse_occupancy_.try_emplace(h*plane_+xy);
+    if(inserted)it->second=!line(point(xy),point(xy),angles_[h],margin_);
+    return it->second;
+  }
   const Mask& near_wall(int h) {
     auto& mask=near_wall_[h];
     if(mask.empty()){
@@ -166,7 +176,8 @@ class Lattice {
     for(int y=std::max(0,y0-2);y<=std::min(height_-1,y0+2);++y)
       for(int x=std::max(0,x0-2);x<=std::min(width_-1,x0+2);++x){
         int xy=y*width_+x;
-        if(!occupancy(h)[xy] && line({q.x,q.y},point(xy),q.yaw,margin_))nodes.push_back(h*plane_+xy);
+        if(!blocked(h,xy) && (!r_.cargo_polygon.empty() || line({q.x,q.y},point(xy),q.yaw,margin_)))
+          nodes.push_back(h*plane_+xy);
       }
     return nodes;
   }
@@ -179,15 +190,23 @@ public:
     right_=left_+map.width()*map.resolution();top_=bottom_+map.height()*map.resolution();
     width_=int(std::ceil((right_-left_)/step_));height_=int(std::ceil((top_-bottom_)/step_));
     origin_={left_+.5*step_,bottom_+.5*step_};
+    // Anchor the regular angular grid at the exact dock orientation.
+    // Preserve the measured start as an extra layer, so its small heading
+    // error does not propagate to every bend and require a terminal pivot.
     for(int i=0;i<headings;++i)
-      angles_.push_back(std::remainder(r.start.reference.yaw+2*pi*i/headings,2*pi));
-    const double goal_yaw=r.goal.reference.yaw;
-    if(std::abs(turn(angles_[heading(goal_yaw)],goal_yaw))>1.e-8)
-      angles_.push_back(std::remainder(goal_yaw,2*pi));
+      angles_.push_back(std::remainder(r.goal.reference.yaw+2*pi*i/headings,2*pi));
+    const double start_yaw=r.start.reference.yaw;
+    const double offset=std::abs(turn(angles_[heading(start_yaw)],start_yaw));
+    if(offset>1.e-8){
+      const int anchored=headings==4?headings:1;
+      for(int i=0;i<anchored;++i)
+        angles_.push_back(std::remainder(start_yaw+2*pi*i/headings,2*pi));
+    }
     std::sort(angles_.begin(),angles_.end());
     plane_=0;
-    if(width_>0 && height_>0 && std::uint64_t(width_)*height_*angles_.size()<=8500000)
-      plane_=width_*height_;
+    const auto size=std::uint64_t(width_)*height_*angles_.size();
+    if(width_>0 && height_>0 && size<=std::numeric_limits<int>::max())plane_=width_*height_;
+    dense_=size<=8500000;
   }
   bool initialize() {
     if(!plane_ || stop_())return false;
@@ -198,7 +217,13 @@ public:
     return true;
   }
   int size()const{return plane_*angles_.size();}
+  bool dense()const{return dense_;}
   double spacing()const{return step_;}
+  int cell(Pose2d q)const{
+    const int x=std::lround((q.x-origin_.x)/step_),y=std::lround((q.y-origin_.y)/step_);
+    if(x<0||x>=width_||y<0||y>=height_)return -1;
+    return heading(q.yaw)*plane_+y*width_+x;
+  }
   Pose2d pose(int id)const{
     const auto p=point(id%plane_);
     return {p.x,p.y,angles_[id/plane_]};
@@ -210,24 +235,30 @@ public:
       return std::hypot(f[0],f[1])>=r_.limits.radius+1e-8;
     });
   }
-  int translate(int id,int dx,int dy){
+  int translate(int id,int dx,int dy,const float* costs=nullptr,float candidate=0.f){
     const int h=id/plane_,xy=id%plane_,x=xy%width_,y=xy/width_;
     if(x+dx<0||x+dx>=width_||y+dy<0||y+dy>=height_)return -1;
     const int next=xy+dy*width_+dx;
+    const int target=h*plane_+next;
+    if(costs && candidate>=costs[target])return -1;
+    if(!r_.cargo_polygon.empty())return target;
     const int family=dy==0?0:dx==0?1:dx==dy?2:3;
     const int edge=(dy>0||(dy==0&&dx>0))?xy:next;
-    if(occupancy(h)[next] ||
-       (translation(h,family)[edge] &&
+    if(blocked(h,next) ||
+       ((!dense_ || translation(h,family)[edge]) &&
         !line(point(xy),point(next),angles_[h],margin_)))return -1;
-    return h*plane_+next;
+    return target;
   }
-  int rotate(int id,int direction){
+  int rotate(int id,int direction,const float* costs=nullptr,float candidate=0.f){
     const int xy=id%plane_,h=id/plane_,count=angles_.size();
     const int next=(h+count+direction)%count,edge=direction>0?h:next;
-    if(occupancy(next)[xy] ||
-       (rotation(edge)[xy] &&
+    const int target=next*plane_+xy;
+    if(costs && candidate>=costs[target])return -1;
+    if(!r_.cargo_polygon.empty())return target;
+    if(blocked(next,xy) ||
+       ((!dense_ || rotation(edge)[xy]) &&
         !pivot_clear(point(xy),angles_[h],turn(angles_[h],angles_[next]))))return -1;
-    return next*plane_+xy;
+    return target;
   }
   double next_heading(int id,int direction)const{
     const int count=angles_.size();
@@ -237,13 +268,142 @@ public:
     const int xy=id%plane_,x=xy%width_+dx,y=xy/width_+dy,count=angles_.size();
     if(x<0||x>=width_||y<0||y>=height_)return -1;
     const int h=(id/plane_+count+direction)%count,point=y*width_+x;
-    return occupancy(h)[point]?-1:h*plane_+point;
+    return blocked(h,point)?-1:h*plane_+point;
   }
 
 };
 
 constexpr std::array<std::pair<int,int>,8> directions{{
   {1,0},{0,1},{-1,0},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}}};
+
+// XY guidance is a relaxation of the transport problem. It contributes
+// priority and local direction only; physical actions prove their own sweep.
+class MapProgress {
+public:
+  explicit MapProgress(const Request& r,const search_detail::Run& run)
+      : grid_(*r.grid),origin_(grid_.origin()),
+        step_(std::max(.20,grid_.resolution())),
+        width_(int(std::ceil(grid_.width()*grid_.resolution()/step_))),
+        height_(int(std::ceil(grid_.height()*grid_.resolution()/step_))),
+        clearance_(std::size_t(width_)*height_,1000) {
+    if(run.stop())return;
+    std::deque<int> walls;
+    for(int y=0;y<height_;++y)for(int x=0;x<width_;++x){
+      const int id=y*width_+x;
+      const auto p=point(id);
+      const auto column=std::size_t((p.x-origin_.x)/grid_.resolution());
+      const auto row=std::size_t((p.y-origin_.y)/grid_.resolution());
+      if(column>=grid_.width() || row>=grid_.height() || grid_.occupied(column,row)){
+        clearance_[id]=0;
+        walls.push_back(id);
+      }
+    }
+    while(!walls.empty()){
+      const int at=walls.front();walls.pop_front();
+      for(auto [dx,dy]:directions){
+        const int next=neighbor(at,dx,dy);
+        if(next>=0 && clearance_[next]>clearance_[at]+1){
+          clearance_[next]=clearance_[at]+1;
+          walls.push_back(next);
+        }
+      }
+    }
+    fields_.resize(r.ordered_reference_gates.size()+1);
+    const auto goal=index({r.goal.reference.x,r.goal.reference.y});
+    double tail=0.;
+    for(std::size_t i=fields_.size();i-->0 && !run.stop();){
+      auto& field=fields_[i];
+      field.resize(clearance_.size(),std::numeric_limits<float>::infinity());
+      using Entry=std::pair<float,int>;
+      std::priority_queue<Entry,std::vector<Entry>,std::greater<Entry>> queue;
+      auto push=[&](int id,double d){
+        if(id<0 || !clearance_[id] || float(d)>=field[id])return;
+        field[id]=d;
+        queue.emplace(field[id],id);
+      };
+      if(i==r.ordered_reference_gates.size())push(goal,tail);
+      else {
+        const auto& g=r.ordered_reference_gates[i];
+        const double guard=step_/4.;
+        for(int y=std::max(0,int((g[2]-origin_.y)/step_));y<height_;++y){
+          if(point(y*width_).y>g[3]-guard)break;
+          for(int x=std::max(0,int((g[0]-origin_.x)/step_));x<width_;++x){
+            const int id=y*width_+x;
+            const auto p=point(id);
+            if(p.x>g[1]-guard)break;
+            if(p.x>=g[0]+guard && p.y>=g[2]+guard)push(id,fields_[i+1][id]);
+          }
+        }
+      }
+      unsigned expanded=0;
+      while(!queue.empty()){
+        if((expanded++%128)==0 && run.stop())return;
+        const auto [d,at]=queue.top();queue.pop();
+        if(d>field[at])continue;
+        for(auto [dx,dy]:directions){
+          const auto next=neighbor(at,dx,dy);
+          if(next<0 || !clearance_[next])continue;
+          const double gap=step_*std::min(clearance_[at],clearance_[next]);
+          const double weight=1.+.7/std::max(step_,gap);
+          push(next,d+step_*(dx&&dy?std::sqrt(2.):1.)*weight);
+        }
+      }
+    }
+  }
+  double distance(Pose2d q,std::size_t gate) const {
+    const int id=index({q.x,q.y});
+    if(id<0 || gate>=fields_.size() || fields_[gate].empty())return std::numeric_limits<double>::infinity();
+    const auto& field=fields_[gate];
+    if(std::isfinite(field[id]))return field[id];
+    double best=std::numeric_limits<double>::infinity();
+    for(auto [dx,dy]:directions){
+      const auto next=neighbor(id,dx,dy);
+      if(next>=0)best=std::min(best,field[next]+2.*step_);
+    }
+    return best;
+  }
+  double clearance(Point p) const {
+    const auto id=index(p);
+    return id<0?0.:step_*clearance_[id];
+  }
+  double heading(Pose2d q,std::size_t gate) const {
+    int at=index({q.x,q.y});
+    const int start=at;
+    if(!std::isfinite(distance(q,gate)))return q.yaw;
+    const auto& field=fields_[gate];
+    for(int j=0;j<int(6./step_);++j){
+      int best=at;
+      double descent=0.;
+      for(auto [dx,dy]:directions){
+        const auto next=neighbor(at,dx,dy);
+        if(next<0)continue;
+        const double gain=(field[at]-field[next])/(dx&&dy?std::sqrt(2.):1.);
+        if(gain>descent){descent=gain;best=next;}
+      }
+      if(best==at)break;
+      at=best;
+    }
+    if(at==start)return q.yaw;
+    const auto a=point(start),b=point(at);
+    return std::atan2(b.y-a.y,b.x-a.x);
+  }
+private:
+  const GridSnapshot& grid_;
+  Point origin_;
+  double step_;
+  int width_,height_;
+  std::vector<int> clearance_;
+  std::vector<std::vector<float>> fields_;
+  Point point(int id)const{return {origin_.x+(id%width_+.5)*step_,origin_.y+(id/width_+.5)*step_};}
+  int index(Point p)const{
+    const int x=std::floor((p.x-origin_.x)/step_),y=std::floor((p.y-origin_.y)/step_);
+    return x>=0&&x<width_&&y>=0&&y<height_?y*width_+x:-1;
+  }
+  int neighbor(int id,int dx,int dy)const{
+    const int x=id%width_+dx,y=id/width_+dy;
+    return x>=0&&x<width_&&y>=0&&y<height_?y*width_+x:-1;
+  }
+};
 
 // This backward relaxation returns scalar priorities only. There are no
 // parents, waypoints or mode decisions in this field.
@@ -263,6 +423,7 @@ std::vector<float> remaining_cost(Lattice& grid,const Pose2d& goal,const std::ve
     relax(target,std::hypot(p.x-goal.x,p.y-goal.y));
   }
   const bool pivot=grid.can_pivot();
+  const double straight=grid.spacing(), diagonal=std::sqrt(2.)*straight;
   unsigned count=0;
   while(!queue.empty()){
     if((count++%128)==0 && run.stop())return {};
@@ -270,11 +431,13 @@ std::vector<float> remaining_cost(Lattice& grid,const Pose2d& goal,const std::ve
     queue.pop();
     if(value>cost[at])continue;
     const double penalty=grid.close_to_wall(at)?1.14:1.;
-    for(auto [dx,dy]:directions)
-      relax(grid.translate(at,dx,dy),value+grid.spacing()*std::hypot(dx,dy)*penalty);
+    for(auto [dx,dy]:directions){
+      const double next_cost=value+(dx && dy?diagonal:straight)*penalty;
+      relax(grid.translate(at,dx,dy,cost.data(),next_cost),next_cost);
+    }
     if(pivot)for(int dir:{-1,1}){
-      const int next=grid.rotate(at,dir);
-      if(next>=0)relax(next,value+turn_cost*std::abs(turn(grid.pose(next).yaw,grid.pose(at).yaw)));
+      const double next_cost=value+turn_cost*std::abs(turn(grid.next_heading(at,dir),grid.pose(at).yaw));
+      relax(grid.rotate(at,dir,cost.data(),next_cost),next_cost);
     }
   }
   return cost;
@@ -300,6 +463,8 @@ struct MotionEdge {
   bool pivot{};
   bool continuous{};
   bool curved{};
+  bool drive{};
+  bool joined{};
 };
 
 struct ActionLabel {
@@ -311,13 +476,18 @@ struct ActionLabel {
   double block_s{};
   double elapsed{};
   double switch_cost{};
+  std::size_t gate{};
+  std::size_t drive_count{};
   double cost() const {return elapsed+switch_cost;}
 };
+
+Quintic restrict_span(const Quintic& source,double a,double b);
+void smooth_join(Quintic& left,Quintic& right);
 
 bool same_boundary(const ActionLabel& a,const ActionLabel& b,std::size_t n) {
   const auto& p=a.edge.move;
   const auto& q=b.edge.move;
-  if(p.mode!=q.mode||p.gear!=q.gear||a.edge.pivot!=b.edge.pivot)return false;
+  if(a.gate!=b.gate||p.mode!=q.mode||p.gear!=q.gear||a.edge.pivot!=b.edge.pivot)return false;
   for(std::size_t i=0;i<n;++i){
     const auto& x=a.endpoint.bodies[i];
     const auto& y=b.endpoint.bodies[i];
@@ -330,8 +500,10 @@ bool same_boundary(const ActionLabel& a,const ActionLabel& b,std::size_t n) {
 
 class MotionSearch {
 public:
-  MotionSearch(const Request& request,Lattice& grid,const Run& run,ActionCandidates& output)
-      : r_(request),grid_(grid),run_(run),output_(output),map_(request,request.cargo_polygon,true) {
+  MotionSearch(const Request& request,Lattice& grid,const Run& run,ActionCandidates& output,
+               const MapProgress* progress)
+      : r_(request),grid_(grid),run_(run),output_(output),map_(request,request.cargo_polygon,true),
+        progress_(progress) {
     max_radius_=0.;
     for(const auto& f:r_.vehicles)max_radius_=std::max(max_radius_,std::hypot(f[0],f[1]));
     const auto origin=r_.grid->origin();
@@ -339,9 +511,13 @@ public:
       (r_.grid->width()+r_.grid->height())*r_.grid->resolution()+max_radius_+5.;
     margin_=256.*std::numeric_limits<double>::epsilon()*map_scale;
   }
-  void search();
+  void search(bool coarse_probe);
   std::size_t expanded{},checked{},swept{},complete{};
+  double field_seconds{}, goal_seconds{};
   double nearest{std::numeric_limits<double>::infinity()};
+  Pose2d nearest_pose{};
+  std::string finish_failure;
+  bool finer_heading_needed{};
   std::optional<Plan> draft;
 private:
   const Request& r_;
@@ -349,22 +525,48 @@ private:
   const Run& run_;
   ActionCandidates& output_;
   FormationCollision map_;
+  const MapProgress* progress_;
   std::deque<ActionLabel> nodes_;
-  std::unordered_map<int,std::vector<std::size_t>> labels_;
+  std::unordered_map<std::int64_t,std::vector<std::size_t>> labels_;
   std::vector<float> remaining_;
   std::vector<int> targets_;
   using Entry=std::pair<double,std::size_t>;
   std::priority_queue<Entry,std::vector<Entry>,std::greater<Entry>> queue_;
   double max_radius_{},margin_{};
-  std::size_t best_at_{};
 
   Phase movement(Pose2d from,Pose2d to,bool pivot,Mode mode)const;
   void timing(Phase&,Pose2d from,Pose2d to,bool pivot)const;
+  void drive_timing(Phase&,std::size_t spans)const;
   bool clear(const ActionLabel&,const MotionEdge&,const Sample& end,Pose2d to);
-  void add(std::size_t from,int cell,Pose2d to,bool pivot,Mode mode,std::optional<Phase> fitted={});
+  void add(std::size_t from,int cell,Pose2d to,bool pivot,Mode mode,std::optional<Phase> fitted={},
+           bool drive=false);
   void rolling_turn(std::size_t from,int cell,Pose2d to);
+  void drive_actions(std::size_t index);
   bool finish(std::size_t index);
+  double remaining(int cell,std::size_t gate) const;
+  std::int64_t label_key(int cell,std::size_t gate) const {
+    return std::int64_t(cell)+std::int64_t(gate)*(std::int64_t(grid_.size())+2);
+  }
 };
+
+constexpr double drive_step=1.25;
+
+void MotionSearch::drive_timing(Phase& phase,std::size_t spans) const {
+  const auto& l=r_.limits;
+  const double speed=std::min({l.speed,l.wheel_speed,l.cargo_center_speed>0.?l.cargo_center_speed:l.speed});
+  time_linear_phase(phase,drive_step*spans,speed,l.acceleration,l.jerk,l.min_motion_duration);
+}
+
+double MotionSearch::remaining(int cell,std::size_t gate) const {
+  if(cell<0)return 0.;
+  if(!remaining_.empty() && std::isfinite(remaining_[cell]))return remaining_[cell];
+  const auto q=grid_.pose(cell);
+  if(progress_){
+    const auto cost=progress_->distance(q,gate);
+    if(std::isfinite(cost))return cost;
+  }
+  return std::hypot(q.x-r_.goal.reference.x,q.y-r_.goal.reference.y);
+}
 
 void MotionSearch::timing(Phase& phase,Pose2d from,Pose2d to,bool pivot)const {
   const auto& l=r_.limits;
@@ -403,9 +605,24 @@ Phase MotionSearch::movement(Pose2d from,Pose2d to,bool pivot,Mode mode) const {
 
 bool MotionSearch::clear(const ActionLabel& from,const MotionEdge& edge,const Sample& end,Pose2d to) {
   const auto count=r_.vehicles.size();
-  if(edge.spin && !run_.geometry->sweep(*edge.spin,run_.end,run_.cancel).executable)return false;
+  const auto sweep=[&](const Phase& motion){return run_.geometry->sweep(motion,run_.end,run_.cancel).executable;};
+  if(!r_.cargo_polygon.empty() &&
+     map_.check(end.reference,body_headings(end,count).data(),count).reason!=
+       fwis_planning_core::CollisionReason::clear)return false;
+  if(edge.spin && !sweep(*edge.spin))return false;
+  if(edge.joined){
+    const auto& old=from.edge.move.pieces.back();
+    const auto& next=edge.move.pieces.front();
+    Piece left{restrict_span(old.x,.5,1.),restrict_span(old.y,.5,1.),restrict_span(old.yaw,.5,1.)};
+    Piece right{restrict_span(next.x,0.,.5),restrict_span(next.y,0.,.5),restrict_span(next.yaw,0.,.5)};
+    smooth_join(left.x,right.x);smooth_join(left.y,right.y);smooth_join(left.yaw,right.yaw);
+    Phase bridge;
+    bridge.gear=edge.move.gear;
+    bridge.pieces={left,right};
+    if(!sweep(bridge))return false;
+  }
   if(edge.pivot || edge.curved || !r_.cargo_polygon.empty())
-    return run_.geometry->sweep(edge.move,run_.end,run_.cancel).executable;
+    return sweep(edge.move);
   const auto start=from.endpoint.reference;
   const Point half{.5*(to.x-start.x),.5*(to.y-start.y)};
   // Fixed yaw and fixed headings have an exact straight-edge sweep.
@@ -413,8 +630,9 @@ bool MotionSearch::clear(const ActionLabel& from,const MotionEdge& edge,const Sa
     body_headings(end,count),count,half,margin_);
 }
 
-void MotionSearch::add(std::size_t parent,int cell,Pose2d to,bool pivot,Mode mode,std::optional<Phase> fitted) {
-  if(run_.stop())return;
+void MotionSearch::add(std::size_t parent,int cell,Pose2d to,bool pivot,Mode mode,std::optional<Phase> fitted,
+                       bool drive) {
+  if(run_.stop() || !output_.allows(mode))return;
   const auto& from=nodes_[parent];
   const auto start=from.endpoint.reference;
   if(pivot||fitted)to.yaw=start.yaw+turn(start.yaw,to.yaw);
@@ -434,15 +652,19 @@ void MotionSearch::add(std::size_t parent,int cell,Pose2d to,bool pivot,Mode mod
   }
   if(!fitted)timing(move,start,to,pivot);
   auto end=evaluate_geometry(r_,move,1.);
-  MotionEdge edge{std::move(move),std::nullopt,pivot,false,bool(fitted)};
+  MotionEdge edge{std::move(move),std::nullopt,pivot,false,bool(fitted),drive};
   const auto entry=body_headings(evaluate_geometry(r_,edge.move,0.),count);
   for(std::size_t i=0;i<count;++i){
     if(std::abs(turn(previous[i],entry[i]))<=(parent==0 && mode==Mode::A?pi/180.:1.e-8))continue;
+    if(!output_.allows(Mode::S))return;
     edge.spin=stationary_spin(r_,from.endpoint,entry);
     break;
   }
   ActionLabel proposal{cell,parent,end,std::move(edge),start,0.,0.};
   auto& draft=proposal.edge;
+  draft.joined=drive && from.edge.drive && !draft.spin && draft.move.gear==from.edge.move.gear;
+  proposal.gate=advance_route(r_.ordered_reference_gates,from.gate,draft.move,run_.end,run_.cancel);
+  if(cell==-1 && proposal.gate<r_.ordered_reference_gates.size())return;
   // Charge a mode change separately from its measured preparation time.
   proposal.switch_cost=from.switch_cost;
   if(draft.spin){
@@ -463,7 +685,13 @@ void MotionSearch::add(std::size_t parent,int cell,Pose2d to,bool pivot,Mode mod
         std::abs(a.x*d.y-a.y*d.x)<1.e-8*std::hypot(a.x,a.y)*std::hypot(d.x,d.y);
     }
   }
-  if(draft.continuous){
+  if(draft.joined){
+    proposal.drive_count=from.drive_count+draft.move.pieces.size();
+    Phase clock;
+    drive_timing(clock,proposal.drive_count);
+    proposal.block_s=clock.duration;
+    proposal.elapsed=from.elapsed-from.block_s+proposal.block_s;
+  }else if(draft.continuous){
     proposal.block_start=from.block_start;
     auto combined=movement(proposal.block_start,to,pivot,mode);
     combined.gear=draft.move.gear;
@@ -472,6 +700,7 @@ void MotionSearch::add(std::size_t parent,int cell,Pose2d to,bool pivot,Mode mod
     proposal.block_s=combined.duration;
     proposal.elapsed=from.elapsed-from.block_s+combined.duration;
   }else{
+    proposal.drive_count=drive?draft.move.pieces.size():0;
     Plan transition;
     if(parent)transition.phases.push_back(from.edge.move);
     if(draft.spin)append_motion(r_,transition,*draft.spin);
@@ -482,7 +711,7 @@ void MotionSearch::add(std::size_t parent,int cell,Pose2d to,bool pivot,Mode mod
   // A discrete rest-to-rest estimate can overstate the duration of a
   // continuous merge. The final certificate enforces the strict task cap.
   if(proposal.elapsed>1.60*r_.task_duration_cap)return;
-  auto& group=labels_[cell];
+  auto& group=labels_[label_key(cell,proposal.gate)];
   auto duplicate=std::find_if(group.begin(),group.end(),[&](std::size_t id){
     return same_boundary(nodes_[id],proposal,count);
   });
@@ -500,8 +729,131 @@ void MotionSearch::add(std::size_t parent,int cell,Pose2d to,bool pivot,Mode mod
   else *duplicate=index;
   nodes_.push_back(std::move(proposal));
   const double speed=std::min(r_.limits.speed,r_.limits.cargo_center_speed>0.?r_.limits.cargo_center_speed:r_.limits.speed);
-  const double heuristic=cell>=0?remaining_[cell]/speed:0.;
+  double heuristic=remaining(cell,nodes_[index].gate)/speed;
+  if(progress_ && cell>=0){
+    const auto course=progress_->heading(to,nodes_[index].gate);
+    double angle=std::abs(turn(to.yaw,course));
+    if(r_.allow_reverse)angle=std::min(angle,pi-angle);
+    heuristic+=.35*max_radius_*angle/speed;
+    const double c=std::cos(to.yaw),s=std::sin(to.yaw);
+    double gap=std::numeric_limits<double>::infinity();
+    for(const auto& p:r_.cargo_polygon)
+      gap=std::min(gap,progress_->clearance({to.x+c*p.x-s*p.y,to.y+s*p.x+c*p.y}));
+    heuristic+=1.5/(.35+gap)/speed;
+    const double middle=progress_->distance(to,nodes_[index].gate);
+    const double front=progress_->distance({to.x+max_radius_*c,to.y+max_radius_*s,to.yaw},nodes_[index].gate);
+    if(std::isfinite(front) && std::isfinite(middle))
+      heuristic+=.85*(front-middle)/speed;
+  }
   queue_.emplace(nodes_[index].cost()+6.*heuristic,index);
+}
+
+// Restrict a Bernstein polynomial to a subinterval by evaluating its blossom.
+Quintic restrict_span(const Quintic& source,double a,double b) {
+  Quintic part{};
+  for(std::size_t index=0;index<part.size();++index){
+    auto coefficients=source;
+    for(std::size_t i=0;i+1<part.size();++i){
+      const double u=i<index?b:a;
+      for(std::size_t k=0;k+1<part.size()-i;++k)
+        coefficients[k]+=(coefficients[k+1]-coefficients[k])*u;
+    }
+    part[index]=coefficients.front();
+  }
+  return part;
+}
+
+// Two equal quintic spans have enough freedom to preserve the first three
+// derivatives at the outer boundaries and join through the third derivative.
+void smooth_join(Quintic& left,Quintic& right) {
+  const double step=(right[2]-left[3])/4.;
+  left[4]=(8.*step-right[3]+6.*left[3]-left[2])/4.;
+  left[5]=left[4]+step;
+  right[0]=left[5];
+  right[1]=right[0]+step;
+}
+
+void smooth_drive(Phase& phase,int subdivisions) {
+  if(phase.pieces.size()<2)return;
+  std::vector<Piece> spans;
+  spans.reserve(phase.pieces.size()*subdivisions);
+  for(const auto& piece:phase.pieces){
+    for(int i=0;i<subdivisions;++i){
+      const double a=double(i)/subdivisions,b=double(i+1)/subdivisions;
+      spans.push_back({restrict_span(piece.x,a,b),restrict_span(piece.y,a,b),restrict_span(piece.yaw,a,b)});
+    }
+    if(spans.size()==std::size_t(subdivisions))continue;
+    const auto join=spans.size()-subdivisions;
+    auto& left=spans[join-1];
+    auto& right=spans[join];
+    smooth_join(left.x,right.x);
+    smooth_join(left.y,right.y);
+    smooth_join(left.yaw,right.yaw);
+  }
+  phase.pieces=std::move(spans);
+}
+
+void MotionSearch::drive_actions(std::size_t index) {
+  const auto& state=nodes_[index];
+  const auto from=state.endpoint.reference;
+  double heading=state.endpoint.bodies[0].pose.yaw,rotation_rate=0.,curvature=0.;
+  auto incoming=index;
+  while(incoming && nodes_[incoming].edge.move.mode==Mode::O && !nodes_[incoming].edge.spin)
+    incoming=nodes_[incoming].parent;
+  if(nodes_[incoming].edge.drive){
+    // O keeps both chassis headings and the cargo yaw. Its lateral
+    // translation leaves the incoming A mount tangent relationship intact.
+    const auto& p=nodes_[incoming].edge.move.pieces.back();
+    const Point v{5.*(p.x[5]-p.x[4]),5.*(p.y[5]-p.y[4])};
+    const Point a{20.*(p.x[5]-2.*p.x[4]+p.x[3]),20.*(p.y[5]-2.*p.y[4]+p.y[3])};
+    heading=std::atan2(v.y,v.x);
+    curvature=(v.x*a.y-v.y*a.x)/(drive_step*drive_step*drive_step);
+    rotation_rate=5.*(p.yaw[5]-p.yaw[4])/drive_step;
+  }
+  auto axis=[](double x,double y,double v,double w,double a,double b){
+    const double p=x+v/5.,q=y-w/5.;
+    return Quintic{x,p,2.*p-x+a/20.,2.*q-y+b/20.,q,y};
+  };
+  const double ds=drive_step;
+  auto emit=[&](Pose2d to,double next_heading,double next_curvature,double next_rate,int cell,int spans=1){
+    const double scale=spans;
+    const double station=ds*scale,station2=station*station;
+    Phase phase;
+    const Piece curve{
+      axis(from.x,to.x,station*std::cos(heading),station*std::cos(next_heading),
+           -station2*curvature*std::sin(heading),-station2*next_curvature*std::sin(next_heading)),
+      axis(from.y,to.y,station*std::sin(heading),station*std::sin(next_heading),
+           station2*curvature*std::cos(heading),station2*next_curvature*std::cos(next_heading)),
+      axis(from.yaw,to.yaw,station*rotation_rate,station*next_rate,0.,0.)
+    };
+    if(spans==1)phase.pieces.push_back(curve);
+    else for(int span=0;span<spans;++span){
+      const double a=span/scale,b=(span+1)/scale;
+      phase.pieces.push_back({restrict_span(curve.x,a,b),restrict_span(curve.y,a,b),restrict_span(curve.yaw,a,b)});
+    }
+    drive_timing(phase,spans);
+    add(index,cell,to,false,Mode::A,std::move(phase),true);
+  };
+  const auto goal=r_.goal.reference;
+  const double goal_yaw=from.yaw+turn(from.yaw,goal.yaw);
+  const double gap=std::hypot(goal.x-from.x,goal.y-from.y);
+  if(gap>=.55*ds && gap<=5.*ds && std::abs(goal_yaw-from.yaw)<.55)
+    emit({goal.x,goal.y,goal_yaw},r_.goal.heading[0],0.,0.,-1,std::max(1,int(std::round(gap/ds))));
+
+  const double correction=std::clamp(turn(from.yaw,heading)*.18,-.06,.06);
+  for(double next_curvature:{0.,-.045,.045,-.085,.085,-.135,.135,-.18,.18}){
+    const double change=.5*ds*(curvature+next_curvature);
+    const double next_heading=heading+change;
+    const double angle=heading+.5*change;
+    const double chord=ds*(1.-change*change/24.);
+    for(double adjust:{0.,-.045,.045}){
+      const double next_rate=std::clamp(next_curvature+correction+adjust,-.24,.24);
+      Pose2d end{from.x+chord*std::cos(angle),from.y+chord*std::sin(angle),
+                 from.yaw+.5*ds*(rotation_rate+next_rate)};
+      const int cell=grid_.cell(end);
+      if(cell>=0)emit(end,next_heading,next_curvature,next_rate,cell);
+    }
+  }
 }
 
 void MotionSearch::rolling_turn(std::size_t index,int cell,Pose2d to) {
@@ -550,14 +902,23 @@ void MotionSearch::rolling_turn(std::size_t index,int cell,Pose2d to) {
 }
 
 bool MotionSearch::finish(std::size_t index) {
+  const auto begin=Clock::now();
   std::vector<const ActionLabel*> sequence;
   for(auto i=index;i;i=nodes_[i].parent)sequence.push_back(&nodes_[i]);
   std::vector<Phase> phases;
+  std::vector<std::size_t> drive_runs;
   for(auto i=sequence.rbegin();i!=sequence.rend();++i){
     const auto& next=**i;
     const auto& edge=next.edge;
     if(edge.spin)phases.push_back(*edge.spin);
+    if(edge.joined){
+      auto& previous=phases.back();
+      previous.pieces.insert(previous.pieces.end(),edge.move.pieces.begin(),edge.move.pieces.end());
+      drive_timing(previous,previous.pieces.size());
+      continue;
+    }
     if(!edge.continuous){
+      if(edge.drive)drive_runs.push_back(phases.size());
       phases.push_back(edge.move);
       continue;
     }
@@ -568,6 +929,7 @@ bool MotionSearch::finish(std::size_t index) {
     timing(motion,next.block_start,end,edge.pivot);
     phases.back()=std::move(motion);
   }
+  for(auto run:drive_runs)smooth_drive(phases[run],2);
   Plan plan;
   for(auto& move:phases)append_motion(r_,plan,std::move(move));
   const auto& end=nodes_[index].endpoint;
@@ -581,10 +943,14 @@ bool MotionSearch::finish(std::size_t index) {
   if(align)append_motion(r_,plan,stationary_spin(r_,end,goal_heading));
   ++complete;
   if(!draft || duration(plan)<duration(*draft))draft=plan;
-  return output_.submit(std::move(plan),run_,"ACTION_LATTICE",true);
+  const auto certified=output_.submit(std::move(plan),run_,"ACTION_LATTICE",true);
+  if(!certified && progress_ && finish_failure.empty())
+    finish_failure=run_.check(r_,*draft).reason;
+  goal_seconds+=std::chrono::duration<double>(Clock::now()-begin).count();
+  return certified;
 }
 
-void MotionSearch::search() {
+void MotionSearch::search(bool coarse_probe) {
   const auto from=r_.start.reference,to=r_.goal.reference;
   Sample initial;
   initial.reference=from;
@@ -597,36 +963,61 @@ void MotionSearch::search() {
   if(std::abs(turn(from.yaw,to.yaw))<=1.e-8)moving(0,-1,to);
   else if(std::hypot(from.x-to.x,from.y-to.y)<6.*r_.limits.radius)rolling_turn(0,-1,to);
   while(!queue_.empty()&&!run_.stop()){
-    if(finish(queue_.top().second))best_at_=1;
+    if(finish(queue_.top().second))return;
     queue_.pop();
   }
   if(!grid_.initialize())return;
   targets_=grid_.endpoints(to);
   const auto starts=grid_.endpoints(from);
   if(starts.empty()||targets_.empty())return;
-  remaining_=remaining_cost(grid_,to,targets_,std::max(1.5,3.*max_radius_),run_);
-  if(remaining_.empty())return;
-  for(int id:starts)if(std::isfinite(remaining_[id]))moving(0,id,grid_.pose(id));
+  const auto before_field=Clock::now();
+  if(grid_.dense()&&!progress_)remaining_=remaining_cost(grid_,to,targets_,std::max(1.5,3.*max_radius_),run_);
+  field_seconds=std::chrono::duration<double>(Clock::now()-before_field).count();
+  // Four headings are a quick probe for axis-aligned transport. If none
+  // connects, spend the forward expansions on a finer angular chart, where
+  // a rolling turn can bridge the disconnected backward components.
+  if(coarse_probe && !remaining_.empty() &&
+     std::none_of(starts.begin(),starts.end(),[&](int id){return std::isfinite(remaining_[id]);})){
+    finer_heading_needed=true;
+    return;
+  }
+  if(progress_)drive_actions(0);
+  else for(int id:starts)moving(0,id,grid_.pose(id));
   const bool allow_pivot=grid_.can_pivot();
   while(!queue_.empty()&&!run_.stop()){
     const auto index=queue_.top().second;
     queue_.pop();
     const auto id=nodes_[index].cell;
-    const auto& group=labels_.at(id);
+    const auto gate=nodes_[index].gate;
+    const auto& group=labels_.at(label_key(id,gate));
     if(std::find(group.begin(),group.end(),index)==group.end())continue;
     if(id<0){
-      if(finish(index) && !best_at_)best_at_=expanded+1;
-      if(complete>=5)break;
+      if(finish(index) || (!progress_ && complete>=5))break;
       continue;
     }
-    if(best_at_ && expanded>=best_at_+160)break;
     ++expanded;
-    nearest=std::min(nearest,double(remaining_[id]));
-    if(std::find(targets_.begin(),targets_.end(),id)!=targets_.end()){
+    if(remaining(id,gate)<nearest){
+      nearest=remaining(id,gate);
+      nearest_pose=nodes_[index].endpoint.reference;
+    }
+    if(gate==r_.ordered_reference_gates.size() &&
+       std::find(targets_.begin(),targets_.end(),id)!=targets_.end()){
       const auto p=nodes_[index].endpoint.reference;
       if(std::hypot(p.x-to.x,p.y-to.y)<1.e-7){
-        if(finish(index)&&!best_at_)best_at_=expanded+1;
+        if(finish(index) || (!progress_ && complete>=5))break;
       }else moving(index,-1,to);
+    }
+    if(progress_){
+      drive_actions(index);
+      const auto p=nodes_[index].endpoint.reference;
+      const auto heading=nodes_[index].endpoint.bodies[0].pose.yaw;
+      for(double d:{.45,1.25,2.5})for(double angle:{-1.35,-.70,-.35,.35,.70,1.35}){
+        const double course=heading+angle;
+        const Pose2d end{p.x+d*std::cos(course),p.y+d*std::sin(course),p.yaw};
+        const int target=grid_.cell(end);
+        if(target>=0)add(index,target,end,false,Mode::O);
+      }
+      continue;
     }
     for(auto [dx,dy]:directions){
       int next=id;
@@ -634,7 +1025,7 @@ void MotionSearch::search() {
       // permit approaching a corner without assuming the long step fits.
       for(int length=1;length<=10;++length){
         next=grid_.translate(next,dx,dy);
-        if(next<0 || !std::isfinite(remaining_[next]))break;
+        if(next<0)break;
         if(length==1||length==4||length==10)moving(index,next,grid_.pose(next));
       }
     }
@@ -645,12 +1036,12 @@ void MotionSearch::search() {
                               nodes_[index].endpoint.reference.yaw))<1.e-8){
       for(auto [dx,dy]:directions){
         const int next=grid_.translate(id,dx,dy);
-        if(next>=0 && remaining_[next]<remaining_[id])moving(parent,next,grid_.pose(next));
+        if(next>=0 && remaining(next,gate)<remaining(id,gate))moving(parent,next,grid_.pose(next));
       }
     }
     if(allow_pivot)for(int dir:{-1,1}){
       const auto next=grid_.rotate(id,dir);
-      if(next>=0 && std::isfinite(remaining_[next]))add(index,next,grid_.pose(next),true,Mode::A);
+      if(next>=0)add(index,next,grid_.pose(next),true,Mode::A);
     }
     for(int dir:{-1,1}){
       const auto p=grid_.pose(id);
@@ -663,7 +1054,7 @@ void MotionSearch::search() {
       for(int sign:{1,-1}){
         if(sign<0&&!r_.allow_reverse)continue;
         const int next=grid_.curved_target(id,sign*dx,sign*dy,dir);
-        if(next>=0&&remaining_[next]<remaining_[id])rolling_turn(index,next,grid_.pose(next));
+        if(next>=0)rolling_turn(index,next,grid_.pose(next));
       }
     }
   }
@@ -671,28 +1062,52 @@ void MotionSearch::search() {
 } // namespace
 void search_detail::plan_formation_actions(const Request& r,const std::vector<Box>& obstacles,
                                            const Run& run,ActionCandidates& candidates,Result& result){
-  constexpr std::array levels{std::pair{4,.20},std::pair{16,.15},std::pair{72,.10}};
+  std::optional<MapProgress> progress;
+  if(!r.cargo_polygon.empty() || !r.ordered_reference_gates.empty())progress.emplace(r,run);
+  const auto levels=progress?
+    std::vector{std::pair{72,.26}}:
+    std::vector{std::pair{4,.20},std::pair{16,.15},std::pair{72,.10}};
   for(std::size_t i=0;i<levels.size()&&!run.stop();++i){
     const auto [headings,spacing]=levels[i];
     const auto begin=Clock::now();
     const auto trial=run.until(begin+(run.end-begin)/static_cast<int>(levels.size()-i));
     const Cancel stopped=[&]{return trial.stop();};
     Lattice lattice(r,obstacles,headings,spacing,stopped);
-    MotionSearch search(r,lattice,trial,candidates);
-    search.search();
+    MotionSearch search(r,lattice,trial,candidates,progress?&*progress:nullptr);
+    search.search(headings==4 && i+1<levels.size());
     const double elapsed=std::chrono::duration<double>(Clock::now()-begin).count();
     result.seed_seconds+=elapsed;
     result.trace.push_back("ACTION_LATTICE:"+std::to_string(headings)+
       ":EXPANDED="+std::to_string(search.expanded)+":CHECKED="+std::to_string(search.checked)+
       ":SWEPT="+std::to_string(search.swept)+":COMPLETE="+std::to_string(search.complete)+
-      ":REMAIN="+std::to_string(search.nearest));
+      ":REMAIN="+std::to_string(search.nearest)+":FIELD_S="+std::to_string(search.field_seconds)+
+      ":GOAL_S="+std::to_string(search.goal_seconds)+":AT="+std::to_string(search.nearest_pose.x)+
+      ","+std::to_string(search.nearest_pose.y)+","+std::to_string(search.nearest_pose.yaw));
+    if(search.finer_heading_needed)result.trace.push_back("ACTION_REFINE_HEADING_RESOLUTION");
     if(search.draft)result.trace.push_back("ACTION_DRAFT_DURATION:"+std::to_string(duration(*search.draft)));
-    if(search.draft && !run.stop()){
+    if(!search.finish_failure.empty())result.trace.push_back("ACTION_DRAFT_CHECK:"+search.finish_failure);
+    if(search.draft && !run.stop() && candidates.allows(Mode::O)){
       const auto now=Clock::now();
       const auto polish=run.until(now+(run.end-now)/static_cast<int>(levels.size()-i));
-      refine_formation_actions(r,obstacles,polish,result.plan?*result.plan:*search.draft,candidates);
+      const auto& seed=result.plan?*result.plan:*search.draft;
+      if(!r.cargo_polygon.empty()){
+        std::string modes;
+        double prepare=0.;
+        for(const auto& phase:seed.phases){
+          if(phase.kind==Kind::Motion)modes.push_back("AOS"[static_cast<int>(phase.mode)]);
+          if(phase.kind==Kind::Prepare)prepare+=phase.duration;
+        }
+        result.trace.push_back("ACTION_SEARCH_PROTOCOL:"+modes+":PREPARE_S="+std::to_string(prepare));
+      }
+      const auto proof=refine_formation_actions(r,obstacles,polish,seed,candidates);
+      const double fitted=std::chrono::duration<double>(Clock::now()-now).count();
+      result.edit_seconds+=fitted;
+      result.trace.push_back("ACTION_REFINE:WALL_S="+std::to_string(fitted)+":AUDIT_S="+std::to_string(proof));
     }
     if(result.plan)break;
   }
+  const auto clock_start=Clock::now();
+  candidates.polish_clock(run);
+  result.edit_seconds+=std::chrono::duration<double>(Clock::now()-clock_start).count();
 }
 } // namespace fwis_hybrid_joint
