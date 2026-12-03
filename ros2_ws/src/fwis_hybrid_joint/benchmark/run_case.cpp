@@ -541,6 +541,7 @@ Value analyze_sections(const hj::Request& r,const Value& input,hj::Clock::time_p
       throw std::invalid_argument("MTCG witness did not reach terminal station");
     const auto timed=[&](const hj::Plan& shape) {
       auto solution=hj::retime_geometry(r,shape,deadline);
+      hj::search_detail::align_terminal(r,{deadline,{}},solution);
       if (solution.plan && !hj::route_satisfied(r.ordered_reference_gates,*solution.plan,deadline)) {
         solution.plan.reset();
         solution.reason="ORDERED_REFERENCE_GATES";
@@ -548,18 +549,23 @@ Value analyze_sections(const hj::Request& r,const Value& input,hj::Clock::time_p
       return solution;
     };
     auto solved=timed(motions);
+    const auto aligned=[](const hj::Result& result) {
+      return result.terminal_alignment=="aligned" || result.terminal_alignment=="already_aligned";
+    };
     if (solved.plan) out["section_stop_duration_s"]=hj::duration(*solved.plan);
     out["shared_cruise_clock"]=false;
     const auto continuous=hj::mtcg::join_cruises(r,motions,deadline);
     if (continuous.phases.size()<motions.phases.size() && hj::Clock::now()<deadline) {
       auto refined=timed(continuous);
       out["refinement_reason"]=refined.reason;
-      if (refined.plan && (!solved.plan || hj::duration(*refined.plan)<hj::duration(*solved.plan))) {
+      if (refined.plan && (!solved.plan || (aligned(refined)!=aligned(solved) ? aligned(refined) :
+                                     hj::duration(*refined.plan)<hj::duration(*solved.plan)))) {
         solved=std::move(refined);
         out["shared_cruise_clock"]=true;
       }
     }
     out["reason"]=solved.reason;
+    out["terminal_alignment"]=solved.terminal_alignment;
     if (solved.plan) {
       out["status"]="CERTIFIED_WITNESS";
       out["plan"]=encode(*solved.plan);

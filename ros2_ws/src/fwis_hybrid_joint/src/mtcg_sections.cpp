@@ -204,6 +204,11 @@ Assessment analyze(const Request& r, const std::vector<Station>& stations, bool 
   Portals portals(stations.size());
   portal(portals.front(),r.start.reference).incoming.push_back(r.start.heading);
   portal(portals.back(),r.goal.reference).outgoing.push_back(r.goal.heading);
+  if (r.align_terminal_chassis) {
+    Headings aligned{};
+    aligned.fill(r.goal.reference.yaw);
+    insert(portal(portals.back(),r.goal.reference).outgoing,aligned,r.vehicles.size());
+  }
   // A rotation is useful only between actual entry/exit states. Construct
   // these relations after the translating curves have supplied witnesses.
   std::size_t cursor=0;
@@ -327,6 +332,7 @@ Connection connect(const Request& r, const Assessment& graph, std::size_t statio
     best[4*i+3]=Cost{};
     open.push({Cost{},4*i+3});
   }
+  auto terminal=absent;
   while (!open.empty()) {
     if (Clock::now()>=deadline) return result;
     const auto [cost,key]=open.top(); open.pop();
@@ -334,10 +340,10 @@ Connection connect(const Request& r, const Assessment& graph, std::size_t statio
     const auto& v=states[key/4];
     result.furthest=std::max(result.furthest,v.station);
     if (v.station+1==stations && matches(v,r.goal)) {
-      for (auto p=key;parent[p].first!=absent;p=parent[p].first)
-        result.edges.push_back(parent[p].second);
-      std::reverse(result.edges.begin(),result.edges.end());
-      break;
+      if (terminal==absent) terminal=key;
+      const bool aligned=std::all_of(v.heading.begin(),v.heading.begin()+r.vehicles.size(),
+        [&](double h){return std::abs(angle(h-v.pose.yaw))<=pi/180.;});
+      if (!r.align_terminal_chassis || aligned) { terminal=key; break; }
     }
     const auto [changes,oblique,steps]=cost;
     for (const auto& e:v.edges) {
@@ -346,6 +352,11 @@ Connection connect(const Request& r, const Assessment& graph, std::size_t statio
       if (best[next] && *best[next]<=proposed) continue;
       best[next]=proposed; parent[next]={key,e.index}; open.push({proposed,next});
     }
+  }
+  if (terminal!=absent) {
+    for (auto p=terminal;parent[p].first!=absent;p=parent[p].first)
+      result.edges.push_back(parent[p].second);
+    std::reverse(result.edges.begin(),result.edges.end());
   }
   result.complete=true;
   return result;

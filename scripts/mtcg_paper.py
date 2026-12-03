@@ -273,6 +273,7 @@ def evaluate(case, folder, blade, binary, repeats, baseline_binary):
         old = native(baseline_binary, dict(base, operation="solve"))
         row["v4_wall_s"] = time.perf_counter()-tick
         row["v4_status"] = old["status"]
+        row["v4_terminal_alignment"] = old.get("terminal_alignment")
         row["v4_solve_s"] = old.get("wall_s")
         row["v4_transport_s"] = old.get("duration_s")
         row["v4_solver_audit"] = old.get("audit", {})

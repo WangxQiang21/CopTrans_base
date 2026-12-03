@@ -63,6 +63,15 @@ class SectionTest(unittest.TestCase):
         self.assertEqual(probe["witness"]["status"], "CERTIFIED_WITNESS")
         self.assertAlmostEqual(probe["witness"]["duration_s"], out["duration_s"])
 
+    def test_optional_terminal_alignment_obeys_fixed_headings(self):
+        r = request()
+        r["align_terminal_chassis"] = True
+        r["goal"]["heading"][0] = .2
+        out = run(r, [-4, 0, 4], probe=True)
+        self.assertTrue(out["connected"])
+        self.assertEqual(out["witness"]["status"], "CERTIFIED_WITNESS")
+        self.assertEqual(out["witness"]["terminal_alignment"], "skipped_heading_constraint")
+
 
 if __name__=="__main__":
     unittest.main()

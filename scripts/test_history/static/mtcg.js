@@ -34,7 +34,7 @@ function group(label, rows) {
   for (const r of rows) {
     const tr = body.insertRow();
     const fields = [r.case, r.intervals ? r.covered+" / "+r.intervals : "未测",
-      r.boundary_connected === undefined ? "未测" : r.boundary_connected ? "是" : "否",
+      r.boundary_connected === undefined ? "未测" : r.boundary_connected ? "是" : "止于截面 "+r.furthest,
       seconds(r.exhaustive_s)+" / "+seconds(r.filtered_s), seconds(r.v4_wall_s)+" / "+seconds(r.v5_wall_s),
       seconds(r.v4_transport_s)+" / "+seconds(certified(r) ? r.witness.duration_s : null),
       (r.v4_switches ?? "未测")+" / "+(certified(r) ? r.witness.switches : "未测"),
@@ -55,6 +55,16 @@ try {
   const improved = analyzed.filter(r => r.filtered_s < r.exhaustive_s).length;
   const regressed = analyzed.filter(r => r.filtered_s > r.exhaustive_s).length;
   const kept = rows.filter(certified);
+  const paired = kept.filter(passedV4);
+  const durationGain = paired.filter(r => r.witness.duration_s < r.v4_transport_s).length;
+  const durationLoss = paired.filter(r => r.witness.duration_s > r.v4_transport_s).length;
+  const wallGain = paired.filter(r => r.v5_wall_s < r.v4_wall_s).length;
+  const wallLoss = paired.filter(r => r.v5_wall_s > r.v4_wall_s).length;
+  document.querySelector("#comparison").textContent =
+    "两版都有整轨证书的 "+paired.length+" 例中，规划墙钟改善 "+wallGain+" 例、回退 "+wallLoss+
+    " 例、持平 "+(paired.length-wallGain-wallLoss)+" 例。计划运输时间改善 "+durationGain+
+    " 例、回退 "+durationLoss+" 例、持平 "+(paired.length-durationGain-durationLoss)+
+    " 例。其余 "+(rows.length-paired.length)+" 例缺少可比的完整轨迹。";
   document.querySelector("#source").textContent =
     (record.branch ?? "hybrid-joint-v5-mtcg")+" / "+(record.code_revision?.slice(0, 8) ?? "MTCG P0")+
     " · 对比 v4 "+(record.v4_revision?.slice(0, 8) ?? "归档")+
