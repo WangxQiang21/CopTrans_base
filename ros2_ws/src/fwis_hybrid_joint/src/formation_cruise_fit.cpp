@@ -1,4 +1,5 @@
 #include "action_search.hpp"
+#include "mtcg_sections.hpp"
 #include "channel_repair.hpp"
 
 #include <Eigen/Core>
@@ -178,13 +179,27 @@ std::vector<Point> outline_samples(const CargoPolygon& polygon,double spacing) {
 
 class CruiseFit {
 public:
-  CruiseFit(const Request& r,const DistanceField& field,const StationPath& path,double spacing,bool dense)
+  CruiseFit(const Request& r,const DistanceField& field,const StationPath& path,double spacing,bool dense,
+            std::optional<std::array<double,2>> tangents=std::nullopt)
       : r_(r),field_(field),length_(path.station.back()),
         count_(std::clamp(int(std::ceil(length_/spacing)),6,300)),step_(length_/count_),
         preferred_(count_+5,3),cargo_(outline_samples(r.cargo_polygon,dense?.075:.32)),
         replay_(outline_samples(r.replay_cargo_polygon,dense?.085:.42)),
         cargo_gap_(dense?.079:.075),replay_gap_(dense?.095:.085),cargo_weight_(dense?7.:5.),
         replay_weight_(dense?7.:4.) {
+    if(tangents){
+      coupled_=true;
+      cargo_weight_=40.; replay_weight_=22.;
+      cargo_gap_=r.cargo_polygon.empty()?.16:.10;
+      replay_gap_=.105;
+    }
+    if(coupled_ && cargo_.empty() && r.cargo){
+      const auto& b=*r.cargo;
+      CargoPolygon corners;
+      for(auto [sx,sy]:{std::pair{-1,-1},{1,-1},{1,1},{-1,1}})
+        corners.push_back({b[0]+sx*b[2]/2,b[1]+sy*b[3]/2});
+      cargo_=outline_samples(corners,.16);
+    }
     std::vector<double> knots(6,0.);
     for(int j=1;j<count_;++j)knots.push_back(step_*j);
     knots.insert(knots.end(),6,length_);
@@ -198,14 +213,28 @@ public:
       const double start=greville(knots,i),end=greville(knots,last)-length_;
       const auto& a=r.start.reference;
       const auto& b=r.goal.reference;
-      preferred_.row(i)=Jet(a.x+start*std::cos(r.start.heading[0]),a.y+start*std::sin(r.start.heading[0]),
-                             yaw_scale*a.yaw);
-      preferred_.row(last)=Jet(b.x+end*std::cos(r.goal.heading[0]),b.y+end*std::sin(r.goal.heading[0]),
+      preferred_.row(i)=Jet(a.x+start*std::cos(tangents?(*tangents)[0]:r.start.heading[0]),a.y+start*std::sin(tangents?(*tangents)[0]:r.start.heading[0]),
+                             yaw_scale*(tangents?path.poses.front().z()+delta(path.poses.front().z(),a.yaw):a.yaw));
+      preferred_.row(last)=Jet(b.x+end*std::cos(tangents?(*tangents)[1]:r.goal.heading[0]),b.y+end*std::sin(tangents?(*tangents)[1]:r.goal.heading[0]),
                                 yaw_scale*(path.poses.back().z()+delta(path.poses.back().z(),b.yaw)));
     }
     const int samples=int(std::ceil(length_/(dense?.20:.32)));
     basis_.reserve(samples+1);
     for(int j=0;j<=samples;++j)basis_.push_back(spline_basis(knots,length_*j/samples,count_));
+  }
+
+  void focus(const std::vector<std::pair<std::size_t,bool>>& blocked) {
+    if(pressure_.empty()){
+      pressure_.assign(count_,1.);
+      curvature_pressure_.assign(count_,1.);
+    }
+    for(auto [k,curvature]:blocked){
+      auto& weight=curvature?curvature_pressure_:pressure_;
+      for(int delta=-2;delta<=2;++delta){
+        const int j=int(k)+delta;
+        if(j>=0 && j<count_)weight[j]=std::min(512.,weight[j]*(delta==0?8.:2.));
+      }
+    }
   }
 
   Vector start() const {
@@ -223,11 +252,14 @@ public:
         for(int k=0;k<4;++k)jet[k]+=point*stencil.weights[k][j];
       }
       std::array<Jet,4> derivative{Jet::Zero(),Jet::Zero(),Jet::Zero(),Jet::Zero()};
-      total+=sample_cost(jet[0],jet[1],derivative[0],derivative[1]);
+      const auto span=std::min<std::size_t>(stencil.first,count_-1);
+      const double pressure=pressure_.empty()?1.:pressure_[span];
+      total+=sample_cost(jet[0],jet[1],derivative[0],derivative[1],pressure);
       const Jet acceleration_weight(5.,5.,3.),jerk_weight(2.,2.,2.);
       derivative[2]=2.*acceleration_weight.cwiseProduct(jet[2]);
       derivative[3]=2.*jerk_weight.cwiseProduct(jet[3]);
       total+=.5*(derivative[2].dot(jet[2])+derivative[3].dot(jet[3]));
+      if(coupled_)total+=mount_curvature(jet,derivative,curvature_pressure_.empty()?1.:curvature_pressure_[span]);
       for(std::size_t j=0;j<6;++j)
         for(int k=0;k<4;++k)g.row(stencil.first+j)+=stencil.weights[k][j]*derivative[k].transpose();
     }
@@ -263,6 +295,33 @@ private:
   std::vector<Stencil> basis_;
   std::vector<Point> cargo_,replay_;
   double cargo_gap_,replay_gap_,cargo_weight_,replay_weight_;
+  bool coupled_=false;
+  std::vector<double> pressure_,curvature_pressure_;
+  double mount_curvature(const std::array<Jet,4>& jet,std::array<Jet,4>& grad,double pressure) const {
+    const double theta=jet[0].z()/yaw_scale,w=jet[1].z()/yaw_scale,alpha=jet[2].z()/yaw_scale;
+    const double c=std::cos(theta),s=std::sin(theta);
+    double cost=0.;
+    for(const auto& body:r_.vehicles){
+      const Eigen::Vector2d offset(c*body[0]-s*body[1],s*body[0]+c*body[1]);
+      const Eigen::Vector2d normal(-offset.y(),offset.x());
+      const Eigen::Vector2d v=jet[1].head<2>()+w*normal;
+      const Eigen::Vector2d a=jet[2].head<2>()+alpha*normal-w*w*offset;
+      const double vv=std::max(v.squaredNorm(),1.e-6),cube=vv*std::sqrt(vv);
+      const double k=(v.x()*a.y()-v.y()*a.x())/cube;
+      const double excess=std::abs(k)-.77/r_.limits.radius;
+      if(excess<=0.)continue;
+      const double weight=35.*pressure,scale=2.*weight*excess*std::copysign(1.,k);
+      cost+=weight*excess*excess;
+      const Eigen::Vector2d dv=scale*(Eigen::Vector2d(a.y(),-a.x())/cube-3.*k*v/vv);
+      const Eigen::Vector2d da=scale*Eigen::Vector2d(-v.y(),v.x())/cube;
+      grad[0].z()+=(dv.dot(-w*offset)+da.dot(-alpha*offset-w*w*normal))/yaw_scale;
+      grad[1].head<2>()+=dv;
+      grad[1].z()+=(dv.dot(normal)-2.*w*da.dot(offset))/yaw_scale;
+      grad[2].head<2>()+=da;
+      grad[2].z()+=da.dot(normal)/yaw_scale;
+    }
+    return cost;
+  }
 
   static double greville(const std::vector<double>& knots,int j) {
     return (knots[j+1]+knots[j+2]+knots[j+3]+knots[j+4]+knots[j+5])/5.;
@@ -273,10 +332,11 @@ private:
     return c;
   }
 
-  double sample_cost(const Jet& q,const Jet& velocity,Jet& position_grad,Jet& velocity_grad) const {
+  double sample_cost(const Jet& q,const Jet& velocity,Jet& position_grad,Jet& velocity_grad,double pressure) const {
     const double yaw=q.z()/yaw_scale,c=std::cos(yaw),s=std::sin(yaw);
     double value=0.;
     auto repel=[&](double rx,double ry,double ox,double oy,double gap,double weight){
+      weight*=pressure;
       const auto distance=field_.sample(q.x()+rx+ox,q.y()+ry+oy);
       const double e=std::max(0.,gap-distance.x());
       const double dx=-2.*weight*e*distance.y(),dy=-2.*weight*e*distance.z();
@@ -291,7 +351,7 @@ private:
     }
     for(const auto& body:r_.vehicles){
       const double rx=c*body[0]-s*body[1],ry=s*body[0]+c*body[1];
-      repel(rx,ry,0.,0.,.025+.5*std::hypot(body[2],body[3]),12.);
+      repel(rx,ry,0.,0.,(coupled_?.075:.025)+.5*std::hypot(body[2],body[3]),coupled_?55.:12.);
       const double omega=velocity.z()/yaw_scale;
       const double vx=velocity.x()-omega*ry,vy=velocity.y()+omega*rx;
       const double speed=std::sqrt(vx*vx+vy*vy+1.e-10);
@@ -361,6 +421,50 @@ void improve_fit(const CruiseFit& fit,Vector& state,int iterations,const Run& ru
 }
 
 } // namespace
+
+// Each degree-five control belongs to up to six neighbouring sections. Moving
+// it adjusts their shared position, yaw and derivatives in one map objective.
+Phase fit_mtcg_sections(const Request& r,const std::vector<mtcg::Station>& guide,const Run& run) {
+  Plan polyline;
+  Phase spatial;
+  for(std::size_t i=1;i<guide.size();++i){
+    const auto& a=guide[i-1];const auto& b=guide[i];
+    Piece piece;
+    for(int j=0;j<=5;++j){
+      const double u=j/5.;
+      piece.x[j]=a.x+u*(b.x-a.x);piece.y[j]=a.y+u*(b.y-a.y);
+      piece.yaw[j]=a.cargo_yaw+u*delta(a.cargo_yaw,b.cargo_yaw);
+    }
+    spatial.pieces.push_back(piece);
+  }
+  polyline.phases.push_back(std::move(spatial));
+  StationPath path(polyline);
+  if(path.poses.size()<2 || path.station.back()<1.e-5)return {};
+  const DistanceField field(*r.grid,run);
+  if(!field.ready())return {};
+  const bool long_load=!r.cargo_polygon.empty();
+  CruiseFit fit(r,field,path,long_load?1.65:.85,path.station.back()<120.,
+                std::array<double,2>{guide.front().tangent,guide.back().tangent});
+  auto state=fit.start();
+  SeedGeometry oracle(r);
+  Phase phase;
+  for(int pass=0;pass<9 && !run.stop();++pass){
+    improve_fit(fit,state,long_load?100:190,run);
+    phase=fit.phase(state);
+    std::vector<std::pair<std::size_t,bool>> blocked;
+    for(std::size_t j=0;j<phase.pieces.size() && !run.stop();++j){
+      Phase local;
+      local.pieces.push_back(phase.pieces[j]);
+      const auto proof=oracle.sweep(local,run.end,run.cancel);
+      if(!proof.executable)blocked.emplace_back(j,proof.reason=="ACKERMANN_CURVATURE");
+    }
+    if(blocked.empty())break;
+    // Increase clearance pressure only on the broken edge and its shared
+    // neighbours. Keep the current controls and the exact acceptance oracle.
+    fit.focus(blocked);
+  }
+  return phase;
+}
 
 double refine_polygon_cruise(const Request& r,const Plan& plan,const Run& run,ActionCandidates& output) {
   if(run.stop() || !r.goal.constrain_reference_yaw)return 0.;

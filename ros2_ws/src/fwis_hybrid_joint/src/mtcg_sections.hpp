@@ -1,4 +1,5 @@
 #pragma once
+#include <map>
 
 #include "fwis_hybrid_joint/model.hpp"
 
@@ -16,6 +17,8 @@ struct Assessment {
   std::vector<Relation> trials;
   std::vector<std::size_t> spatially_certified;
   std::size_t screened_out{}, swept{}, inconclusive{};
+  std::map<std::string,std::size_t> rejections;
+  std::size_t station_count{};
   bool complete{};
 };
 
@@ -23,9 +26,16 @@ struct Assessment {
 // chassis. No relation authorizes execution or assigns a phase clock.
 Assessment analyze(const Request&, const std::vector<Station>&, bool prefilter,
                    Clock::time_point deadline, const Cancel& cancel = {});
+// Build directed sections of one jointly fitted corridor. Each shared spline
+// control affects the entry and exit on both sides of a portal.
+Assessment analyze_joint(const Request&,const std::vector<Station>&,bool,Clock::time_point);
+// Moving sections cut from one C4 spline share a single clock between true
+// stops. Every reconstructed plan must pass the independent full certificate.
+Result time_joint(const Request&, const Plan&, Clock::time_point);
+
 struct Connection {
   std::vector<std::size_t> edges;
-  std::size_t furthest{};
+  std::size_t furthest{}, earliest{}, meeting{};
   bool complete{};
 };
 Connection connect(const Request&, const Assessment&, std::size_t stations, Clock::time_point deadline);

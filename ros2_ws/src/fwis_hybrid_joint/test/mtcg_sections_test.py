@@ -63,6 +63,26 @@ class SectionTest(unittest.TestCase):
         self.assertEqual(probe["witness"]["status"], "CERTIFIED_WITNESS")
         self.assertAlmostEqual(probe["witness"]["duration_s"], out["duration_s"])
 
+    def test_two_sided_join_and_independent_certificate(self):
+        r = request()
+        r["start"]["heading"] = [.18, -.22, 0.]
+        answer = run(r, [-4, -2, 0, 2, 4], probe=True, joint_portals=True)
+        self.assertTrue(answer["connected"])
+        self.assertTrue(0 <= answer["meeting"] < len(answer["sections"]))
+        plan = answer["witness"]["plan"]
+        self.assertEqual([p["mode"] for p in plan if p["kind"]=="motion"], ["S", "A"])
+        proof = dict(operation="certify", request=r, budget_s=6., plan=plan)
+        audit = json.loads(subprocess.check_output([BINARY], input=json.dumps(proof), text=True))
+        self.assertTrue(audit["executable"])
+
+    def test_solid_wall_separates_reachable_frontiers(self):
+        r = request()
+        r["grid"]["occupied_runs"] = [[i*160+79,2] for i in range(120)]
+        answer = run(r, [-4, -2, 0, 2, 4], probe=True, joint_portals=True)
+        self.assertFalse(answer["connected"])
+        self.assertLess(answer["furthest"], answer["earliest"])
+        self.assertNotIn("witness", answer)
+
     def test_optional_terminal_alignment_obeys_fixed_headings(self):
         r = request()
         r["align_terminal_chassis"] = True

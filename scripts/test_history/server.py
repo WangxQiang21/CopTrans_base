@@ -83,7 +83,10 @@ class HistoryHandler(BaseHTTPRequestHandler):
             return
         if route.path == "/api/mtcg":
             archives = sorted({path for root in self.server.index.roots
-                               for path in (root.parent / "experiments").glob("*/mtcg-p0.json")})
+                               for path in (root.parent / "experiments").glob("*/mtcg-p[0-9]*.json")})
+            chosen = parse_qs(route.query).get("report", [None])[0]
+            if chosen:
+                archives = [p for p in archives if p.parent.name+"/"+p.stem==chosen]
             if not archives:
                 self.json({"error": "所选归档目录没有 MTCG 区段实验"}, 404)
             else:

@@ -505,7 +505,10 @@ Value analyze_sections(const hj::Request& r,const Value& input,hj::Clock::time_p
     const auto s=array<double,6>(row);
     stations.push_back({s[0],s[1],s[2],s[3],s[4],s[5]});
   }
-  const auto result=hj::mtcg::analyze(r,stations,input.get("prefilter",true).asBool(),deadline);
+  const bool joint=input.get("joint_portals",false).asBool();
+  const auto result=(joint?hj::mtcg::analyze_joint(r,stations,input.get("prefilter",true).asBool(),deadline):
+                            hj::mtcg::analyze(r,stations,input.get("prefilter",true).asBool(),deadline));
+  const auto station_count=joint?result.station_count:stations.size();
   Value out;
   out["status"]=result.complete?"ANALYZED":"INCOMPLETE";
   const auto time_witness=[&](const std::vector<std::size_t>& ids) {
@@ -537,7 +540,7 @@ Value analyze_sections(const hj::Request& r,const Value& input,hj::Clock::time_p
       }
       motions.phases.push_back(std::move(ph));
     }
-    if (station+1!=stations.size() || motions.phases.empty())
+    if (station+1!=station_count || motions.phases.empty())
       throw std::invalid_argument("MTCG witness did not reach terminal station");
     const auto timed=[&](const hj::Plan& shape) {
       auto solution=hj::retime_geometry(r,shape,deadline);
@@ -548,6 +551,17 @@ Value analyze_sections(const hj::Request& r,const Value& input,hj::Clock::time_p
       }
       return solution;
     };
+    if(joint){
+      auto solved=hj::mtcg::time_joint(r,motions,deadline);
+      out["shared_cruise_clock"]=true;
+      out["reason"]=solved.reason; out["terminal_alignment"]=solved.terminal_alignment;
+      out["status"]=solved.plan?"CERTIFIED_WITNESS":"UNCERTIFIED_WITNESS";
+      if(solved.plan){
+        out["plan"]=encode(*solved.plan);out["duration_s"]=hj::duration(*solved.plan);
+        out["mode_sequence"]=mode_sequence(*solved.plan);
+      }
+      return out;
+    }
     auto solved=timed(motions);
     const auto aligned=[](const hj::Result& result) {
       return result.terminal_alignment=="aligned" || result.terminal_alignment=="already_aligned";
@@ -586,13 +600,16 @@ Value analyze_sections(const hj::Request& r,const Value& input,hj::Clock::time_p
   }
   if (input.get("probe",false).asBool() && result.complete) {
     const auto started=hj::Clock::now();
-    const auto probe=hj::mtcg::connect(r,result,stations.size(),deadline);
+    const auto probe=hj::mtcg::connect(r,result,station_count,deadline);
     out["connection_s"]=std::chrono::duration<double>(hj::Clock::now()-started).count();
     out["connected"]=!probe.edges.empty();
     out["furthest"]=Json::UInt64(probe.furthest);
+    out["earliest"]=Json::UInt64(probe.earliest);
+    if(!probe.edges.empty())out["meeting"]=Json::UInt64(probe.meeting);
     if (!probe.complete) out["status"]="INCOMPLETE";
     if (!probe.edges.empty()) out["witness"]=time_witness(probe.edges);
   }
+  for(const auto& [why,n]:result.rejections)out["rejections"][why]=Json::UInt64(n);
   out["construction_s"]=result.construction_s;
   out["assessment_s"]=result.assessment_s;
   out["trials"]=Json::UInt64(result.trials.size());
@@ -601,7 +618,7 @@ Value analyze_sections(const hj::Request& r,const Value& input,hj::Clock::time_p
   out["inconclusive"]=Json::UInt64(result.inconclusive);
   out["certified_ids"]=json_array(result.spatially_certified);
   out["sections"]=Value(Json::arrayValue);
-  for (std::size_t k=0;k<stations.size();++k) {
+  for (std::size_t k=0;k<station_count;++k) {
     Value counts;
     for (const char* name:{"A","O","S","A_pivot"}) counts[name]=0;
     out["sections"].append(counts);

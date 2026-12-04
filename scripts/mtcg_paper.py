@@ -4,232 +4,20 @@ from datetime import datetime
 import gzip
 import hashlib
 import json
-import math
-import os
 from pathlib import Path
 from statistics import median
 import subprocess
 import time
 
-import numpy as np
-from scipy import ndimage, sparse
-from scipy.sparse.csgraph import dijkstra
+import sys
 
 
 PROJECT = Path(__file__).resolve().parents[1]
 RUNS = PROJECT / "reports/runs"
+sys.path.insert(0, str(PROJECT / "ros2_ws/src/fwis_hybrid_joint"))
+from mtcg_planner import native, solve
 
 
-def fit_portals(request, cells, xy, anchors, origin, res):
-    """Choose cargo offset and yaw from map clearance along the actual outline."""
-    cargo = request["cargo"]
-    if request.get("cargo_polygon"):
-        polygon = np.asarray(request["cargo_polygon"])
-    else:
-        polygon = np.array([[cargo[0]+u*cargo[2]/2, cargo[1]+v*cargo[3]/2]
-                            for u, v in [(-1, -1), (1, -1), (1, 1), (-1, 1)]])
-    # Clearance only ranks hypotheses. The spatial oracle still uses every
-    # original occupied cell and the complete collision shapes and reserve.
-    outline = []
-    for p, q in zip(polygon, np.roll(polygon, -1, axis=0)):
-        count = max(1, math.ceil(np.linalg.norm(q-p)/.4))
-        outline.extend(p+np.arange(count)[:, None]/count*(q-p))
-    vehicle = np.asarray(request["vehicles"])
-    body = np.vstack((outline, vehicle[:, :2]))
-    radii = np.r_[np.zeros(len(outline)), np.linalg.norm(vehicle[:, 2:], axis=1)/2]
-    stride = max(1, round(.12/res))
-    field_res = res*stride
-    h, w = cells.shape
-    padded = np.pad(cells, ((0, -h % stride), (0, -w % stride)), constant_values=True)
-    blocked = np.pad(padded.reshape(padded.shape[0]//stride, stride, -1, stride).any(axis=(1, 3)), 1,
-                     constant_values=True)
-    field = ((ndimage.distance_transform_edt(~blocked)-ndimage.distance_transform_edt(blocked))
-             *field_res).astype(np.float32)
-    lever = max(np.linalg.norm(body, axis=1))
-    arc = np.r_[0., np.cumsum(np.linalg.norm(np.diff(xy, axis=0), axis=1))]
-    # Fit along the map at a resolution determined by the vehicle span. A
-    # tangent over a physical baseline is robust to diagonals in the grid.
-    sample = np.unique(np.r_[np.linspace(0., arc[-1], max(3, math.ceil(arc[-1]/.8)+1)),
-                              arc[sorted(anchors)]])
-    interpolate = lambda at: np.column_stack([np.interp(at, arc, col) for col in xy.T])
-    center = interpolate(sample)
-    reach = max(1., min(lever*.65, 4.5))
-    chord = interpolate(sample+reach)-interpolate(sample-reach)
-    guide_yaw = np.unwrap(np.arctan2(chord[:, 1], chord[:, 0]))
-    normal = np.column_stack((-np.sin(guide_yaw), np.cos(guide_yaw)))
-    elongated = max(cargo[2:])/min(cargo[2:])>3.
-    # A long narrow shape needs finer angles: a tiny angular displacement
-    # moves its ends by a full map cell. Body asymmetry matters at both ends.
-    tilt = np.deg2rad(np.arange(-12, 12.1, 1.5) if elongated else np.arange(-90, 91, 15))
-    shift = np.linspace(-max(.9, 1.1*min(cargo[2:])), max(.9, 1.1*min(cargo[2:])), 15)
-    margin = np.empty((len(sample), len(shift), len(tilt)))
-    for i, (p, tangent) in enumerate(zip(center, guide_yaw)):
-        angle = tangent+tilt
-        c, s = np.cos(angle)[:, None], np.sin(angle)[:, None]
-        hull_x = c*body[:, 0]-s*body[:, 1]
-        hull_y = s*body[:, 0]+c*body[:, 1]
-        pts = p+shift[:, None]*normal[i]
-        col = (pts[:, 0, None, None]+hull_x-origin[0])/field_res+.5
-        row = (pts[:, 1, None, None]+hull_y-origin[1])/field_res+.5
-        gaps = ndimage.map_coordinates(field, [row, col], order=1, mode="constant", cval=-10.)-radii
-        margin[i] = np.min(gaps, axis=2)
-    # A banded dynamic program selects a coherent chart on adjacent slices.
-    # Saturation keeps generous clearances from pulling the load off course.
-    quality = np.minimum(.55, margin)-.055*np.abs(shift[None, :, None])-.06*np.abs(tilt)
-    pin = len(shift)//2
-    for at in anchors:
-        i = int(np.searchsorted(sample, arc[at]))
-        quality[i, :pin] = quality[i, pin+1:] = -np.inf
-    previous = quality[0].copy()
-    parents = np.zeros(quality.shape, np.int16)
-    labels = np.arange(len(shift)*len(tilt), dtype=np.int16).reshape(previous.shape)
-    for i in range(1, len(sample)):
-        best = np.full(previous.shape, -np.inf)
-        for ds in (-1, 0, 1):
-            for da in (-1, 0, 1):
-                dest = (slice(max(0, ds), min(len(shift), len(shift)+ds)),
-                        slice(max(0, da), min(len(tilt), len(tilt)+da)))
-                src = (slice(max(0, -ds), min(len(shift), len(shift)-ds)),
-                       slice(max(0, -da), min(len(tilt), len(tilt)-da)))
-                score = previous[src]-.09*abs(ds)-.08*abs(da)
-                take = score>best[dest]
-                np.copyto(best[dest], score, where=take)
-                np.copyto(parents[i][dest], labels[src], where=take)
-        previous = best+quality[i]
-    path = [int(np.argmax(previous))]
-    for layer in parents[:0:-1]:
-        path.append(int(layer.flat[path[-1]]))
-    lanes, yaws = np.unravel_index(path[::-1], previous.shape)
-    smooth = lambda v: ndimage.gaussian_filter1d(v, 1.35, mode="nearest")
-    displacement = smooth(shift[lanes])
-    for at in anchors:
-        displacement[np.searchsorted(sample, arc[at])] = 0.
-    contour = center+displacement[:, None]*normal
-    fitted = np.column_stack([np.interp(arc, sample, col) for col in contour.T])
-    yaw = guide_yaw+smooth(tilt[yaws])
-    cargo_yaw = np.interp(arc, sample, yaw)
-    for i, boundary in [(0, request["start"]), (-1, request["goal"])]:
-        if boundary["constrain_reference_yaw"]:
-            cargo_yaw[i] += math.remainder(boundary["reference"][2]-cargo_yaw[i], math.tau)
-    travel = np.column_stack([np.interp(arc+reach/2, arc, col)-np.interp(arc-reach/2, arc, col)
-                              for col in fitted.T])
-    tangent = np.unwrap(np.arctan2(travel[:, 1], travel[:, 0]))
-    return fitted, tangent, cargo_yaw
-
-
-def corridor(request):
-    """Map-only, clearance-biased guide. Gate visits are pinned before smoothing."""
-    grid = request["grid"]
-    res = grid["resolution"]
-    origin = np.array(grid["origin"][:2])
-    h, w = grid["height"], grid["width"]
-    cells = np.zeros(h*w, bool)
-    for start, size in grid["occupied_runs"]:
-        cells[start:start+size] = True
-    stride = max(1, round(.30/res))
-    scale = res*stride
-    bitmap = np.pad(cells.reshape(h, w), ((0, -h % stride), (0, -w % stride)),
-                    constant_values=True)
-    blocked = bitmap.reshape(bitmap.shape[0]//stride, stride, -1, stride).any(axis=(1, 3))
-    rows, cols = blocked.shape
-    clearance = ndimage.distance_transform_edt(np.pad(~blocked, 1))[1:-1, 1:-1]*scale
-    ids = np.arange(rows*cols).reshape(rows, cols)
-    source, dest, costs = [], [], []
-    span = min(request["cargo"][2:])/2
-    for dy, dx in [(0, 1), (1, 0), (1, 1), (1, -1)]:
-        iy, ix = np.mgrid[max(0, -dy):min(rows, rows-dy), max(0, -dx):min(cols, cols-dx)]
-        jy, jx = iy+dy, ix+dx
-        free = ~(blocked[iy, ix] | blocked[jy, jx])
-        if dx and dy:
-            free &= ~(blocked[iy, jx] | blocked[jy, ix])
-        a, b = ids[iy[free], ix[free]], ids[jy[free], jx[free]]
-        gap = np.minimum(clearance.ravel()[a], clearance.ravel()[b])
-        weight = scale*math.hypot(dx, dy)*(1+(max(scale, span)/gap)**2)
-        source.extend([a, b])
-        dest.extend([b, a])
-        costs.extend([weight, weight])
-    graph = sparse.csr_matrix((np.concatenate(costs), (np.concatenate(source), np.concatenate(dest))),
-                              shape=(rows*cols, rows*cols))
-
-    def cell(xy):
-        x, y = np.floor((xy-origin)/scale).astype(int)
-        if not (0 <= x < cols and 0 <= y < rows) or blocked[y, x]:
-            raise ValueError("endpoint has no free coarse guide cell")
-        return y*cols+x
-
-    def centers(nodes):
-        return origin+(np.column_stack((nodes % cols, nodes//cols))+.5)*scale
-
-    begin = np.array(request["start"]["reference"][:2])
-    end = np.array(request["goal"]["reference"][:2])
-    anchors = [begin]
-    if request.get("ordered_reference_gates"):
-        free = np.flatnonzero(~blocked)
-        xy = centers(free)
-        for x0, x1, y0, y1 in request["ordered_reference_gates"]:
-            inside = (xy[:, 0]>=x0) & (xy[:, 0]<=x1) & (xy[:, 1]>=y0) & (xy[:, 1]<=y1)
-            if not np.any(inside):
-                raise ValueError("gate has no free coarse guide cell")
-            box = xy[inside]
-            anchors.append(box[np.argmin(np.linalg.norm(box-[(x0+x1)/2, (y0+y1)/2], axis=1))])
-    anchors.append(end)
-    guide = []
-    forced = set()
-    for a, b in zip(anchors, anchors[1:]):
-        start, target = cell(a), cell(b)
-        dist, parent = dijkstra(graph, indices=start, return_predecessors=True)
-        if not np.isfinite(dist[target]):
-            raise ValueError("no connected coarse corridor through the ordered gates")
-        nodes = [target]
-        while nodes[-1] != start:
-            nodes.append(parent[nodes[-1]])
-        leg = np.vstack((a, centers(np.array(nodes[::-1]))[1:-1], b))
-        leg = leg[np.r_[True, np.linalg.norm(np.diff(leg, axis=0), axis=1)>1e-8]]
-        if len(leg)<2:
-            continue
-        arc = np.r_[0., np.cumsum(np.linalg.norm(np.diff(leg, axis=0), axis=1))]
-        s = np.linspace(0, arc[-1], max(2, math.ceil(arc[-1]/scale)+1))
-        xy = np.column_stack([np.interp(s, arc, col) for col in leg.T])
-        xy = ndimage.gaussian_filter1d(xy, max(1., .65/scale), axis=0, mode="nearest")
-        xy[0], xy[-1] = a, b
-        guide.extend(xy[1:] if guide else xy)
-        forced.add(len(guide)-1)
-    if len(guide)<2:
-        raise ValueError("no translating corridor")
-    xy = np.array(guide)
-    arc = np.r_[0., np.cumsum(np.linalg.norm(np.diff(xy, axis=0), axis=1))]
-    xy, tangent, yaw = fit_portals(request, cells.reshape(h,w), xy, forced|{0}, origin, res)
-    for i, b in [(0, request["start"]), (-1, request["goal"])]:
-        # A straight aligned entry/exit is an available boundary chart if
-        # constrained chassis agree and the corridor approaches that way.
-        active = [h for h, fixed in zip(b["heading"][:len(request["vehicles"])], b["constrain_heading"])
-                  if fixed]
-        if active and max(abs(math.remainder(h-active[0], math.tau)) for h in active)<1e-7:
-            target = active[0]
-            if request["allow_reverse"] and math.cos(target-tangent[i])<0:
-                target += math.pi
-            if abs(math.remainder(target-tangent[i], math.tau))<math.pi/3:
-                tangent[i] += math.remainder(target-tangent[i], math.tau)
-    ij = np.floor((xy-origin)/scale).astype(int)
-    gap = clearance[np.clip(ij[:, 1], 0, rows-1), np.clip(ij[:, 0], 0, cols-1)]
-    stations = [0]
-    lever = .5*max(request["cargo"][2:])
-    max_length = max(5., 1.7*lever)
-    for i in range(1, len(xy)):
-        k = stations[-1]
-        distance = arc[i]-arc[k]
-        turn = abs(tangent[i]-tangent[k])
-        width_change = abs(gap[i]-gap[k])
-        turn_limit = np.clip(math.atan2(min(gap[k],gap[i]), lever), math.radians(9), math.radians(24))
-        if i in forced or distance>=max_length or (distance>=1.2 and
-                (turn>=turn_limit or width_change>=max(.75, .45*gap[k]))):
-            stations.append(i)
-    # Gates and endpoints are fixed. Elsewhere the small offset samples the
-    # normal direction. The native full-resolution footprint decides viability.
-    slopes = np.gradient(yaw[stations], arc[stations])
-    slopes[0] = slopes[-1] = 0.
-    return [[*xy[i], tangent[i], 0. if i in forced or i==0 else min(.65, gap[i]/3),
-             yaw[i], slopes[j]] for j, i in enumerate(stations)]
 
 
 def read(path):
@@ -237,98 +25,91 @@ def read(path):
         return json.load(stream)
 
 
-def native(binary, payload):
-    proc = subprocess.run([str(binary)], input=json.dumps(payload)+"\n", text=True,
-                          capture_output=True, check=True, timeout=payload["budget_s"]+30,
-                          env=dict(os.environ, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1"))
-    answer = json.loads(proc.stdout)
-    if answer.get("status")=="input_or_runtime_error":
-        raise ValueError(answer["reason"])
-    return answer
+
+
+def measure(version, binary, audit_binary, inputs):
+    start = time.perf_counter()
+    if version=="v4":
+        data = native(binary, dict(inputs, operation="solve"))
+        summary = data
+    else:
+        data = solve(binary, **inputs)
+        summary = data.get("witness", {})
+    wall = time.perf_counter()-start
+    plan = summary.get("plan", [])
+    proof = native(audit_binary, dict(inputs, operation="certify", plan=plan)) if plan else {}
+    success = bool(proof.get("executable") and wall<=inputs["budget_s"])
+    modes = [phase["mode"] for phase in plan if phase["kind"]=="motion"]
+    result = dict(wall_s=wall, duration_s=summary.get("duration_s"), success=success,
+                  mode_sequence="".join(modes), switches=sum(a!=b for a,b in zip(modes,modes[1:])) if modes else None,
+                  terminal_alignment=summary.get("terminal_alignment"), independent_audit=proof,
+                  reason=summary.get("reason", data.get("reason", data["status"])),
+                  prepare_s=sum(p["duration"] for p in plan if p["kind"]=="prepare") if plan else None)
+    if wall>inputs["budget_s"]:
+        result["reason"]="WALL_BUDGET"
+    return result, data
 
 
 def evaluate(case, folder, blade, binary, repeats, baseline_binary):
     if blade:
-        model, archive = read(folder / "native_model.json"), read(folder / "offline.json")
+        model, archive = read(folder/"native_model.json"), read(folder/"offline.json")
         request, options = model["request"], model.get("solve_options", {})
-        baseline_plan = model["phases"]
         budget = archive["native_solver"]["budget_s"]
-        old_wall = archive["native_solver"]["wall_s"]
-        old_duration = archive["duration_s"]
     else:
-        data = read(folder / "transport.json.gz")
-        repeat = read(folder / "repeats.json.gz")
-        request, options = data["request"], repeat["payload"].get("options", {})
-        baseline_plan = data["result"]["plan"]
-        budget = repeat["payload"]["budget_s"]
-        old_wall, old_duration = data["result"]["wall_s"], data["result"]["duration_s"]
-    base = dict(request=request, options=options, budget_s=budget)
-    digest = hashlib.sha256(json.dumps(base, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        request = read(folder/"transport.json.gz")["request"]
+        payload = read(folder/"repeats.json.gz")["payload"]
+        options, budget = payload.get("options", {}), payload["budget_s"]
+    inputs = dict(request=request, options=options, budget_s=budget)
+    digest = hashlib.sha256(json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    runs = {"v4": [], "v5": []}
     row = dict(case=case, vehicles=len(request["vehicles"]), input_sha256=digest, budget_s=budget,
-               v4_solve_s=old_wall, v4_transport_s=old_duration)
-    # The old plan is supplied ONLY to the separate full-plan validation call.
-    row["v4_audit"] = native(binary, dict(base, operation="certify", plan=baseline_plan))
-    if baseline_binary:
-        tick = time.perf_counter()
-        old = native(baseline_binary, dict(base, operation="solve"))
-        row["v4_wall_s"] = time.perf_counter()-tick
-        row["v4_status"] = old["status"]
-        row["v4_terminal_alignment"] = old.get("terminal_alignment")
-        row["v4_solve_s"] = old.get("wall_s")
-        row["v4_transport_s"] = old.get("duration_s")
-        row["v4_solver_audit"] = old.get("audit", {})
-        seq = [p["mode"] for p in old.get("plan", []) if p["kind"]=="motion"]
-        row["v4_switches"] = sum(a!=b for a,b in zip(seq,seq[1:])) if seq else None
-    start = time.perf_counter()
-    try:
-        stations = corridor(request)
-    except ValueError as exc:
-        return dict(row, status="NO_GUIDE", reason=str(exc))
-    row["guide_s"] = time.perf_counter()-start
-    row["intervals"] = len(stations)-1
-    task = dict(base, operation="mtcg_sections", stations=stations)
+               repeats=runs, lost=0, added=0)
     timing = {"exhaustive": [], "filtered": []}
     for rep in range(repeats):
-        arms = ["exhaustive", "filtered"] if rep % 2==0 else ["filtered", "exhaustive"]
-        sets = {}
-        for arm in arms:
-            witness = rep==0 and arm=="filtered"
-            tick = time.perf_counter()
-            out = native(binary, dict(task, prefilter=arm=="filtered", probe=witness,
-                                      budget_s=max(.001, budget-row["guide_s"])))
-            if out["status"]!="ANALYZED":
-                return dict(row, status="INCOMPLETE", arm=arm, swept=out["swept"], trials=out["trials"])
-            timing[arm].append(out["assessment_s"])
-            sets[arm] = set(out["certified_ids"])
-            if witness:
-                by_section = out["sections"]
-                row["v5_wall_s"] = row["guide_s"]+time.perf_counter()-tick
-                row.update(trials=out["trials"], screened_out=out["screened_out"], swept=out["swept"],
-                           certified=len(sets[arm]), inconclusive=out["inconclusive"], per_section=by_section,
-                           covered=sum(bool(s["A"] or s["O"]) for s in by_section[:-1]),
-                           boundary_connected=out["connected"], furthest=out["furthest"],
-                           connection_s=out["connection_s"], construction_s=out["construction_s"])
-                if "witness" in out:
-                    row["witness"] = out["witness"]
-        if rep==0:
-            row["lost"]=len(sets["exhaustive"]-sets["filtered"])
-            row["added"]=len(sets["filtered"]-sets["exhaustive"])
-        if sets["exhaustive"]!=sets["filtered"]:
+        order = ("v4","v5") if rep%2==0 else ("v5","v4")
+        for version in order:
+            if version=="v4" and not baseline_binary:
+                continue
+            item, data = measure(version, baseline_binary if version=="v4" else binary, binary, inputs)
+            runs[version].append(item)
+            if version!="v5":
+                continue
+            timing["filtered"].append(data.get("assessment_s", 0.))
+            filtered_ids = set(data.get("certified_ids", []))
+            if rep==0:
+                sections = data.get("sections", [])
+                row.update(status=data["status"], guide_s=data["guide_s"], intervals=max(0,len(sections)-1),
+                           trials=data.get("trials",0), screened_out=data.get("screened_out",0),
+                           certified=len(filtered_ids), swept=data.get("swept",0), per_section=sections,
+                           covered=sum(bool(k["A"] or k["O"]) for k in sections[:-1]),
+                           boundary_connected=data.get("connected",False), furthest=data.get("furthest"),
+                           earliest=data.get("earliest"), meeting=data.get("meeting"),
+                           connection_s=data.get("connection_s"), construction_s=data.get("construction_s"),
+                           assessment_s=data.get("assessment_s"), inconclusive=data.get("inconclusive",0))
+        # An untimed control measures proof screening and verifies that exactly
+        # the same directed relations survive. It cannot supply a mission plan.
+        control = solve(binary, **inputs, prefilter=False, probe=False)
+        exhaustive_ids = set(control.get("certified_ids", []))
+        row["lost"] = max(row["lost"], len(exhaustive_ids-filtered_ids))
+        row["added"] = max(row["added"], len(filtered_ids-exhaustive_ids))
+        if control["status"]!="ANALYZED" or row["lost"] or row["added"]:
             row["status"]="MISMATCH"
+        timing["exhaustive"].append(control.get("assessment_s", 0.))
     row.update(timing=timing, exhaustive_s=median(timing["exhaustive"]), filtered_s=median(timing["filtered"]))
-    if "witness" in row:
-        witness = row["witness"]
-        plan = witness.pop("plan", None)
-        if plan:
-            seq = [p["mode"] for p in plan if p["kind"]=="motion"]
-            witness["switches"] = sum(a!=b for a,b in zip(seq,seq[1:]))
-            witness["prepare_s"] = sum(p["duration"] for p in plan if p["kind"]=="prepare")
-            witness["independent_audit"] = native(binary, dict(base, operation="certify", plan=plan))
-            if not witness["independent_audit"]["executable"]:
-                witness["status"] = "UNCERTIFIED_WITNESS"
-            elif row["v5_wall_s"]>budget:
-                witness["status"] = "WITNESS_AFTER_BUDGET"
-    row.setdefault("status", "ANALYZED")
+    for version, samples in runs.items():
+        if not samples:
+            continue
+        mid = median(v["wall_s"] for v in samples)
+        selected = min(samples,key=lambda v:abs(v["wall_s"]-mid))
+        row[version+"_wall_s"]=mid
+        row[version+"_passed_repeats"]=sum(v["success"] for v in samples)
+        complete=all(v["success"] for v in samples)
+        if version=="v4":
+            row.update(v4_solver_audit=dict(executable=complete), v4_transport_s=selected["duration_s"],
+                       v4_switches=selected["switches"],v4_terminal_alignment=selected["terminal_alignment"])
+        else:
+            row["witness"]=dict(selected,status="CERTIFIED_WITNESS" if complete and row["status"]=="ANALYZED"
+                                else "UNCERTIFIED_WITNESS")
     return row
 
 
@@ -352,14 +133,18 @@ def main():
     if (not args.case and (sum(not c[2] for c in cases), sum(c[2] for c in cases))!=(12, 3)) or (
             args.case and set(args.case)-{c[0] for c in cases}):
         parser.error("cannot find all requested frozen paper cases in the archive inputs")
-    report = dict(algorithm="MTCG P0", generated_at=datetime.now().astimezone().isoformat(),
+    report = dict(algorithm="MTCG P1 · 双向可达与相邻区段联合调整", generated_at=datetime.now().astimezone().isoformat(),
                   code_revision=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=PROJECT, text=True).strip(),
                   branch=subprocess.check_output(["git", "branch", "--show-current"], cwd=PROJECT, text=True).strip(),
                   repeats=args.repeat, baseline_sources=[str(args.cts), str(args.blade)],
-                  binary_sha256=hashlib.sha256(args.binary.read_bytes()).hexdigest(), cases=[])
+                  binary_sha256=hashlib.sha256(args.binary.read_bytes()).hexdigest(),
+                  planner_library_sha256=hashlib.sha256((args.binary.parent/"libfwis_hybrid_joint.so").read_bytes()).hexdigest(),
+                  guide_sha256=hashlib.sha256((PROJECT/"ros2_ws/src/fwis_hybrid_joint/mtcg_planner.py").read_bytes()).hexdigest(),
+                  cases=[])
     if args.v4_binary:
         report.update(v4_revision=args.v4_revision,
-                      v4_binary_sha256=hashlib.sha256(args.v4_binary.read_bytes()).hexdigest())
+                      v4_binary_sha256=hashlib.sha256(args.v4_binary.read_bytes()).hexdigest(),
+                      v4_library_sha256=hashlib.sha256((args.v4_binary.parent/"libfwis_hybrid_joint.so").read_bytes()).hexdigest())
     args.output.parent.mkdir(exist_ok=True, parents=True)
     for case, folder, blade in cases:
         if args.case and case not in args.case:
@@ -369,7 +154,7 @@ def main():
         temp = args.output.with_name(args.output.name+".tmp")
         temp.write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False)+"\n")
         temp.replace(args.output)
-        print(case, row["status"], row.get("covered"), row.get("intervals"), flush=True)
+        print(case, row["witness"]["status"], row["v5_passed_repeats"], "/", args.repeat, flush=True)
 
 
 if __name__=="__main__":

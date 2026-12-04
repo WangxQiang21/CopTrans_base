@@ -20,26 +20,51 @@ const passedV4 = r => r.v4_solver_audit?.executable === true;
 const percent = x => (x*100).toFixed(1)+"%";
 const sum = (rows, key) => rows.reduce((total, r) => total+(r[key] ?? 0), 0);
 
+const metrics = [
+  {name: "规划耗时", baseline: r => r.v4_wall_s, current: r => r.v5_wall_s, unit: " s"},
+  {name: "计划运输", baseline: r => r.v4_transport_s, current: r => r.witness?.duration_s, unit: " s"},
+  {name: "模式切换", baseline: r => r.v4_switches, current: r => r.witness?.switches, unit: " 次"}
+];
+
+function values(row, metric) {
+  return [metric.baseline(row), metric.current(row)];
+}
+
+function comparison(rows, metric) {
+  const diff = rows.map(r => values(r, metric)).filter(([a,b]) => Number.isFinite(a) && Number.isFinite(b))
+    .map(([a,b]) => b-a);
+  return "改善 "+diff.filter(d => d<0).length+" · 回退 "+diff.filter(d => d>0).length+
+    " · 持平 "+diff.filter(d => d===0).length;
+}
+
 function group(label, rows) {
   const section = node("section", undefined, "panel panel-pad");
   section.append(node("h2", label));
   const holder = node("div", undefined, "table-wrap");
   const grid = node("table");
   const header = grid.createTHead().insertRow();
-  for (const title of ["论文用例", "可平移区段", "首尾接通", "逐边 / 预筛 (s)",
-    "离线墙钟 v4 / v5 (s)", "计划运输 v4 / v5 (s)", "切换 v4 / v5", "v5 整轨认证"]) {
-    header.append(node("th", title));
-  }
+  for (const title of ["论文用例", "整轨复验 v4 / v5", ...metrics.map(m => m.name+" v4 → v5"),
+                       "v5 运动模式", "双向会合截面"]) header.append(node("th", title));
   const body = grid.createTBody();
   for (const r of rows) {
     const tr = body.insertRow();
-    const fields = [r.case, r.intervals ? r.covered+" / "+r.intervals : "未测",
-      r.boundary_connected === undefined ? "未测" : r.boundary_connected ? "是" : "止于截面 "+r.furthest,
-      seconds(r.exhaustive_s)+" / "+seconds(r.filtered_s), seconds(r.v4_wall_s)+" / "+seconds(r.v5_wall_s),
-      seconds(r.v4_transport_s)+" / "+seconds(certified(r) ? r.witness.duration_s : null),
-      (r.v4_switches ?? "未测")+" / "+(certified(r) ? r.witness.switches : "未测"),
-      certified(r) ? "通过" : r.witness ? r.witness.reason || r.witness.status : r.status==="ANALYZED" ? "区段未接通" : r.reason || r.status];
-    for (const value of fields) tr.insertCell().textContent = value;
+    tr.append(node("th", r.case));
+    tr.insertCell().textContent = (passedV4(r)?"通过":"未通过")+" / "+(certified(r)?"通过":"未通过");
+    for (const m of metrics) {
+      const cell = tr.insertCell();
+      const [a,b] = values(r,m);
+      const valid = Number.isFinite(b) && (m===metrics[0] || certified(r));
+      const fmt = v => m===metrics[2] ? String(v) : seconds(v);
+      cell.append(node("div", (Number.isFinite(a)?fmt(a):"未测")+" → "+(valid?fmt(b):"未测")+m.unit));
+      if (valid && Number.isFinite(a)) {
+        const delta=b-a;
+        cell.append(node("small", delta===0 ? "持平" :
+          (delta>0?"回退 +":"改善 −")+fmt(Math.abs(delta))+m.unit, delta>0?"negative":"meta"));
+      }
+    }
+    tr.insertCell().textContent = r.witness?.mode_sequence || "未测";
+    tr.insertCell().textContent = Number.isInteger(r.meeting) ? r.meeting+" / "+r.intervals :
+      r.boundary_connected ? "已接通" : "前向 "+(r.furthest ?? "未测")+" · 后向 "+(r.earliest ?? "未测");
   }
   holder.append(grid);
   section.append(holder);
@@ -47,38 +72,32 @@ function group(label, rows) {
 }
 
 try {
-  const response = await fetch("/api/mtcg");
+  const name = new URLSearchParams(location.search).get("report");
+  const response = await fetch("/api/mtcg"+(name?"?report="+encodeURIComponent(name):""));
   const record = await response.json();
   if (!response.ok) throw new Error(record.error);
   const rows = record.cases;
-  const analyzed = rows.filter(r => Number.isFinite(r.filtered_s) && Number.isFinite(r.exhaustive_s));
-  const improved = analyzed.filter(r => r.filtered_s < r.exhaustive_s).length;
-  const regressed = analyzed.filter(r => r.filtered_s > r.exhaustive_s).length;
-  const kept = rows.filter(certified);
-  const paired = kept.filter(passedV4);
-  const durationGain = paired.filter(r => r.witness.duration_s < r.v4_transport_s).length;
-  const durationLoss = paired.filter(r => r.witness.duration_s > r.v4_transport_s).length;
-  const wallGain = paired.filter(r => r.v5_wall_s < r.v4_wall_s).length;
-  const wallLoss = paired.filter(r => r.v5_wall_s > r.v4_wall_s).length;
-  document.querySelector("#comparison").textContent =
-    "两版都有整轨证书的 "+paired.length+" 例中，规划墙钟改善 "+wallGain+" 例、回退 "+wallLoss+
-    " 例、持平 "+(paired.length-wallGain-wallLoss)+" 例。计划运输时间改善 "+durationGain+
-    " 例、回退 "+durationLoss+" 例、持平 "+(paired.length-durationGain-durationLoss)+
-    " 例。其余 "+(rows.length-paired.length)+" 例缺少可比的完整轨迹。";
-  document.querySelector("#source").textContent =
-    (record.branch ?? "hybrid-joint-v5-mtcg")+" / "+(record.code_revision?.slice(0, 8) ?? "MTCG P0")+
-    " · 对比 v4 "+(record.v4_revision?.slice(0, 8) ?? "归档")+
-    " · "+record.generated_at.slice(0,10)+" · 每种扫掠策略 "+record.repeats+" 次";
-  document.querySelector("#summary").append(
-    kpi("整条轨迹通过", kept.length+" / "+rows.length, "v4 同输入通过 "+rows.filter(passedV4).length+" 例"),
-    kpi("区段可以平移", sum(analyzed,"covered")+" / "+sum(analyzed,"intervals"),
-        rows.filter(r => r.boundary_connected).length+" 例首尾边界可接通"),
-    kpi("提前排除的试探动作", sum(analyzed,"trials") ? percent(sum(analyzed,"screened_out")/sum(analyzed,"trials")) : "未测",
-        "与逐边扫掠相比少保留 "+sum(analyzed,"lost")+" 条，多保留 "+sum(analyzed,"added")+" 条"),
-    kpi("预筛缩短认证耗时", improved+" / "+analyzed.length,
-        "回退 "+regressed+" 例 · 持平 "+(analyzed.length-improved-regressed)+" 例"));
+  const selected = rows.filter(r => certified(r) && passedV4(r));
+  document.querySelector("#source").textContent = record.algorithm+" · "+record.branch+" / "+
+    record.code_revision.slice(0,8)+" · 对比 v4 "+(record.v4_revision?.slice(0,8) ?? "归档")+
+    " · "+record.generated_at.slice(0,10);
+  const summary = document.querySelector("#summary");
+  summary.append(kpi("整轨通过", rows.filter(certified).length+" / "+rows.length,
+    "v4 通过 "+rows.filter(passedV4).length+" / "+rows.length));
+  for (const m of metrics) {
+    const pairs = selected.map(r => values(r,m)).filter(([a,b]) => Number.isFinite(a) && Number.isFinite(b));
+    const [a,b]=pairs.reduce(([ta,tb],[x,y]) => [ta+x,tb+y],[0,0]);
+    summary.append(kpi(m.name+"合计", (m===metrics[2]?b:b.toFixed(2))+m.unit,
+      "v4 "+(m===metrics[2]?a:a.toFixed(2))+m.unit+" · "+comparison(selected,m)));
+  }
+  const repeated=rows.some(r => r.repeats);
+  document.querySelector("#comparison").textContent = repeated ?
+    "每例两版各跑 "+record.repeats+" 次，交替先后顺序。表中规划耗时取中位数，运输与切换取最接近中位耗时的同一次结果。所有重复均在预算内返回并通过独立整轨复验，才计为通过。" :
+    "使用已归档的同输入离线规划记录。";
   document.querySelector("#cases").append(group("双车 · 三个收窄场景", rows.filter(r => r.vehicles===2)),
     group("三车 · 室内仓库与室外装卸场", rows.filter(r => r.vehicles===3)));
+  document.querySelector("#screening").textContent = "扫掠预筛与逐边认证的对照中，少保留 "+
+    sum(rows,"lost")+" 条有证书的边，多保留 "+sum(rows,"added")+" 条边。";
 } catch (err) {
   document.querySelector("#source").textContent = "读取实验失败。"+err.message;
 }

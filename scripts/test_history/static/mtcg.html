@@ -14,15 +14,16 @@
       <a href="/#compare">版本对比</a><a href="/mtcg" aria-current="page">v5 区段实验</a></nav>
   </div></header>
   <main class="workspace">
-    <h1>v5 刚性编队区段实验</h1>
+    <h1>v4 与 v5 刚性编队运输对比</h1>
     <p id="source" class="muted" role="status">正在读取离线实验…</p>
     <div id="summary" class="kpis"></div>
     <p id="comparison"></p>
     <div id="cases"></div>
+    <p id="screening" class="muted"></p>
     <section class="panel panel-pad" aria-labelledby="method">
-      <h2 id="method">如何读这组数据</h2>
+      <h2 id="method">测量口径</h2>
       <p>每个区段至少有一条连续扫掠通过的 A 或 O 平移才计入覆盖。相邻区段还须对上货物位姿和所有底盘航向。首尾接通后按真实轮向准备时间定时，整条轨迹再独立认证。</p>
-      <p>“逐边 / 预筛”比较同一组区段动作的空间认证耗时，取重复测量中位数。“离线墙钟”统计单次任务到返回结果，包括进程和数据交换。v5 每次尝试都计时，获得整轨证书的行才有 v5 计划运输时间。</p>
+      <p>规划耗时从提交任务计至返回结果，包含地图处理、搜索、定时、规划器内部认证和进程通信。计划运输时间包含行驶、自旋与轮向准备。切换次数只统计相邻运动模式 A、O、S 的变化。</p>
       <p>本轮评估已集结的车货系统。集结阶段、实际执行时间、实测车间净距、跟踪及队形误差均为未测。</p>
     </section>
   </main>
