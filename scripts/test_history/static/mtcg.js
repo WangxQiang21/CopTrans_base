@@ -17,7 +17,6 @@ function seconds(value) {
 
 const certified = r => r.witness?.status === "CERTIFIED_WITNESS";
 const passedV4 = r => r.v4_solver_audit?.executable === true;
-const percent = x => (x*100).toFixed(1)+"%";
 const sum = (rows, key) => rows.reduce((total, r) => total+(r[key] ?? 0), 0);
 
 const metrics = [
@@ -49,7 +48,10 @@ function group(label, rows) {
   for (const r of rows) {
     const tr = body.insertRow();
     tr.append(node("th", r.case));
-    tr.insertCell().textContent = (passedV4(r)?"通过":"未通过")+" / "+(certified(r)?"通过":"未通过");
+    const outcome = (passed, count) => count===undefined ? (passed?"通过":"未通过") :
+      count+" / "+r.repeats.v5.length+(passed?" 通过":" 通过，未全过");
+    tr.insertCell().textContent = outcome(passedV4(r),r.v4_passed_repeats)+" → "+
+      outcome(certified(r),r.v5_passed_repeats);
     for (const m of metrics) {
       const cell = tr.insertCell();
       const [a,b] = values(r,m);
@@ -59,7 +61,7 @@ function group(label, rows) {
       if (valid && Number.isFinite(a)) {
         const delta=b-a;
         cell.append(node("small", delta===0 ? "持平" :
-          (delta>0?"回退 +":"改善 −")+fmt(Math.abs(delta))+m.unit, delta>0?"negative":"meta"));
+          (delta>0?"回退 +":"改善 −")+fmt(Math.abs(delta))+m.unit, delta>0?"delta-regressed":delta<0?"delta-improved":"meta"));
       }
     }
     tr.insertCell().textContent = r.witness?.mode_sequence || "未测";
