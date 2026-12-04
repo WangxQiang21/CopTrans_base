@@ -19,6 +19,7 @@ struct Run {
     return geometry?geometry->check(r,plan,end,cancel):certify(r,plan,end,cancel);
   }
 };
+Result retime_selected(const Request&,const Plan&,const Run&);
 Point interpolate(const Route&,double fraction);
 double central_tangent(const Route&);
 Piece stationary_piece(const Pose2d&);

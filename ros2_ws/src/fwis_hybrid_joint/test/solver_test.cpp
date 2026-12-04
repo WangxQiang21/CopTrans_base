@@ -1,4 +1,7 @@
 #include "fwis_hybrid_joint/model.hpp"
+#include "../src/mtcg_sections.hpp"
+#include "../src/action_search.hpp"
+#include "fwis_hybrid_joint/route.hpp"
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <cmath>
@@ -22,6 +25,45 @@ hj::Request request(bool formation=false){
   return r;
 }
 auto deadline(){return hj::Clock::now()+std::chrono::seconds(8);}
+TEST(MtcgCruise, RedistributesMovingTimeWithOneCertifiedAckermannPhase) {
+  auto r=request(true);
+  r.start.reference={-5.,0.,0.};
+  r.goal.reference={5.,0.,0.};
+  r.ordered_reference_gates={{-.95,-.85,-.2,.2}};
+  hj::Phase fixed;
+  hj::Plan sections;
+  // One spatial line with deliberately unequal increments of arc length.
+  // A single uniform station rate is limited by the final spans.
+  constexpr int spans=10;
+  for(int k=0;k<spans;++k){
+    const double s=double(k)/spans;
+    hj::Piece p;
+    for(int j=0;j<=5;++j){
+      const double u=j/5.;
+      p.x[j]=-5.+10.*(.1*s+.9*s*s+(.1+1.8*s)*u/spans+.9*j*(j-1)/(20.*spans*spans));
+    }
+    fixed.pieces.push_back(p);
+    hj::Phase local;local.pieces={p};local.duration=5.;
+    sections.phases.push_back(local);
+  }
+  fixed.duration=50.;
+  hj::SeedGeometry geometry(r);
+  const hj::Cancel cancel;
+  const hj::search_detail::Run run{deadline(),cancel,&geometry};
+  ASSERT_TRUE(hj::search_detail::fit_action_clock(r,fixed,run));
+  hj::search_detail::polish_action_clock(r,fixed,run);
+  const auto result=hj::mtcg::time_joint(r,sections,run.end,geometry);
+  ASSERT_TRUE(result.plan)<<result.reason;
+  EXPECT_TRUE(hj::certify(r,*result.plan,deadline()).executable);
+  EXPECT_TRUE(hj::route_satisfied(r.ordered_reference_gates,*result.plan,deadline()));
+  int motions=0;
+  for(const auto& p:result.plan->phases)if(p.kind==hj::Kind::Motion){
+    ++motions;
+    EXPECT_EQ(p.mode,hj::Mode::A);
+    EXPECT_LT(p.duration,.95*fixed.duration);
+  }
+  EXPECT_EQ(motions,1);
+}
 TEST(NativeSolver, CertifiedFormationTraversesASubcentimetreClearance) {
   auto r=request(true);
   r.cargo=hj::Footprint{0,0,.8,1.};

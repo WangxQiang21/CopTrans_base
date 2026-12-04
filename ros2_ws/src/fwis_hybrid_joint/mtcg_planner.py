@@ -50,16 +50,26 @@ def compact_portals(request, field, origin, pitch, center, normal, anchored, pol
         parents = np.zeros(penalty.shape, np.int16)
         index = np.arange(len(lanes)*nangle, dtype=np.int16).reshape(len(lanes), nangle)
         cost = penalty[order[0]].copy()
+        # The yaw and lateral penalties add and their move limits are
+        # independent. Two sequential minima reproduce the full Cartesian
+        # product, including the original strict tie order.
+        shifts = [(da, np.roll(index, da, axis=1)) for da in range(-5, 6)]
         for i in order[1:]:
+            yaw_cost = np.full_like(cost, np.inf)
+            yaw_parent = np.zeros_like(index)
+            for da, shifted in shifts:
+                value = np.roll(cost, da, axis=1)+.04*abs(da)+.024*da**2
+                take = value<yaw_cost
+                np.copyto(yaw_cost, value, where=take)
+                np.copyto(yaw_parent, shifted, where=take)
             best = np.full_like(cost, np.inf)
             for dl in range(-2, 3):
                 src = slice(max(0, -dl), min(len(lanes), len(lanes)-dl))
                 dst = slice(max(0, dl), min(len(lanes), len(lanes)+dl))
-                for da in range(-5, 6):
-                    val = np.roll(cost[src], da, axis=1)+.04*abs(da)+.024*da**2+.05*dl**2
-                    take = val<best[dst]
-                    np.copyto(best[dst], val, where=take)
-                    np.copyto(parents[i, dst], np.roll(index[src], da, axis=1), where=take)
+                value = yaw_cost[src]+.05*dl**2
+                take = value<best[dst]
+                np.copyto(best[dst], value, where=take)
+                np.copyto(parents[i, dst], yaw_parent[src], where=take)
             cost = best+penalty[i]
         return cost, parents
     mid = len(center)//2
@@ -234,28 +244,59 @@ def corridor(request):
 
     begin = np.array(request["start"]["reference"][:2])
     end = np.array(request["goal"]["reference"][:2])
-    anchors = [begin]
-    if request.get("ordered_reference_gates"):
+    # A gate is a region. Carry the arrival cost of every reachable gate cell
+    # into the next leg so the exit also accounts for the remaining route.
+    source = cell(begin)
+    virtual = graph.shape[0]
+    gates = request.get("ordered_reference_gates", [])
+    layers = []
+    if gates:
         free = np.flatnonzero(~blocked)
         xy = centers(free)
-        for x0, x1, y0, y1 in request["ordered_reference_gates"]:
-            inside = (xy[:, 0]>=x0) & (xy[:, 0]<=x1) & (xy[:, 1]>=y0) & (xy[:, 1]<=y1)
-            if not np.any(inside):
+        for x0, x1, y0, y1 in gates:
+            interior = np.minimum.reduce([xy[:, 0]-x0, x1-xy[:, 0], xy[:, 1]-y0, y1-xy[:, 1]])
+            # Prefer a small interior clearance to absorb smoothing. Exact
+            # acceptance continues to use the original closed gate boxes.
+            inset = min(1.25*scale, .2*(x1-x0), .2*(y1-y0))
+            available = free[interior>=inset]
+            if not len(available):
+                available = free[interior>=0.]
+            if not len(available):
                 raise ValueError("gate has no free coarse guide cell")
-            box = xy[inside]
-            anchors.append(box[np.argmin(np.linalg.norm(box-[(x0+x1)/2, (y0+y1)/2], axis=1))])
-    anchors.append(end)
+            layers.append(available)
+    predecessors = []
+    costs, parent = dijkstra(graph, indices=source, return_predecessors=True)
+    predecessors.append(parent)
+    for layer in layers:
+        reachable = layer[np.isfinite(costs[layer])]
+        if not len(reachable):
+            raise ValueError("no connected coarse corridor through the ordered gates")
+        initial = sparse.csr_matrix((costs[reachable], (np.zeros(len(reachable), dtype=int), reachable)),
+                                    shape=(1, virtual))
+        augmented = sparse.bmat([[graph, None], [initial, sparse.csr_matrix((1, 1))]], format="csr")
+        costs, parent = dijkstra(augmented, indices=virtual, return_predecessors=True)
+        predecessors.append(parent)
+    target = cell(end)
+    if not np.isfinite(costs[target]):
+        raise ValueError("no connected coarse corridor through the ordered gates")
+    legs = []
+    for i in reversed(range(len(predecessors))):
+        parent = predecessors[i]
+        nodes = [target]
+        if i:
+            while parent[nodes[-1]]!=virtual:
+                nodes.append(parent[nodes[-1]])
+        else:
+            while nodes[-1]!=source:
+                nodes.append(parent[nodes[-1]])
+        target = nodes[-1]
+        legs.append(np.asarray(nodes[::-1]))
     guide = []
     forced = set()
-    for a, b in zip(anchors, anchors[1:]):
-        start, target = cell(a), cell(b)
-        dist, parent = dijkstra(graph, indices=start, return_predecessors=True)
-        if not np.isfinite(dist[target]):
-            raise ValueError("no connected coarse corridor through the ordered gates")
-        nodes = [target]
-        while nodes[-1] != start:
-            nodes.append(parent[nodes[-1]])
-        leg = np.vstack((a, centers(np.array(nodes[::-1]))[1:-1], b))
+    for i, nodes in enumerate(reversed(legs)):
+        a = begin if i==0 else centers(nodes[:1])[0]
+        b = end if i==len(legs)-1 else centers(nodes[-1:])[0]
+        leg = np.vstack((a, centers(nodes[1:-1]), b))
         leg = leg[np.r_[True, np.linalg.norm(np.diff(leg, axis=0), axis=1)>1e-8]]
         if len(leg)<2:
             continue
@@ -315,9 +356,17 @@ def corridor(request):
 
 
 def native(binary, payload):
+    # A sourced ROS overlay may contain a different version of this library.
+    # Bind each runner to its own build or install prefix for paired tests.
+    binary = Path(binary).resolve()
+    env = dict(os.environ, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
+    for folder in (binary.parent, binary.parent.parent):
+        if (folder/"libfwis_hybrid_joint.so").is_file():
+            env["LD_LIBRARY_PATH"] = os.pathsep.join(filter(None, (str(folder), env.get("LD_LIBRARY_PATH"))))
+            break
     proc = subprocess.run([str(binary)], input=json.dumps(payload)+"\n", text=True,
                           capture_output=True, check=True, timeout=payload["budget_s"]+30,
-                          env=dict(os.environ, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1"))
+                          env=env)
     answer = json.loads(proc.stdout)
     if answer.get("status")=="input_or_runtime_error":
         raise ValueError(answer["reason"])

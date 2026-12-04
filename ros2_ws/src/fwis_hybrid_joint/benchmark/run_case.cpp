@@ -506,7 +506,9 @@ Value analyze_sections(const hj::Request& r,const Value& input,hj::Clock::time_p
     stations.push_back({s[0],s[1],s[2],s[3],s[4],s[5]});
   }
   const bool joint=input.get("joint_portals",false).asBool();
-  const auto result=(joint?hj::mtcg::analyze_joint(r,stations,input.get("prefilter",true).asBool(),deadline):
+  std::optional<hj::SeedGeometry> geometry;
+  if(joint)geometry.emplace(r);
+  const auto result=(joint?hj::mtcg::analyze_joint(r,stations,input.get("prefilter",true).asBool(),deadline,*geometry):
                             hj::mtcg::analyze(r,stations,input.get("prefilter",true).asBool(),deadline));
   const auto station_count=joint?result.station_count:stations.size();
   Value out;
@@ -552,7 +554,7 @@ Value analyze_sections(const hj::Request& r,const Value& input,hj::Clock::time_p
       return solution;
     };
     if(joint){
-      auto solved=hj::mtcg::time_joint(r,motions,deadline);
+      auto solved=hj::mtcg::time_joint(r,motions,deadline,*geometry);
       out["shared_cruise_clock"]=true;
       out["reason"]=solved.reason; out["terminal_alignment"]=solved.terminal_alignment;
       out["status"]=solved.plan?"CERTIFIED_WITNESS":"UNCERTIFIED_WITNESS";

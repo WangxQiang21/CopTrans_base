@@ -296,18 +296,17 @@ Assessment analyze(const Request& r, const std::vector<Station>& stations, bool 
 }
 
 Assessment analyze_joint(const Request& r,const std::vector<Station>& stations,bool prefilter,
-                         Clock::time_point deadline) {
+                         Clock::time_point deadline,SeedGeometry& geometry) {
   Assessment graph;
   validate_stations(r,stations);
   const auto begin=Clock::now();
-  const auto shape=search_detail::fit_mtcg_sections(r,stations,{deadline,{}});
+  const auto shape=search_detail::fit_mtcg_sections(r,stations,{deadline,{},&geometry});
   if(shape.pieces.empty())return graph;
   const auto count=shape.pieces.size();
   graph.station_count=count+1;
   Portals bounds(count+1);
   portal(bounds.front(),r.start.reference).incoming.push_back(r.start.heading);
   portal(bounds.back(),r.goal.reference).outgoing.push_back(r.goal.heading);
-  SeedGeometry geometry(r);
   PlacementScreen screen(r,geometry);
   graph.construction_s=elapsed(begin);
   const auto assess=[&](std::size_t a,std::size_t b,Phase motion,bool spin=false){
@@ -363,7 +362,7 @@ Assessment analyze_joint(const Request& r,const std::vector<Station>& stations,b
   return graph;
 }
 
-Result time_joint(const Request& r,const Plan& motions,Clock::time_point deadline) {
+Result time_joint(const Request& r,const Plan& motions,Clock::time_point deadline,SeedGeometry& geometry) {
   Plan joined;
   for(const auto& ph:motions.phases){
     if(ph.mode!=Mode::S && !joined.phases.empty() && joined.phases.back().mode==ph.mode &&
@@ -373,14 +372,19 @@ Result time_joint(const Request& r,const Plan& motions,Clock::time_point deadlin
       drive.duration+=ph.duration;
     }else joined.phases.push_back(ph);
   }
-  SeedGeometry geometry(r);
   const Cancel cancel;
   const search_detail::Run run{deadline,cancel,&geometry};
-  for(auto& ph:joined.phases)if(ph.mode!=Mode::S){
-    if(search_detail::fit_action_clock(r,ph,run))
-      search_detail::polish_action_clock(r,ph,run);
+  std::size_t next_gate=0;
+  for(auto& ph:joined.phases){
+    const auto reached=advance_route(r.ordered_reference_gates,next_gate,ph,deadline,cancel);
+    const auto first_gate=next_gate;
+    next_gate=reached;
+    if(ph.mode==Mode::S)continue;
+    if(search_detail::fit_action_clock(r,ph,run)){
+      adjust_cruise_timing(r,ph,run,first_gate,reached);
+    }
   }
-  auto solved=retime_geometry(r,joined,deadline);
+  auto solved=search_detail::retime_selected(r,joined,run);
   search_detail::align_terminal(r,run,solved);
   if(solved.plan && !route_satisfied(r.ordered_reference_gates,*solved.plan,deadline)){
     solved.plan.reset();

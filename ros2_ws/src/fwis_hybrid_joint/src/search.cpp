@@ -1869,7 +1869,12 @@ Result solve(const Request& r,Clock::time_point deadline,const Cancel& cancel,co
 }
 
 Result retime_geometry(const Request& request,const Plan& motion,Clock::time_point deadline,const Cancel& cancel) {
-  using namespace search_detail;
+  return search_detail::retime_selected(request,motion,{deadline,cancel});
+}
+
+Result search_detail::retime_selected(const Request& request,const Plan& motion,const Run& context) {
+  const auto deadline=context.end;
+  const auto& cancel=context.cancel;
   const auto begin=Clock::now();
   Result result;
   result.status="NO_CERTIFIED_SOLUTION_WITHIN_BUDGET";
@@ -1886,9 +1891,10 @@ Result retime_geometry(const Request& request,const Plan& motion,Clock::time_poi
       phase.duration=std::max(request.limits.min_motion_duration,phase.duration);
       append_motion(request,plan,std::move(phase));
     }
-    std::optional<SeedGeometry> geometry;
-    if(request.cargo)geometry.emplace(request);
-    const Run run{deadline,cancel,geometry?&*geometry:nullptr};
+    std::optional<SeedGeometry> owned;
+    auto* geometry=context.geometry;
+    if(!geometry && request.cargo)geometry=&owned.emplace(request);
+    const Run run{deadline,cancel,geometry};
     std::vector<int> retries(plan.phases.size(),0);
     while(!run.stop()){
       std::vector<double> bounds;

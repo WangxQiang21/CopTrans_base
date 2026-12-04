@@ -3,6 +3,11 @@
 
 #include "fwis_hybrid_joint/model.hpp"
 
+namespace fwis_hybrid_joint {
+class SeedGeometry;
+namespace search_detail { struct Run; }
+}
+
 namespace fwis_hybrid_joint::mtcg {
 
 // A portal cuts across a map corridor. The shift is a trial offset, not a
@@ -28,10 +33,12 @@ Assessment analyze(const Request&, const std::vector<Station>&, bool prefilter,
                    Clock::time_point deadline, const Cancel& cancel = {});
 // Build directed sections of one jointly fitted corridor. Each shared spline
 // control affects the entry and exit on both sides of a portal.
-Assessment analyze_joint(const Request&,const std::vector<Station>&,bool,Clock::time_point);
+Assessment analyze_joint(const Request&,const std::vector<Station>&,bool,Clock::time_point,SeedGeometry&);
 // Moving sections cut from one C4 spline share a single clock between true
 // stops. Every reconstructed plan must pass the independent full certificate.
-Result time_joint(const Request&, const Plan&, Clock::time_point);
+Result time_joint(const Request&, const Plan&, Clock::time_point, SeedGeometry&);
+void adjust_cruise_timing(const Request&, Phase&, const search_detail::Run&,
+                          std::size_t first_gate, std::size_t required_gate);
 
 struct Connection {
   std::vector<std::size_t> edges;

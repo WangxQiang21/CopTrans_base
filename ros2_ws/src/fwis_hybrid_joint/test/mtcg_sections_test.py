@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import subprocess
 import sys
 import unittest
@@ -82,6 +83,23 @@ class SectionTest(unittest.TestCase):
         self.assertFalse(answer["connected"])
         self.assertLess(answer["furthest"], answer["earliest"])
         self.assertNotIn("witness", answer)
+
+    def test_gate_region_allows_straight_crossing_away_from_blocked_center(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from mtcg_planner import solve
+        r = request()
+        # Both rectangles contain the straight centreline. Their centres
+        # contain obstacles one metre above it.
+        r["ordered_reference_gates"] = [[-2.3,-1.1,-.3,2.5],[1.0,2.2,-.3,2.5]]
+        r["grid"]["occupied_runs"] = [[71*160+63,1],[71*160+96,1]]
+        out = solve(BINARY,r,{},6.)
+        self.assertEqual(out["witness"]["status"],"CERTIFIED_WITNESS")
+        plan = out["witness"]["plan"]
+        self.assertEqual([p["mode"] for p in plan if p["kind"]=="motion"],["A"])
+        self.assertLess(max(abs(y) for p in plan for piece in p["pieces"] for y in piece[1]),.5)
+        proof = dict(operation="certify",request=r,budget_s=6.,plan=plan)
+        self.assertTrue(json.loads(subprocess.check_output([BINARY],input=json.dumps(proof),
+                                                          text=True))["executable"])
 
     def test_optional_terminal_alignment_obeys_fixed_headings(self):
         r = request()

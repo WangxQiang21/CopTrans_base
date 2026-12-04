@@ -221,6 +221,20 @@ public:
     const int samples=int(std::ceil(length_/(dense?.20:.32)));
     basis_.reserve(samples+1);
     for(int j=0;j<=samples;++j)basis_.push_back(spline_basis(knots,length_*j/samples,count_));
+    // Keep the ordered visits while allowing the cruise to shorten inside
+    // the corridor. Each crossing may move anywhere inside its gate.
+    std::size_t next=0;
+    if(coupled_)for(const auto& box:r.ordered_reference_gates){
+      std::size_t best=next;
+      double closest=std::numeric_limits<double>::infinity();
+      for(std::size_t j=next;j<path.poses.size();++j){
+        const auto& p=path.poses[j];
+        const double dx=p.x()-.5*(box[0]+box[1]),dy=p.y()-.5*(box[2]+box[3]);
+        if(dx*dx+dy*dy<closest){closest=dx*dx+dy*dy;best=j;}
+      }
+      gates_.push_back({spline_basis(knots,path.station[best],count_),box});
+      next=best;
+    }
   }
 
   void focus(const std::vector<std::pair<std::size_t,bool>>& blocked) {
@@ -263,6 +277,16 @@ public:
       for(std::size_t j=0;j<6;++j)
         for(int k=0;k<4;++k)g.row(stencil.first+j)+=stencil.weights[k][j]*derivative[k].transpose();
     }
+    for(const auto& [stencil,box]:gates_){
+      for(int axis=0;axis<2;++axis){
+        double position=0.;
+        for(int j=0;j<6;++j)position+=stencil.weights[0][j]*c(stencil.first+j,axis);
+        const double inset=std::min(.12,.2*(box[2*axis+1]-box[2*axis]));
+        const double error=position-std::clamp(position,box[2*axis]+inset,box[2*axis+1]-inset);
+        total+=500.*error*error;
+        for(int j=0;j<6;++j)g(stencil.first+j,axis)+=1000.*error*stencil.weights[0][j];
+      }
+    }
     gradient=Eigen::Map<const Vector>(g.data()+9,x.size());
     return total;
   }
@@ -293,6 +317,7 @@ private:
   double step_;
   Controls preferred_;
   std::vector<Stencil> basis_;
+  std::vector<std::pair<Stencil,std::array<double,4>>> gates_;
   std::vector<Point> cargo_,replay_;
   double cargo_gap_,replay_gap_,cargo_weight_,replay_weight_;
   bool coupled_=false;
@@ -362,6 +387,12 @@ private:
       position_grad.z()-=omega*(dx*rx+dy*ry)/yaw_scale;
     }
     const double speed=std::max(1.e-8,velocity.head<2>().norm());
+    if(coupled_){
+      // The transport objective pays for distance even at constant curvature.
+      constexpr double length_weight=2.;
+      value+=length_weight*speed;
+      velocity_grad.head<2>()+=length_weight*velocity.head<2>()/speed;
+    }
     value+=7.*(speed-1.)*(speed-1.);
     velocity_grad.head<2>()+=14.*(speed-1.)*velocity.head<2>()/speed;
     return value;
@@ -446,7 +477,6 @@ Phase fit_mtcg_sections(const Request& r,const std::vector<mtcg::Station>& guide
   CruiseFit fit(r,field,path,long_load?1.65:.85,path.station.back()<120.,
                 std::array<double,2>{guide.front().tangent,guide.back().tangent});
   auto state=fit.start();
-  SeedGeometry oracle(r);
   Phase phase;
   for(int pass=0;pass<9 && !run.stop();++pass){
     improve_fit(fit,state,long_load?100:190,run);
@@ -455,7 +485,7 @@ Phase fit_mtcg_sections(const Request& r,const std::vector<mtcg::Station>& guide
     for(std::size_t j=0;j<phase.pieces.size() && !run.stop();++j){
       Phase local;
       local.pieces.push_back(phase.pieces[j]);
-      const auto proof=oracle.sweep(local,run.end,run.cancel);
+      const auto proof=run.geometry->sweep(local,run.end,run.cancel);
       if(!proof.executable)blocked.emplace_back(j,proof.reason=="ACKERMANN_CURVATURE");
     }
     if(blocked.empty())break;
