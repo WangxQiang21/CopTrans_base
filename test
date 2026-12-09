@@ -14,16 +14,22 @@ if [[ ${1:-} == --history ]]; then
         source /opt/ros/humble/setup.bash
         source "$install_base/local_setup.bash"
     fi
+    export PYTHONPATH="$workspace/src/ranger_mini_gz${PYTHONPATH:+:$PYTHONPATH}"
     exec python3 "$root/scripts/test_history/server.py" "$@"
 fi
 
 usage() {
     cat <<'EOF'
 Gazebo + RViz 联合调试
-  bash test                                        选择单车、双车或三车，再选地图
+  bash test                                        先选 v3/v4/v5，再选模式和地图（回车默认 v5）
   bash test single port_01                         单车，在 RViz 选择车辆起终点
   bash test double blade_mountain_hard              双车叶片，自动规划并执行
   bash test multi factory_indoor_01/paper_cts        三车，逐辆标车位，再标货物起终点
+  bash test --version v4 YARD_E_S1                   用 v4 联调指定用例
+  bash test --version v3 --all                       用 v3 联调全部 15 个论文用例
+  bash test --version v5 --build-only                核对并准备 v5 的 Release
+  bash test --task multi --transport-task cts_wedge 使用任务配置选择地图、编队和货物
+  bash test double --transport-task blade_pair      使用任务配置中的双车默认地图
   bash test CASE [CASE ...]                         运行指定的论文用例
   bash test --all                                   顺序运行全部 15 个论文用例
   bash test --all --task double                     运行 3 个双车叶片论文用例
@@ -77,6 +83,50 @@ select_map() {
             'factory_indoor_01/paper_cts|室内仓库 · 障碍加密' 'paper_yard/paper_cts|室外装卸场 · 论文布局' ;;
     esac
 }
+
+default_version=v4
+version=${COPTRANS_TEST_VERSION:-$default_version}
+versions=(v3 v4)
+if [[ -f $workspace/src/fwis_hybrid_joint/mtcg_planner.py ]]; then versions+=(v5); fi
+if [[ ${1:-} == --version ]]; then
+    version=${2:-}
+    [[ -n $version ]] || case_error '请指定 v3、v4 或 v5。'
+    shift 2
+elif [[ ${1:-} == --version=* ]]; then
+    version=${1#*=}
+    shift
+elif (($# == 0)); then
+    printf '%s\n' '选择 Gazebo + RViz 算法版本' >&2
+    default_number=$((${default_version#v} - 2))
+    for index in "${!versions[@]}"; do
+        suffix=
+        if [[ ${versions[index]} == "$default_version" ]]; then suffix='（默认）'; fi
+        printf '  %s. %s%s\n' "$((index + 1))" "${versions[index]}" "$suffix" >&2
+    done
+    printf '%s\n' '  0. 退出' >&2
+    while true; do
+        printf '输入编号 [%s] ' "$default_number" >&2
+        read -r version_input || exit 0
+        if [[ $version_input == 0 ]]; then exit 0; fi
+        version_input=${version_input:-$default_number}
+        if [[ $version_input =~ ^[1-3]$ ]] && ((version_input <= ${#versions[@]})); then
+            version=${versions[version_input - 1]}
+            break
+        fi
+        printf '%s\n' '请选择列表中的编号。' >&2
+    done
+fi
+case "$version" in
+    1) version=v3 ;;
+    2) version=v4 ;;
+    3) version=v5 ;;
+    v3|v4|v5) ;;
+    *) case_error '请指定 v3、v4 或 v5。' ;;
+esac
+if [[ $version == v5 && ${#versions[@]} == 2 ]]; then
+    case_error 'MTCG v5 请从 v5_MTCG 分支启动。'
+fi
+export COPTRANS_TEST_VERSION="$version"
 
 if (($# == 0)); then
     menu_task=$(select_item '选择 Gazebo + RViz 联调模式' 'single|单车' 'double|双车' 'multi|三车') || exit 0
@@ -164,14 +214,51 @@ if task in ("", "double"):
 PAPER_PY
 }
 
+
+# All versions run the same launch, maps, case validation and controllers.
+prepare_transport_solver() {
+    unset COPTRANS_BASELINE_PREFIX COPTRANS_BASELINE_SOLVER
+    if [[ $version != v5 ]]; then
+        source "$root/scripts/test_versions.bash"
+        prepare_baseline_solver "$1"
+    fi
+}
+
+prepare_release() {
+    local source_digest install_receipt
+    source_digest=$(fingerprint)
+    if ! install_receipt=$(matching_release "$source_digest"); then
+        [[ $1 != verify ]] || case_error '源码或安装产物与已验证的 Release 不一致，请去掉 --no-build 后重试。'
+        build_release
+        [[ $(fingerprint) == "$source_digest" ]] || case_error '构建期间源码有变化，请重新构建。'
+        install_receipt=$(release_receipt)
+        stamp_release "$source_digest" "${install_receipt%%$'\n'*}"
+    fi
+    export COPTRANS_ARCHIVE_BUILD_SHA256="$source_digest"
+}
+
+if [[ ${1:-} == --build-only ]]; then
+    [[ $# == 1 ]] || case_error '--build-only 只和 --version 一起使用。'
+    source /opt/ros/humble/setup.bash
+    setup_casadi
+    mkdir -p "$run_root"
+    exec 7>"$run_root/.test.lock"
+    flock -n 7 || case_error '已有联调正在运行，请先结束当前仿真。'
+    prepare_release prepare
+    prepare_transport_solver prepare
+    printf '%s Release 已核对 %s\n' "$version" "$install_base"
+    exit 0
+fi
+
 run_blade() {
-    local scene_or_plan=$1 dry_run=false no_build=false source_digest install_receipt option
+    local scene_or_plan=$1 dry_run=false build_mode=prepare option
     local source_pkg="$workspace/src/ranger_mini_gz"
-    local -a blade_options=()
+    local -a blade_options=() blade_source=()
     shift
+    if [[ -n $scene_or_plan ]]; then blade_source=(-- "$scene_or_plan"); fi
     for option in "$@"; do
         case "$option" in
-            --no-build) no_build=true ;;
+            --no-build) build_mode=verify ;;
             --dry-run) dry_run=true; blade_options+=("$option") ;;
             *) blade_options+=("$option") ;;
         esac
@@ -184,23 +271,15 @@ run_blade() {
         mkdir -p "$run_root"
         exec 7>"$run_root/.test.lock"
         flock -n 7 || case_error '已有联调正在运行，请先结束当前仿真。'
-        source_digest=$(fingerprint)
-        if ! install_receipt=$(matching_release "$source_digest"); then
-            [[ $no_build == false ]] || case_error '源码或安装产物与已验证的 Release 不一致，请去掉 --no-build 后重试。'
-            printf '正在构建当前工作区的 Release。\n'
-            build_release
-            [[ $(fingerprint) == "$source_digest" ]] || case_error '构建期间源码有变化，请重新运行。'
-            install_receipt=$(release_receipt)
-            stamp_release "$source_digest" "${install_receipt%%$'\n'*}"
-        fi
+        prepare_release "$build_mode"
+        prepare_transport_solver "$build_mode"
         source "$install_base/setup.bash"
         exec 7>&-
-        export COPTRANS_ARCHIVE_BUILD_SHA256="$source_digest"
-        printf '双车运输使用 Hybrid Joint 规划核心和叶片刚体跟踪，源码 %s\n' "${source_digest:0:12}"
+        printf '%s 双车运输使用共享 C++ 非线性跟踪，源码 %s\n' "$version" "${COPTRANS_ARCHIVE_BUILD_SHA256:0:12}"
     fi
     export PYTHONPATH="$source_pkg${PYTHONPATH:+:$PYTHONPATH}"
     exec python3 -m ranger_mini_gz.blade_experiment --archive "$run_root" \
-        --scene-package-dir "$source_pkg" run --rviz "${blade_options[@]}" -- "$scene_or_plan"
+        --scene-package-dir "$source_pkg" run --rviz "${blade_options[@]}" "${blade_source[@]}"
 }
 
 for argument in "$@"; do
@@ -247,8 +326,10 @@ case "${1:-}" in
         case_error '请用 bash test 地图名 或 bash test 用例编号 运行联合调试。运行 bash test --help 查看用法。' ;;
     double)
         shift
-        [[ ${1:-} == blade_* ]] || case_error '请指定双车叶片地图，例如 bash test double blade_mountain_hard。'
-        set -- "$@" --task double ;;
+        if [[ -n ${1:-} && $1 != -* ]]; then
+            run_blade "$@"
+        fi
+        set -- --task double "$@" ;;
     --blade-run|--blade-plan)
         shift
         [[ -n ${1:-} && $1 != -* ]] || case_error '请指定双车地图，例如 bash test blade_mountain_hard。'
@@ -366,6 +447,8 @@ if ((${#cases[@]})); then
         run_blade "${cases[0]}" "${options[@]}"
     fi
     options=(--task "${case_task:-multi}" "${options[@]}" --case "${cases[0]}")
+elif [[ $case_task == double ]]; then
+    run_blade "" "${options[@]}"
 elif [[ -n $case_task ]]; then
     options=(--task "$case_task" "${options[@]}")
 fi
@@ -525,7 +608,13 @@ export GZ_PARTITION="coptrans_${run_dir##*/}"
 export GZ_IP="${GZ_IP:-127.0.0.1}"
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 setup_casadi
+if [[ ${config[0]} == multi ]]; then
+    build_mode=prepare
+    if [[ ${config[3]} == True ]]; then build_mode=verify; fi
+    prepare_transport_solver "$build_mode"
+fi
 {
+    printf 'transport_version=%s\n' "$version"
     printf 'ROS_DISTRO=%s\nROS_DOMAIN_ID=%s\nROS_LOCALHOST_ONLY=%s\nGZ_PARTITION=%s\nGZ_IP=%s\n' \
         "$ROS_DISTRO" "$ROS_DOMAIN_ID" "$ROS_LOCALHOST_ONLY" "$GZ_PARTITION" "$GZ_IP"
     printf 'gazebo_sim=%s\n' "$gazebo_version"

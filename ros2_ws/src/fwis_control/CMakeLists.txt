@@ -23,6 +23,12 @@ target_include_directories(fwis_tracking_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>)
 target_compile_options(fwis_tracking_core PRIVATE -Wall -Wextra -Wpedantic)
+set_target_properties(fwis_tracking_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+add_library(fwis_paired_tracking SHARED src/paired_tracking.cpp)
+target_link_libraries(fwis_paired_tracking PRIVATE fwis_tracking_core)
+target_compile_options(fwis_paired_tracking PRIVATE -Wall -Wextra -Wpedantic)
+install(TARGETS fwis_paired_tracking DESTINATION lib)
 
 add_executable(ranger_tracking_controller_cpp src/tracking_controller_node.cpp)
 target_compile_options(ranger_tracking_controller_cpp PRIVATE -Wall -Wextra -Wpedantic)

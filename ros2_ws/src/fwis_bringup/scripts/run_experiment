@@ -15,8 +15,8 @@ from time import monotonic
 
 from builtin_interfaces.msg import Time
 from fwis_v3_msgs.msg import (FormationExecutionPermit, FormationPlanRequest, FormationPlaybackPlan,
-                             FormationVehicleSpec, TimedPoint, TimedTrajectory)
-from geometry_msgs.msg import Point, Pose2D, PoseStamped, PoseWithCovarianceStamped, Twist
+                             TimedPoint, TimedTrajectory)
+from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist
 from nav_msgs.msg import OccupancyGrid, Odometry
 import rclpy
 from rclpy.clock import Clock, ClockType
@@ -36,12 +36,14 @@ from fwis_bringup.formation_route import PERMIT_TOPIC, fit_reference, make_route
 from fwis_bringup.interactive_formation import FormationPlacement, endpoint_markers
 from fwis_bringup.run_metrics import RunMetrics
 from fwis_bringup.test_config import read_config
+from fwis_bringup.transport_ros import formation_message
 from fwis_backends.multi_4wis.formation_playback import PLAYBACK_PLAN_BACKEND
 from fwis_control.config import load
 from fwis_control.model import Mode, Pose, between, wrap
 from fwis_control.ros_state import planar_pose, stamp_ns
-from ranger_mini_gz.scene_generator import installed_paths, load_scene, read_map
+from ranger_mini_gz.scene_generator import installed_paths, load_experiment_scene, read_map
 from ranger_mini_gz.scene_geometry import local_pose
+from ranger_mini_gz.transport_task import transport_request
 
 
 DURABLE = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -50,10 +52,6 @@ NSEC = 10**9
 
 def string_topics(multi):
     return ("/formation/optimizer_status",) if multi else ("/plan/search_status", "/plan/status")
-
-
-def pose2d(values):
-    return Pose2D(x=float(values[0]), y=float(values[1]), theta=float(values[2]))
 
 
 class RunExperiment(Node):
@@ -98,13 +96,12 @@ class RunExperiment(Node):
             self.native_cancel = self.create_publisher(String, "/hybrid_joint/cancel", 1)
         self.execution_without_playback = bool(
             self.multi and self.config["planner_overrides"].get("execution_without_playback"))
-        scene = load_scene(self.config["scenario"], self.config.get("scene_variant", "default"), paths=paths)
+        scene = load_experiment_scene(self.config, paths)
         experiment = {key: tuple(self.config[key]) for key in ("start", "goal", "waypoints")}
         self.scene = replace(scene, experiments={**scene.experiments, self.task: experiment})
         self.spawns = self.scene.spawn_poses(self.task)
         if self.config.get("assembly") and scene.assembly_starts:
             self.spawns = dict(zip(scene.vehicle_ids, scene.assembly_starts, strict=True))
-        self.contract = read_config(paths[2] / "config" / "multi_4wis" / "transport_formation.yaml")
         self.timing = load(self.declare_parameter("controller_config", "").value).timing
         map_metadata, cells = read_map(self.directory / "scene" / "map.yaml")
         self.replay_mismatch = next((name for name, key in (("map.pgm", "replay_map_sha256"),
@@ -537,18 +534,10 @@ class RunExperiment(Node):
                 self.ui("planning", detail="正在生成并认证单车轨迹")
             self.goal_pub.publish(goal)
             return
-        self.request = FormationPlanRequest(header=goal.header, plan_id=self.transport_plan_id,
-                                            formation_id=self.scene.formation_id,
-                                            allow_reverse=self.contract["allow_reverse"])
-        self.request.formation_start = pose2d(self.reference)
-        self.request.formation_goal = pose2d(self.config["goal"])
-        for index, offset in zip(self.spawns, self.scene.offsets, strict=True):
-            self.request.vehicles.append(FormationVehicleSpec(
-                vehicle_id=index, goal_heading_free=self.contract["goal_heading_free"],
-                offset_in_formation=Point(x=offset[0], y=offset[1]),
-                start_center=pose2d(self.native_mount_starts[index] if self.assembly else self.initial[index]),
-                goal_center=pose2d(local_pose(self.config["goal"], offset)),
-                body_length_m=self.scene.vehicle_size[0], body_width_m=self.scene.vehicle_size[1]))
+        request = transport_request(self.scene.transport_task, self.reference, self.config["goal"],
+                                    offsets=dict(zip(self.spawns, self.scene.offsets, strict=True)),
+                                    starts=self.native_mount_starts if self.assembly else self.initial)
+        self.request = formation_message(request, goal.header, self.transport_plan_id)
         self.trace("request_publish", formation_start=self.reference, formation_goal=self.config["goal"],
                    vehicles=[{"id": v.vehicle_id, "offset": (v.offset_in_formation.x, v.offset_in_formation.y),
                               "start_heading": v.start_center.theta, "goal_heading_free": v.goal_heading_free}

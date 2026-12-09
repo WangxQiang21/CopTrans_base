@@ -17,7 +17,8 @@ import yaml
 from fwis_bringup.control_affinity import allocate
 from fwis_bringup.formation_route import PERMIT_TOPIC
 from fwis_bringup.test_config import REAL_UNAVAILABLE, cargo_footprint_parameters, read_config
-from ranger_mini_gz.scene_generator import clearance_summary, load_scene
+from ranger_mini_gz.scene_generator import clearance_summary, load_experiment_scene
+from ranger_mini_gz.transport_task import collision_outline
 
 
 def setup(context):
@@ -28,7 +29,7 @@ def setup(context):
     if config.get("interactive") and not (config["gazebo_gui"] and config["rviz_gui"]):
         raise ValueError("Interactive experiments require Gazebo GUI and RViz2 GUI")
     directory = config_path.parent
-    scene = load_scene(config["scenario"], config.get("scene_variant", "default"))
+    scene = load_experiment_scene(config)
     task = config["scene_task"]
     native = config["planner_backend"] in ("single_hybrid_joint_cpp", "formation_hybrid_joint_cpp")
     robots = scene.vehicle_ids if task == "formation" else (1,)
@@ -57,8 +58,11 @@ def setup(context):
             scene.cargo.size, scene.cargo.offset)
         if native:
             planner_overrides["vehicle_ids"] = list(robots)
+            planner_overrides["cargo_footprint"]["pad_box"] = scene.transport_task.pad_cargo_box
             if scene.cargo.outline:
-                planner_overrides["cargo_footprint"]["polygon_xy_m"] = [float(v) for xy in scene.cargo.outline for v in xy]
+                margin = planner_overrides.get("collision_margin", .05)
+                planner_overrides["cargo_footprint"]["polygon_xy_m"] = [
+                    float(v) for xy in collision_outline(scene.cargo, margin) for v in xy]
     if config.get("workbench"):
         planner_overrides["operator_confirmation"] = True
     overrides = directory / "planner_parameters.yaml"

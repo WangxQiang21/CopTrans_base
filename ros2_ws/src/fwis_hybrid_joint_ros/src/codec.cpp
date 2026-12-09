@@ -1,4 +1,5 @@
 #include "fwis_hybrid_joint_ros/transport.hpp"
+#include "model_build_digest.hpp"
 #include <openssl/sha.h>
 #include <algorithm>
 #include <cmath>

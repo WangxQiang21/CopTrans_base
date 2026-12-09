@@ -5,14 +5,16 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import sys
 
 import yaml
 
 from fwis_bringup.cts_cases import cargo_reference, case_poses, dock_assignment, load_cases
 from fwis_bringup.experiment_log import read_config, replay_config, retest_route
-from ranger_mini_gz.scene_generator import QUALIFICATION_SCENARIOS, SCENARIOS, SCENE_VARIANTS
+from ranger_mini_gz.scene_generator import QUALIFICATION_SCENARIOS, SCENARIOS, load_scene
 from ranger_mini_gz.scene_geometry import local_pose
+from ranger_mini_gz.transport_task import load_transport_task
 
 
 REAL_UNAVAILABLE = (
@@ -85,8 +87,9 @@ def parse_arguments(argv, scenarios, registry, experiments):
     parser.add_argument("--mode", choices=("sim", "real"), default="sim")
     parser.add_argument("--task", choices=("single", "multi"), default="single")
     parser.add_argument("--scenario", choices=scenarios)
-    parser.add_argument("--scene-variant", choices=SCENE_VARIANTS,
+    parser.add_argument("--scene-variant",
                         help="Select a named layout of the scenario for a new experiment")
+    parser.add_argument("--transport-task", help="Select a task from transport_tasks.yaml")
     parser.add_argument("--planner-backend", help="Planner alias or ROS 2 backend ID")
     parser.add_argument("--controller-backend", default="auto", help="auto, pid, nonlinear_feedback")
     parser.add_argument("--tracker-implementation", choices=("python", "cpp"),
@@ -147,6 +150,9 @@ def parse_arguments(argv, scenarios, registry, experiments):
         args.experiment = "full_route"
     if args.replay and args.scene_variant is not None:
         parser.error("--replay uses the recorded scene layout; --scene-variant is only for new runs")
+    if args.transport_task and (args.task != "multi" or args.case or args.replay or args.retest
+                                or getattr(args, "assembly_fixture", None)):
+        parser.error("--transport-task requires a new multi-vehicle experiment")
     if args.retest and (args.interactive or args.experiment is not None or any(
             arg.split("=", 1)[0] in ("--scenario", "--scene-variant") for arg in argv)):
         parser.error("--retest already specifies the map and both selected poses")
@@ -196,6 +202,9 @@ def resolve(argv, config_directory, scenario_directory, output, *, include_quali
     experiments = read_config(config_directory / "experiments.yaml")
     choices = (*SCENARIOS, *QUALIFICATION_SCENARIOS) if include_qualification else SCENARIOS
     scenarios = tuple(name for name in choices if (scenario_directory / f"{name}.yaml").is_file())
+    scenarios += tuple(file.stem for file in sorted(scenario_directory.glob("*.yaml"))
+                       if file.stem not in (*scenarios, *QUALIFICATION_SCENARIOS)
+                       and re.fullmatch(r"[A-Za-z0-9_-]+", file.stem) and "experiments" in read_config(file))
     if not scenarios:
         raise ValueError("the scene registry contains no scenario files")
     args, alias, backend, controller, algorithm = parse_arguments(argv, scenarios, registry, experiments)
@@ -252,6 +261,16 @@ def resolve(argv, config_directory, scenario_directory, output, *, include_quali
                 args.scene_variant not in (None, "auto", selected_case["scene_variant"])):
             raise SystemExit("A CTS case requires its frozen map")
         args.scenario, args.scene_variant = selected_case["scenario"], selected_case["scene_variant"]
+    transport = None
+    if args.task == "multi":
+        simulation = scenario_directory.parent
+        paths = (simulation, simulation.parent / "fwis_common", simulation.parent / "fwis_backends")
+        transport = load_transport_task(args.transport_task or "cts_wedge", paths)
+        if len(transport.vehicle_ids) > 3:
+            raise SystemExit("当前联调求解器支持 2–3 辆车。该任务可保留给后续四车求解器。")
+        args.scenario = args.scenario or transport.map_name
+        if args.scenario == transport.map_name and args.scene_variant is None:
+            args.scene_variant = transport.map_variant
     args.scenario = args.scenario or scenarios[0]
     scene_task = "single" if args.task == "single" else "formation"
     scene = read_config(scenario_directory / f"{args.scenario}.yaml")
@@ -266,6 +285,8 @@ def resolve(argv, config_directory, scenario_directory, output, *, include_quali
     if variant not in layouts:
         raise SystemExit(f"Scene variant {variant!r} is not available for {args.scenario}; "
                          f"choose from {', '.join(sorted(layouts))}")
+    if transport is not None:
+        transport = load_scene(args.scenario, variant, paths=paths, transport=transport).transport_task
     task = scene["experiments"][scene_task]
     start = task["start"]
     experiment = experiments[args.experiment]
@@ -282,10 +303,11 @@ def resolve(argv, config_directory, scenario_directory, output, *, include_quali
         raise SystemExit("CTS cases and dock assignments require an assembly layout and the native planner")
     if args.assembly_strategy is not None and not assembly:
         raise SystemExit("--assembly-strategy requires a CTS assembly layout")
+    if assembly and len(transport.vehicle_ids) != 3:
+        raise SystemExit("当前集结执行器支持三车。已挂接的任务可使用不含集结起点的地图布局。")
     if selected_case:
         centers = case_poses(selected_case)
-        cargo = read_config(scenario_directory.parent / "config/cargo_geometry.yaml")["cargo"]
-        start, goal = (cargo_reference(centers[key], cargo["center_offset"]) for key in ("start", "goal"))
+        start, goal = (cargo_reference(centers[key], transport.cargo.offset) for key in ("start", "goal"))
         waypoints = []
     mode = registry["formation"] if scene_task == "formation" else None
     overrides = registry["profiles"][args.task]
@@ -345,6 +367,8 @@ def resolve(argv, config_directory, scenario_directory, output, *, include_quali
                   timeout_s=args.timeout or float(experiment.get("wall_timeout_s", registry["defaults"]["timeout_s"])),
                   no_build=args.no_build,
                   observation_s=registry["defaults"]["observation_s"], interactive=args.interactive)
+    if transport is not None:
+        config["transport_task"] = transport.snapshot()
     if args.workbench:
         config["workbench"] = True
     if assembly:

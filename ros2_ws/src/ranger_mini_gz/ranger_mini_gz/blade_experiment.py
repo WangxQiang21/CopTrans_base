@@ -22,9 +22,10 @@ import yaml
 from ranger_mini_gz.blade_certify import BladeCertifier
 from ranger_mini_gz.blade_native import plan
 from ranger_mini_gz.scene_generator import (
-    ALL_BLADE_SCENES, BLADE_HARD_SCENES, BLADE_SCENES, generate_scene, installed_paths, load_scene, read_map,
+    BLADE_HARD_SCENES, BLADE_SCENES, generate_scene, installed_paths, load_scene, read_map,
     with_trial_road, write_map,
 )
+from ranger_mini_gz.transport_task import load_transport_task, restore_transport_task
 
 
 def save_json(path, report):
@@ -38,19 +39,32 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def scene_hash(scene, package, common):
+def scene_hash(scene, package, common, task=None):
     code = package / "ranger_mini_gz"
     assets = [*sorted((package / "scenarios").glob(f"{scene}.*")),
               package / "config/blade_payload.yaml", common / "config/ranger_mini_2.yaml",
               *(code / name for name in ("blade_geometry.py", "blade_planner.py", "blade_native.py", "blade_certify.py",
                                          "blade_bend_search.py", "scene_generator.py"))]
-    return hashlib.sha256("".join(digest(p) for p in assets).encode()).hexdigest()
+    material = "".join(digest(p) for p in assets)
+    if task is not None:
+        material += json.dumps(task.snapshot(), sort_keys=True, allow_nan=False)
+        material += digest(code / "transport_task.py") + digest(code / "transport_solver.py")
+    return hashlib.sha256(material.encode()).hexdigest()
 
 
-def load(name, package):
-    _, common, backends = installed_paths()
-    scene = load_scene(name, paths=(package, common, backends))
-    return scene, scene_hash(name, package, common)
+def scene_paths(package):
+    common = package.parent / "fwis_common"
+    if common.is_dir():
+        return package, common, package.parent / "fwis_backends"
+    return package, *installed_paths()[1:]
+
+
+def load(name, package, transport=None, *, archived=False):
+    paths = scene_paths(package)
+    scene = load_scene(name, paths=paths, transport=transport)
+    if scene.blade_site is None:
+        raise ValueError(f"{scene.name} does not provide a paired transport road")
+    return scene, scene_hash(scene.name, package, paths[1], None if archived and transport is None else scene.transport_task)
 
 
 def map_input(scene, directory=None):
@@ -70,6 +84,7 @@ def archive_map(scene, directory, map_path):
     with gzip.open(directory / "map.pgm.gz", "wb") as stream:
         stream.write(map_path.with_suffix(".pgm").read_bytes())
     save_json(directory / "scene_meta.yaml", dict(size_m=scene.size, formation_offsets_m=scene.offsets,
+              vehicle_size_m=scene.vehicle_size,
               cargo=dict(size_m=scene.cargo.size, offset_m=scene.cargo.offset,
                          outline_xy_m=list(map(list, scene.cargo.outline)))))
 
@@ -82,6 +97,7 @@ def archive_version(package):
     dirty = git("status", "--porcelain")
     return dict(branch=git("branch", "--show-current") or None, git_commit=git("rev-parse", "HEAD"),
                 git_dirty=bool(dirty) if dirty is not None else None, command=join(sys.argv),
+                transport_version=os.environ.get("COPTRANS_TEST_VERSION"),
                 batch_id=os.environ.get("COPTRANS_BATCH_ID"),
                 build_sha256=os.environ.get("COPTRANS_ARCHIVE_BUILD_SHA256"),
                 optimization_title=os.environ.get("COPTRANS_OPTIMIZATION_TITLE"),
@@ -177,7 +193,7 @@ def preview(case, scene, trajectory):
     plt.close(fig)
 
 
-def offline(package, archive, names, ackermann_only):
+def offline(package, archive, names, ackermann_only, transport=None):
     run = Path(tempfile.mkdtemp(prefix=datetime.now().strftime("%Y%m%d_%H%M%S_blade_"), dir=archive))
     print(f"轨迹与认证记录 {run}", flush=True)
     results = {}
@@ -186,7 +202,7 @@ def offline(package, archive, names, ackermann_only):
         case = run / name
         case.mkdir()
         started_at = datetime.now().astimezone().isoformat()
-        scene, fingerprint = load(name, package)
+        scene, fingerprint = load(name, package, transport)
         snapshot = case / "scene"
         snapshot.mkdir()
         metadata, occupied, map_hash, yaml_hash = map_input(scene, snapshot)
@@ -195,6 +211,7 @@ def offline(package, archive, names, ackermann_only):
         trajectory, report = plan(scene, metadata, occupied, ackermann_only=ackermann_only)
         report.update(scene=name, experiment=scene.experiments["blade_pair"], source_sha256=fingerprint,
                       map_sha256=map_hash, map_yaml_sha256=yaml_hash,
+                      transport_task=scene.transport_task.snapshot(),
                       report_dir=str(case), started_at=started_at, **version)
         if trajectory is not None:
             margin = max(.01, report["limits"]["clearance"]-.03)
@@ -260,7 +277,8 @@ def qualified_case(case, package):
     record = json.loads((case / "offline.json").read_text())
     if record["status"] != "passed" or not record["attempts"][-1]["certificate"]["passed"]:
         raise ValueError("Gazebo requires a passed offline plan")
-    scene, fingerprint = load(record["scene"], package)
+    task = restore_transport_task(record["transport_task"]) if "transport_task" in record else None
+    scene, fingerprint = load(record["scene"], package, task, archived=True)
     if fingerprint != record["source_sha256"] or digest(case / "plan.npz") != record["plan_sha256"]:
         raise ValueError("plan inputs changed; repeat offline planning")
     if "native_model_sha256" in record and digest(case / "native_model.json") != record["native_model_sha256"]:
@@ -378,6 +396,7 @@ def closed_loop(package, archive, case, gui, rviz, factor):
                     stop(process)
         report = dict(scene=scene.name, offline_dir=str(case), wall_s=monotonic()-started, requested_real_time_factor=factor,
                       world_sha256=digest(world_dir / "world.sdf"), plan_sha256=record["plan_sha256"],
+                      plant_sha256=digest(plant),
                       rviz_requested=rviz, gazebo_gui_requested=gui,
                       planner=record["planner"], shared_core_used=record.get("shared_core_used", False),
                       transport="Gazebo Transport Twist with measured ECM pose feedback",
@@ -410,23 +429,27 @@ def main():
     off.add_argument("scenes", nargs="*")
     off.add_argument("--hard", action="store_true", help="run the tighter three-scene suite")
     off.add_argument("--ackermann-only", action="store_true", help="compare with candidates restricted to Ackermann")
+    off.add_argument("--transport-task", help="Select a task from transport_tasks.yaml")
     sim = commands.add_parser("run")
-    sim.add_argument("case", metavar="SCENE_OR_PLAN_DIR", type=Path,
+    sim.add_argument("case", metavar="SCENE_OR_PLAN_DIR", type=Path, nargs="?",
                      help="plan a named blade scene before running, or reuse a certified plan directory")
     sim.add_argument("--gui", action="store_true")
     sim.add_argument("--rviz", action="store_true", help="show Gazebo and a synchronized RViz view")
     sim.add_argument("--real-time-factor", type=float)
     sim.add_argument("--dry-run", action="store_true", help="validate and print the run configuration")
+    sim.add_argument("--transport-task", help="Select a task from transport_tasks.yaml")
     args = parser.parse_args()
     archive, package = args.archive.resolve(), args.scene_package_dir.resolve()
+    transport = load_transport_task(args.transport_task, scene_paths(package)) if args.transport_task else None
     if args.command == "plan":
         if args.scenes and args.hard:
             parser.error("choose either --hard or individual scene names")
-        names = args.scenes or (BLADE_HARD_SCENES if args.hard else BLADE_SCENES)
-        if set(names) - set(ALL_BLADE_SCENES) or len(set(names)) != len(names):
-            parser.error("choose distinct scene names from " + ", ".join(ALL_BLADE_SCENES))
+        names = args.scenes or (BLADE_HARD_SCENES if args.hard else
+                                (transport.map_name,) if transport else BLADE_SCENES)
+        if len(set(names)) != len(names):
+            parser.error("choose distinct scene names")
         archive.mkdir(parents=True, exist_ok=True)
-        run, passed = offline(package, archive, names, args.ackermann_only)
+        run, passed = offline(package, archive, names, args.ackermann_only, transport)
         for name in names:
             case = run / name
             if (case / "plan.npz").is_file():
@@ -436,14 +459,21 @@ def main():
     factor = args.real_time_factor if args.real_time_factor is not None else (1. if gui else 3.)
     if not math.isfinite(factor) or not .1 <= factor <= 5.:
         parser.error("--real-time-factor must be between 0.1 and 5.0")
-    case = args.case
+    if args.case is None and transport is None:
+        parser.error("choose a paired road, a certified plan directory or --transport-task")
+    case = args.case or Path(transport.map_name)
     scene = str(case)
-    named_scene = scene in ALL_BLADE_SCENES and not case.exists()
+    named_scene = case.name == scene and not case.exists() and (package / "scenarios" / f"{scene}.yaml").is_file()
     if not named_scene and not (case / "offline.json").is_file():
         parser.error("choose a blade scene or a certified plan directory")
+    if transport is not None and not named_scene:
+        parser.error("a certified plan uses its archived transport task")
     if args.dry_run:
+        if named_scene:
+            resolved, _ = load(scene, package, transport)
         print(json.dumps(dict(task="double", scenario=scene if named_scene else None,
                               plan_directory=None if named_scene else str(case.resolve()),
+                              transport_task=resolved.transport_task.snapshot() if named_scene else None,
                               gazebo_gui=gui, rviz_gui=args.rviz, real_time_factor=factor)))
         return 0
     archive.mkdir(parents=True, exist_ok=True)
@@ -451,7 +481,7 @@ def main():
         if named_scene:
             if args.rviz:
                 print(f"正在为 {scene} 规划并认证轨迹，随后自动启动 Gazebo 和 RViz。", flush=True)
-            run, passed = offline(package, archive, (scene,), ackermann_only=False)
+            run, passed = offline(package, archive, (scene,), ackermann_only=False, transport=transport)
             if not passed:
                 return 1
             case = run / scene

@@ -18,7 +18,8 @@ from fwis_bringup.experiment_log import read_config
 from ranger_mini_gz.model_launch import body_bridges, model_actions
 from ranger_mini_gz.rviz_layout import rviz_config
 from ranger_mini_gz.scene_generator import (
-    QUALIFICATION_SCENARIOS, SCENARIOS, SCENE_VARIANTS, TASKS, generate_scene, installed_paths, load_scene,
+    SCENARIOS, TASKS, generate_scene, installed_paths,
+    load_experiment_scene, load_scene,
 )
 
 
@@ -27,7 +28,6 @@ def setup(context):
             ("scenario", "variant", "resolution", "task", "gui", "rviz", "body_twist", "tracking_dashboard",
              "experiment_file", "scene_directory")}
     paths = installed_paths()
-    scene = load_scene(args["scenario"], args["variant"], args["resolution"] or None, paths)
     task = args["task"]
     body_twist = args["body_twist"] == "true"
     plant_overrides = {}
@@ -38,6 +38,10 @@ def setup(context):
     if args["experiment_file"]:
         experiment_path = Path(args["experiment_file"])
         config = read_config(experiment_path)
+        if "transport_task" in config:
+            scene = load_experiment_scene(config, paths)
+        else:
+            scene = load_scene(args["scenario"], args["variant"], args["resolution"] or None, paths)
         experiment_id = experiment_path.parent.name
         plant_overrides = config.get("plant_overrides", {})
         replay_plant = config.get("replay_plant")
@@ -48,6 +52,8 @@ def setup(context):
         workbench = bool(config.get("workbench"))
         experiment = {key: config[key] for key in ("start", "goal", "waypoints")}
         scene = replace(scene, experiments={**scene.experiments, task: experiment})
+    else:
+        scene = load_scene(args["scenario"], args["variant"], args["resolution"] or None, paths)
     actions = []
     if args["scene_directory"]:
         directory = Path(args["scene_directory"])
@@ -134,8 +140,8 @@ def setup(context):
 
 def generate_launch_description():
     return LaunchDescription([
-        DeclareLaunchArgument("scenario", default_value=SCENARIOS[0], choices=(*SCENARIOS, *QUALIFICATION_SCENARIOS)),
-        DeclareLaunchArgument("variant", default_value="auto", choices=SCENE_VARIANTS),
+        DeclareLaunchArgument("scenario", default_value=SCENARIOS[0]),
+        DeclareLaunchArgument("variant", default_value="auto"),
         DeclareLaunchArgument("task", default_value="formation", choices=TASKS),
         DeclareLaunchArgument("resolution", default_value=""),
         DeclareLaunchArgument("gui", default_value="true", choices=["true", "false"]),

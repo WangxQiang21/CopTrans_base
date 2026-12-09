@@ -109,36 +109,24 @@ def make_site(raw, directory):
     return BladeSite(raw, pavement, island=island)
 
 
-def load_pair(raw, sim, common, resolution):
-    from ranger_mini_gz.scene_generator import Cargo, Scene, map_resolution, read_yaml
-    payload = read_yaml(sim / "config/blade_payload.yaml")
-    dimensions = read_yaml(common / "config/ranger_mini_2.yaml")["vehicle"]
-    body = tuple(float(dimensions[k]) for k in ("length", "width", "height"))
-    stations = np.array(payload["stations_from_root"], dtype=float)
-    spacing = payload["support_distance"]
-    span = payload["length"]
-    if (not np.all(np.diff(stations[:, 0]) > 0) or stations[0, 0] != 0 or stations[-1, 0] != span or
-            not math.isclose(max(stations[:, 1] - stations[:, 2]), payload["max_chord"]) or
-            not math.isclose(payload["root_overhang"] + spacing + payload["tip_overhang"], span)):
-        raise ValueError("inconsistent blade stations or overhangs")
-    stations[:, 0] -= payload["root_overhang"] + spacing / 2
-    outline = np.vstack((stations[:, :2], stations[::-1, (0, 2)]))
-    offsets = tuple(vector(row, 2, "mount") for row in payload["offsets"])
-    if offsets != ((-spacing / 2, 0.), (spacing / 2, 0.)):
-        raise ValueError("blade origin must be the midpoint between the two supports")
-    lo, hi = outline.min(axis=0), outline.max(axis=0)
-    cargo = Cargo(payload["name"], (*map(float, hi - lo), payload["thickness"]),
-                  tuple(map(float, (lo + hi) / 2)), payload["bottom"], payload["bottom"] - body[2],
-                  payload["mount_diameter"], 1., tuple(map(tuple, outline.tolist())))
+def load_pair(raw, sim, transport, resolution):
+    from dataclasses import replace
+
+    from ranger_mini_gz.scene_generator import Scene, map_resolution
+
+    if len(transport.vehicle_ids) != 2 or not transport.cargo.outline:
+        raise ValueError("the paired simulation requires two mounts and a payload outline")
     size = positive(vector(raw["size"], 2, "size"), "size")
+    primary = map_resolution(size, resolution or raw["resolution"])
     poses = ("start", "goal", "key_pose", "second_bend") if "second_bend" in raw else ("start", "goal", "key_pose")
     experiment = {key: vector(raw[key], 3, key) for key in poses}
     experiment["ordered_gates"] = raw["road"].get("ordered_midpoint_gates", [])
-    scene = Scene(raw["name"], "default", size, map_resolution(size, resolution or raw["resolution"]),
+    scene = Scene(raw["name"], "default", size, primary,
                   map_resolution(size, raw["comparison_resolution"]), (.19, .20, .20),
                   tuple(raw["camera"]["eye"]), tuple(raw["camera"]["target"]), (), {"blade_pair": experiment},
-                  body, tuple(payload["vehicle_ids"]), offsets, "blade_pair", cargo, None,
-                  initial_body_yaw_offsets=(0., 0.), blade_site=make_site(raw, sim / "scenarios"))
+                  transport.vehicle_size, transport.vehicle_ids, transport.offsets, transport.formation_id,
+                  transport.cargo, None, initial_body_yaw_offsets=(0., 0.),
+                  blade_site=make_site(raw, sim / "scenarios"), transport_task=replace(transport, map_resolution=primary))
     for key in poses:
         if not scene.blade_site.road.covers(world_footprint(local_footprint(scene), experiment[key])):
             raise ValueError(f"{scene.name}: complete rigid footprint is outside the road at {key}")

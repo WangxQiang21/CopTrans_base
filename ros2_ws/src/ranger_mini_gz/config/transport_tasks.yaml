@@ -1,0 +1,15 @@
+# Each entry selects a default map, mount geometry and physical payload.
+# A formation may be defined inline with vehicle_ids and either offsets or
+# rectangle_spacing_m [longitudinal, lateral]. All coordinates are in metres.
+cts_wedge:
+  map: factory_indoor_01
+  formation: transport_formation.yaml
+  cargo: cargo_geometry.yaml
+
+blade_pair:
+  map: blade_mountain_hard
+  formation_id: blade_pair
+  cargo: blade_payload.yaml
+  allow_reverse: false
+  goal_heading_free: false
+  pad_cargo_box: false
