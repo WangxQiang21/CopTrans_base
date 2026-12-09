@@ -14,6 +14,39 @@ def paths():
     return (Path(__file__).resolve().parents[1], *installed_paths()[1:])
 
 
+def test_transport_task_resolves_four_mounts_and_binds_by_id(tmp_path):
+    from ranger_mini_gz.transport_task import load_transport_task, restore_transport_task, transport_request
+
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "transport_tasks.yaml").write_text("""
+custom:
+  map: port_01
+  variant: default
+  formation:
+    vehicle_ids: [8, 3, 12, 2]
+    rectangle_spacing_m: [2.4, 1.2]
+  cargo:
+    id: test_load
+    size: [3.4, 2.4, 0.4]
+    outline_xy_m: [[-1.7, -1.2], [1.7, -1.2], [1.7, 1.2], [0.4, 1.2], [0.4, 0.9], [-1.7, 0.9]]
+    mount_height: 0.1
+    mount_diameter: 0.14
+""")
+    task = load_transport_task("custom", (tmp_path, *paths()[1:]))
+    assert task == restore_transport_task(task.snapshot())
+    assert task.offsets == ((1.2, .6), (1.2, -.6), (-1.2, .6), (-1.2, -.6))
+    mounts = dict(zip(task.vehicle_ids, reversed(task.offsets), strict=True))
+    request = transport_request(task, (5., 5., 0.), (10., 5., 0.), offsets=mounts)
+    assert request.offsets == tuple(reversed(task.offsets))
+    assert request.starts[0] == (3.8, 4.4, 0.)
+    with pytest.raises(ValueError, match="at most 3 vehicles"):
+        request.native(None, {}, .05, 300.)
+    mounts[2] = mounts[8]
+    with pytest.raises(ValueError, match="each task mount exactly once"):
+        transport_request(task, request.start, request.goal, offsets=mounts)
+
+
 def test_tight_blade_mountain_uses_one_width_along_its_entire_road():
     scene = load_scene("blade_mountain_hard", paths=paths())
     site = scene.blade_site

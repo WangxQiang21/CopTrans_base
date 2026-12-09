@@ -107,15 +107,16 @@ Settings::Settings(rclcpp::Node & n)
   }
   if (multi) {
     base.align_terminal_chassis = n.declare_parameter("align_terminal_chassis", false);
+    const auto cargo_margin = n.declare_parameter("cargo_footprint.pad_box", true) ? margin : 0.;
     base.cargo = hj::Footprint{number("cargo_footprint.offset_x_m", .5), number(
         "cargo_footprint.offset_y_m",
         0.),
-      number("cargo_footprint.length_m", 1.95) + 2 * margin,
-      number("cargo_footprint.width_m", 2.70) + 2 * margin};
+      number("cargo_footprint.length_m", 1.95) + 2 * cargo_margin,
+      number("cargo_footprint.width_m", 2.70) + 2 * cargo_margin};
     const auto & cargo = *base.cargo;
     if (!(std::isfinite(cargo[0]) && std::isfinite(cargo[1]) &&
-      std::isfinite(cargo[2]) && cargo[2] > 2 * margin &&
-      std::isfinite(cargo[3]) && cargo[3] > 2 * margin))
+      std::isfinite(cargo[2]) && cargo[2] > 2 * cargo_margin &&
+      std::isfinite(cargo[3]) && cargo[3] > 2 * cargo_margin))
     {
       throw std::invalid_argument("invalid cargo footprint metadata");
     }

@@ -5,6 +5,7 @@ from array import array
 import math
 from pathlib import Path
 
+from geometry_msgs.msg import Point
 from nav_msgs.msg import OccupancyGrid, Odometry
 import rclpy
 from rclpy.executors import ExternalShutdownException
@@ -85,6 +86,14 @@ class SceneMap(Node):
         box.pose.orientation.z, box.pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
         box.scale.x, box.scale.y, box.scale.z = size
         box.color.r, box.color.g, box.color.b, box.color.a = .36, .56, .61, cargo["opacity"]
+        outline = cargo.get("outline_xy_m")
+        if outline:
+            box.type = Marker.LINE_STRIP
+            box.pose.position.x, box.pose.position.y, yaw = reference
+            box.pose.orientation.z, box.pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
+            box.pose.position.z = cargo["bottom_m"] + size[2]
+            box.scale.x = .025
+            box.points = [Point(x=px, y=py) for px, py in (*outline, outline[0])]
         markers = [box]
         for index, offset in enumerate(scene["formation_offsets_m"], 1):
             x, y, _yaw = local_pose(reference, offset)

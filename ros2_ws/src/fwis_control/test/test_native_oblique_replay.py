@@ -14,11 +14,13 @@ from fwis_control.model import Mode, Observation, Pose, Reference, Twist, ZERO
 
 @pytest.mark.parametrize("algorithm", ["pid", "nonlinear"])
 @pytest.mark.parametrize("direction", [-1, 1])
-def test_native_oblique_reference(algorithm, direction):
+@pytest.mark.parametrize("yaw_offset", [0., .01458])
+def test_native_oblique_reference(algorithm, direction, yaw_offset):
     binary = os.environ.get("TRACKING_NATIVE_OBLIQUE")
     if not binary:
         pytest.skip("CMake supplies the native oblique replay executable")
-    rows = subprocess.check_output([binary, algorithm, str(direction)], text=True).splitlines()
+    rows = subprocess.check_output(
+        [binary, algorithm, str(direction), str(yaw_offset)], text=True).splitlines()
     engine = load(Path(__file__).resolve().parents[1]/"config/ranger_tracking.yaml").execution(algorithm)
     previous = 0.
     max_err = 0.
@@ -36,7 +38,7 @@ def test_native_oblique_reference(algorithm, direction):
         pose = Pose(.8*direction*s, .125*s*(1-s), 0.)
         twist = Twist(.8*direction*ds, .125*(1-2*s)*ds, 0.)
         ref = Reference(now-1., pose, twist, Mode.OBLIQUE)
-        feedback = Observation(Pose(pose.x-.012*twist.vx, pose.y+.008*twist.vy, 0.),
+        feedback = Observation(Pose(pose.x-.012*twist.vx, pose.y+.008*twist.vy, yaw_offset),
                                twist, now, Mode.OBLIQUE, now)
         dt = now-previous if k else .04
         previous = now
@@ -50,7 +52,8 @@ def test_native_oblique_reference(algorithm, direction):
         else:
             want_phase = "TRACKING"
             raw = engine.controller.update(ref, feedback, dt, 0.)
-            cmd = engine.filter.apply(raw, Mode.OBLIQUE, dt, 0., twist.vy, continuous_oblique=True).command
+            body_vy = -math.sin(yaw_offset)*twist.vx + math.cos(yaw_offset)*twist.vy
+            cmd = engine.filter.apply(raw, Mode.OBLIQUE, dt, 0., body_vy, continuous_oblique=True).command
             engine.controller.accept(cmd)
         expected = (twist.vx, twist.vy, *raw.values(), *cmd.values())
         max_err = max(max_err, max(abs(a-b) for a,b in zip(values, expected, strict=True)))
@@ -61,11 +64,13 @@ def test_native_oblique_reference(algorithm, direction):
         if k == 100:
             assert values[1] == 0.
             center_vy = values[-2]
+            if yaw_offset:
+                assert center_vy * direction < 0.
         if k in (0, 200):
             assert values[:2] == [0., 0.]
     assert rows[-1].split()[1] == "COMPLETE" and values[-3:] == [0.,0.,0.]
     assert center_vy is not None and float(rows[99].split()[3]) > 0. and float(rows[101].split()[3]) < 0.
-    if folder := os.environ.get("COPTRANS_PARITY_EVIDENCE"):
+    if not yaw_offset and (folder := os.environ.get("COPTRANS_PARITY_EVIDENCE")):
         evidence=dict(algorithm=algorithm, direction=direction, ticks=len(rows), matched_fsm_ticks=len(rows),
                       max_absolute_error=max_err, zero_crossing_tick=100, geometric_reference_vy_at_crossing=0.,
                       applied_vy_at_crossing=center_vy, exact_terminal_rest=True,

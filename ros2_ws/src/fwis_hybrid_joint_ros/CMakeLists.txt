@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 project(fwis_hybrid_joint_ros)
 find_package(ament_cmake REQUIRED)
+find_package(ament_index_cpp REQUIRED)
 find_package(fwis_hybrid_joint REQUIRED)
 find_package(casadi CONFIG REQUIRED HINTS
   "$ENV{COPTRANS_CASADI_ROOT}/cmake"
@@ -28,16 +29,24 @@ file(GLOB_RECURSE model_sources CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/../fwis_hybrid_joint/include/*.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/codec.cpp")
 set(model_hashes "CasADi=${casadi_VERSION};compiler=${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION};build=${CMAKE_BUILD_TYPE};flags=${CMAKE_CXX_FLAGS}")
+set(interface_hashes "")
 foreach(path IN LISTS model_sources)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
   file(SHA256 "${path}" part)
   string(APPEND model_hashes "${part}")
+  if(path MATCHES "/include/")
+    string(APPEND interface_hashes "${part}")
+  endif()
 endforeach()
 string(SHA256 model_version "${model_hashes}")
-# Installed SDK headers retain source mtimes. Export the content-derived model
-# version so all consumers recompile even when copying a changed header with
-# an older timestamp than a previously built object.
-target_compile_definitions(hybrid_codec PUBLIC HYBRID_BUILD_DIGEST="${model_version}")
+string(SHA256 interface_version "${interface_hashes}")
+# Only the codec reads the model digest. A change to solver internals should
+# not change the compiler command line for the planner, executor or tracker.
+configure_file(src/model_build_digest.hpp.in model_build_digest.hpp @ONLY)
+target_include_directories(hybrid_codec PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+# Installed SDK headers retain source mtimes. Track their contents separately
+# so consumers recompile even when a changed header has an older timestamp.
+target_compile_definitions(hybrid_codec PUBLIC FWIS_HYBRID_INTERFACE_DIGEST="${interface_version}")
 target_compile_features(hybrid_codec PUBLIC cxx_std_17)
 target_link_libraries(hybrid_codec fwis_hybrid_joint::fwis_hybrid_joint JsonCpp::JsonCpp OpenSSL::Crypto)
 ament_target_dependencies(hybrid_codec fwis_v3_msgs geometry_msgs nav_msgs rclcpp std_msgs)
@@ -47,7 +56,7 @@ foreach(role planner executor)
   target_compile_options(hybrid_joint_${role} PRIVATE -Wall -Wextra -Wpedantic)
   install(TARGETS hybrid_joint_${role} DESTINATION lib/${PROJECT_NAME})
 endforeach()
-ament_target_dependencies(hybrid_joint_planner visualization_msgs)
+ament_target_dependencies(hybrid_joint_planner visualization_msgs ament_index_cpp)
 install(TARGETS hybrid_codec EXPORT hybrid_ros_targets DESTINATION lib)
 install(DIRECTORY include/ DESTINATION include)
 ament_export_targets(hybrid_ros_targets HAS_LIBRARY_TARGET)

@@ -196,21 +196,22 @@ def cargo_model(world, scene):
     link = static_link(world, cargo.name, pose(x, y, cargo.bottom, yaw))
     length, width, height = cargo.size
     dx, dy = cargo.offset
-    center = pose(dx, dy, height / 2)
-    shape(link, "payload_obb", "box", cargo.size, center)
-    shape(link, "machine_cover", "box", cargo.size, center, (.36, .56, .61), cargo.opacity)
-    # Keep the skid rails open visually so the three centre-mounted supports remain visible.
-    for side in (-1, 1):
-        shape(link, f"skid_rail_{side}", "box", (length, .065, .055),
-              pose(dx, dy + side * (width - .065) / 2, .028), METAL)
-        shape(link, f"top_rail_{side}", "box", (length, .045, .045),
-              pose(dx, dy + side * (width - .050) / 2, height - .023), METAL)
-        for end in (-1, 1):
-            shape(link, f"corner_{side}_{end}", "box", (.070, .070, height),
-                  pose(dx + end * (length - .070) / 2, dy + side * (width - .070) / 2,
-                       height / 2), METAL)
-    shape(link, "service_hatch", "box", (.82, .57, .025),
-          pose(dx - .12, dy, height - .013), (.47, .54, .56))
+    if cargo.outline:
+        shape(link, "payload_outline", "polyline", (height, cargo.outline))
+        shape(link, "machine_cover", "polyline", (height, cargo.outline), color=(.36, .56, .61), opacity=cargo.opacity)
+    else:
+        center = pose(dx, dy, height / 2)
+        shape(link, "payload_obb", "box", cargo.size, center)
+        shape(link, "machine_cover", "box", cargo.size, center, (.36, .56, .61), cargo.opacity)
+        for side in (-1, 1):
+            shape(link, f"skid_rail_{side}", "box", (length, .065, .055),
+                  pose(dx, dy + side * (width - .065) / 2, .028), METAL)
+            shape(link, f"top_rail_{side}", "box", (length, .045, .045),
+                  pose(dx, dy + side * (width - .050) / 2, height - .023), METAL)
+            for end in (-1, 1):
+                shape(link, f"corner_{side}_{end}", "box", (.070, .070, height),
+                      pose(dx + end * (length - .070) / 2, dy + side * (width - .070) / 2, height / 2), METAL)
+        shape(link, "service_hatch", "box", (.82, .57, .025), pose(dx - .12, dy, height - .013), (.47, .54, .56))
     for index, (rx, ry) in zip(scene.vehicle_ids, scene.offsets):
         shape(link, f"centre_mount_{index}", "cylinder",
               (cargo.mount_diameter / 2, cargo.mount_height),

@@ -173,6 +173,57 @@ class BladeCertifier:
         gaps = np.stack([space.clearances(footprints) for space in self._spaces], axis=1)
         return covered, np.where(covered, gaps, 0.)
 
+    def _certify_intervals(self, cargo, yaws, centers, bounds, remainder, margin):
+        """Query an unsampled pose only if its interval cannot prove both minima and clearance."""
+        count = len(cargo)
+        gaps = np.empty((count, len(SPACE_NAMES), len(BODY_NAMES)))
+        best = np.full(len(SPACE_NAMES), np.inf)
+        swept = best.copy()
+
+        def measure(indices):
+            samples = None if centers is None else centers[indices]
+            covered, distances = self._geometry(cargo[indices], yaws[indices], samples)
+            gaps[indices] = distances
+            np.minimum(best, distances.min(axis=(0, 2)), out=best)
+            return np.all(covered & (distances >= margin))
+
+        anchors = np.r_[np.arange(0, count-1, 32), count-1]
+        start, end = anchors[:-1], anchors[1:]
+        movement = np.vstack((np.zeros(bounds.shape[1]), bounds.cumsum(axis=0)))
+        guard = np.finfo(float).eps * (count+16) * max(1., float(movement[-1].max()))
+        max_error = remainder.max(axis=0)
+        valid = measure(anchors)
+        adjacent = []
+        while valid and len(start):
+            # Each configuration is reachable from one endpoint with at
+            # most half the accumulated corner travel. Use each body's bound.
+            travel = .5*(movement[end]-movement[start])
+            lower = np.minimum(gaps[start], gaps[end]) - travel[:, None, :] - guard
+            swept_lower = lower - max_error[None, None, :]
+            enclosed = np.all((lower >= best[None, :, None]) & (swept_lower >= margin), axis=(1, 2))
+            if np.any(enclosed):
+                np.minimum(swept, swept_lower[enclosed].min(axis=(0, 2)), out=swept)
+            start, end = start[~enclosed], end[~enclosed]
+            final = end-start == 1
+            adjacent.extend(start[final])
+            start, end = start[~final], end[~final]
+            if not len(start):
+                break
+            middle = (start+end)//2
+            valid = measure(middle)
+            start, end = np.r_[start, middle], np.r_[middle, end]
+        if not valid:
+            covered, gaps = self._geometry(cargo, yaws, centers)
+            sample, space, body = map(int, np.argwhere(~covered | (gaps < margin))[0])
+            return gaps.min(axis=(0, 2)), swept, (sample, space, body, float(gaps[sample, space, body]))
+        if adjacent:
+            proved, failure = self._certify_segments(cargo, yaws, centers, gaps, bounds, remainder, margin,
+                                                     indices=np.sort(adjacent))
+            if failure is not None:
+                return best, swept, failure
+            np.minimum(swept, proved, out=swept)
+        return best, swept, None
+
     def _sweep_bounds(self, cargo, yaws, centers, error):
         translation = np.linalg.norm(np.diff(cargo[:, :2], axis=0), axis=1)
         rotation = np.abs(np.diff(cargo[:, 2]))
@@ -250,16 +301,16 @@ class BladeCertifier:
         report = dict(passed=False, reason=None, samples=n, gate_visits=visits,
                       gates_required=len(exp["ordered_gates"]), clearance_margin_m=clearance_margin_m,
                       mount_tolerance_m=mount_tolerance_m, **self._mount_metrics(cargo, centers, errors))
-        covered, gaps = self._geometry(cargo, yaws, centers)
-        report["min_road_clearance_m"], report["min_grid_clearance_m"] = map(float, gaps.min(axis=(0, 2)))
         margin = clearance_margin_m + _GEOMETRY_TOLERANCE
-        invalid = np.argwhere(~covered | (gaps < margin))
-        if len(invalid):
-            sample, space, body = map(int, invalid[0])
+        chord_bound, remainder = self._sweep_bounds(cargo, yaws, centers, errors)
+        minimum, certified, failure = self._certify_intervals(cargo, yaws, centers, chord_bound, remainder, margin)
+        report["min_road_clearance_m"], report["min_grid_clearance_m"] = map(float, minimum)
+        if isinstance(failure, tuple):
+            sample, space, body, clearance = failure
             return dict(report, reason=f"{SPACE_NAMES[space]}_sample_clearance",
                         first_failure=dict(sample=sample, body=BODY_NAMES[body],
                                            cargo_pose=cargo[sample].tolist(),
-                                           clearance_m=float(gaps[sample, space, body])))
+                                           clearance_m=clearance))
 
         if report["max_continuous_mount_error_bound_m"] > mount_tolerance_m:
             return dict(report, reason="mount_alignment")
@@ -276,18 +327,15 @@ class BladeCertifier:
         if len(visits) != len(exp["ordered_gates"]):
             return dict(report, reason="ordered_gates")
 
-        chord_bound, remainder = self._sweep_bounds(cargo, yaws, centers, errors)
-        certified, failure = self._certify_segments(cargo, yaws, centers, gaps, chord_bound, remainder, margin)
         if failure is not None:
             return dict(report, reason="swept_clearance_not_certified", first_failure=failure)
         return dict(report, passed=True, reason="certified",
                     swept_road_clearance_lower_bound_m=float(certified[0]),
                     swept_grid_clearance_lower_bound_m=float(certified[1]))
 
-    def _certify_segments(self, cargo, yaws, centers, gaps, bounds, remainder, margin):
-        indices = np.arange(len(bounds))
-        fractions = np.tile((0., 1.), (len(bounds), 1))
-        gap_start, gap_end = gaps[:-1], gaps[1:]
+    def _certify_segments(self, cargo, yaws, centers, gaps, bounds, remainder, margin, indices):
+        fractions = np.tile((0., 1.), (len(indices), 1))
+        gap_start, gap_end = gaps[indices], gaps[indices+1]
         best = np.full(2, np.inf)
         for depth in range(13):
             width = (fractions[:, 1] - fractions[:, 0])[:, None]

@@ -4,6 +4,7 @@
 #include <std_msgs/msg/u_int32.hpp>
 #include <atomic>
 #include <future>
+#include "transport_solver_process.hpp"
 
 namespace hybrid_ros
 {
@@ -71,6 +72,23 @@ private:
   struct Work {Context context;Specs specs;};
   struct Preview {Work request;hj::Plan plan;};
   const bool operator_confirmation;
+  const std::string version = [] {
+    const auto value = std::getenv("COPTRANS_TEST_VERSION");
+    return value ? std::string(value) : std::string();
+  }();
+  const std::string baseline_solver = [] {
+    const auto path = std::getenv("COPTRANS_BASELINE_SOLVER");
+    return path ? std::string(path) : std::string();
+  }();
+
+  const char * backend() const
+  {
+    if (!settings.multi) {return "single_hybrid_joint_cpp";}
+    if (version == "v3") {return "formation_pps_v3";}
+    if (version == "v4") {return "formation_jmps_v4";}
+    if (version == "v5") {return "formation_mtcg_v5";}
+    return "formation_hybrid_joint_cpp";
+  }
   std::optional<Preview> ready_preview;
   std::optional<Work> pending, current;
   std::atomic<bool> cancel{false};
@@ -120,7 +138,7 @@ private:
     Json::Value j;
     j["plan_id"] = id;
     j["stage"] = stage;
-    j["actual_backend"] = settings.multi ? "formation_hybrid_joint_cpp" : "single_hybrid_joint_cpp";
+    j["actual_backend"] = backend();
     j["model_schema"] = schema;
     j["solver_build"] = build_digest();
     j["legacy_fallback_used"] = false;
@@ -272,6 +290,13 @@ private:
       audit += attempt.certify_s;
     }
     stages["attempts"] = Json::UInt64(r.attempts.size());
+    if (settings.multi) {
+      Json::Value actions(Json::arrayValue);
+      for (const auto & detail : r.trace) {
+        if (detail.rfind("ACTION_", 0) == 0) actions.append(detail);
+      }
+      stages["action_search"] = std::move(actions);
+    }
     stages["nlp_build_s"] = build;
     stages["nlp_solve_s"] = solve;
     stages["certify_s"] = audit;
@@ -360,6 +385,13 @@ private:
               const hj::Cancel & cancelled) {
               return route_satisfied(context.gates, plan, until, cancelled);
             };
+        }
+        if (settings.multi && !version.empty()) {
+          if ((version == "v3" || version == "v4") && baseline_solver.empty()) {
+            throw std::runtime_error("missing pinned transport solver");
+          }
+          return solve_transport_process(context, deadline, [this] {return cancel.load();},
+            options, baseline_solver);
         }
         return hj::solve(context.request, deadline, [this] {return cancel.load();}, options);
       });

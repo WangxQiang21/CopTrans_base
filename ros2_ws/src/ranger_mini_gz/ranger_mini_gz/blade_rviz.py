@@ -28,7 +28,8 @@ from visualization_msgs.msg import Marker, MarkerArray
 import xacro
 
 from ranger_mini_gz.rviz_layout import rviz_config
-from ranger_mini_gz.scene_generator import ALL_BLADE_SCENES, installed_paths, load_scene, read_map, with_trial_road
+from ranger_mini_gz.scene_generator import installed_paths, load_scene, read_map, with_trial_road
+from ranger_mini_gz.transport_task import restore_transport_task
 
 
 NAMES = ("blade_transport", "robot1", "robot2")
@@ -384,19 +385,22 @@ def main():
     parser.add_argument("plan",type=Path)
     parser.add_argument("map",type=Path)
     parser.add_argument("rviz_config",type=Path)
-    parser.add_argument("--scene",choices=ALL_BLADE_SCENES,required=True)
+    parser.add_argument("--scene",required=True)
     parser.add_argument("--scene-package-dir",type=Path,required=True)
     parser.add_argument("--tracking-status",type=Path)
     parser.add_argument("--road",type=Path)
     args = parser.parse_args()
     _,common,backends = installed_paths()
-    scene = with_trial_road(load_scene(args.scene, paths=(args.scene_package_dir,common,backends)), args.road)
+    receipt = read_json(args.plan.parent/"offline.json")
+    transport = restore_transport_task(receipt["transport_task"]) if receipt.get("transport_task") else None
+    scene = with_trial_road(load_scene(args.scene, paths=(args.scene_package_dir,common,backends),
+                                      transport=transport), args.road)
     description = Path(get_package_share_directory("ranger_mini_description"))
     status = args.tracking_status or args.rviz_config.parent/"tracking.json"
     rclpy.init(args=[])
     node = None
     try:
-        node = BladeView(scene,args.map,read_plan(args.plan),description,status,read_json(args.plan.parent/"offline.json"))
+        node = BladeView(scene,args.map,read_plan(args.plan),description,status,receipt)
         rviz_config(description,args.rviz_config.parent,scene,"blade_pair",tracking_dashboard=True,
                     experiment_id=node.experiment_id,config_path=args.rviz_config)
         rclpy.spin(node)
