@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -e
+prefix=${COPTRANS_BASELINE_PREFIX:?Missing pinned transport solver install}
+export LD_LIBRARY_PATH="$prefix/fwis_hybrid_joint/lib:$prefix/fwis_planning_core/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec "$prefix/fwis_hybrid_joint/lib/fwis_hybrid_joint/hybrid_joint_case"

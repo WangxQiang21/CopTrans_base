@@ -70,6 +70,7 @@ def archive_map(scene, directory, map_path):
     with gzip.open(directory / "map.pgm.gz", "wb") as stream:
         stream.write(map_path.with_suffix(".pgm").read_bytes())
     save_json(directory / "scene_meta.yaml", dict(size_m=scene.size, formation_offsets_m=scene.offsets,
+              vehicle_size_m=scene.vehicle_size,
               cargo=dict(size_m=scene.cargo.size, offset_m=scene.cargo.offset,
                          outline_xy_m=list(map(list, scene.cargo.outline)))))
 
@@ -82,6 +83,7 @@ def archive_version(package):
     dirty = git("status", "--porcelain")
     return dict(branch=git("branch", "--show-current") or None, git_commit=git("rev-parse", "HEAD"),
                 git_dirty=bool(dirty) if dirty is not None else None, command=join(sys.argv),
+                transport_version=os.environ.get("COPTRANS_TEST_VERSION"),
                 batch_id=os.environ.get("COPTRANS_BATCH_ID"),
                 build_sha256=os.environ.get("COPTRANS_ARCHIVE_BUILD_SHA256"),
                 optimization_title=os.environ.get("COPTRANS_OPTIMIZATION_TITLE"),
@@ -378,6 +380,7 @@ def closed_loop(package, archive, case, gui, rviz, factor):
                     stop(process)
         report = dict(scene=scene.name, offline_dir=str(case), wall_s=monotonic()-started, requested_real_time_factor=factor,
                       world_sha256=digest(world_dir / "world.sdf"), plan_sha256=record["plan_sha256"],
+                      plant_sha256=digest(plant),
                       rviz_requested=rviz, gazebo_gui_requested=gui,
                       planner=record["planner"], shared_core_used=record.get("shared_core_used", False),
                       transport="Gazebo Transport Twist with measured ECM pose feedback",

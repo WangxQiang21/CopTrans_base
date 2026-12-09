@@ -15,11 +15,12 @@ from ranger_mini_gz.blade_certify import BladeCertifier
 from ranger_mini_gz.blade_planner import Limits, certify_candidate
 
 
-def hybrid_call(operation, request, budget, **fields):
+def hybrid_call(operation, request, budget, *, solver=None, **fields):
     from ament_index_python.packages import PackageNotFoundError, get_package_prefix
 
     try:
-        executable = Path(get_package_prefix("fwis_hybrid_joint")) / "lib/fwis_hybrid_joint/hybrid_joint_case"
+        executable = (solver or Path(get_package_prefix("fwis_hybrid_joint")) /
+                      "lib/fwis_hybrid_joint/hybrid_joint_case")
         message = json.dumps(dict(operation=operation, request=request, budget_s=budget, **fields),
                              allow_nan=False, separators=(",", ":"))
         result = subprocess.run([str(executable)], input=message + "\n", text=True, capture_output=True,
@@ -105,6 +106,26 @@ def check_candidate(request, response, limits, period, certifier):
                                                trace=response.get("trace")))
 
 
+def solve_mtcg(request, options, budget):
+    from ament_index_python.packages import PackageNotFoundError, get_package_prefix
+
+    try:
+        entry = Path(get_package_prefix("fwis_hybrid_joint")) / "lib/fwis_hybrid_joint/mtcg_plan"
+        process = subprocess.run(
+            [str(entry)], input=json.dumps(dict(request=request, options=options, budget_s=budget)),
+            text=True, capture_output=True, timeout=budget, check=True,
+            env=dict(os.environ, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1"))
+        output = json.loads(process.stdout)
+        witness = output.get("witness") or {}
+    except (OSError, subprocess.SubprocessError, ValueError, PackageNotFoundError) as error:
+        return dict(status="mtcg_error", reason=str(error))
+    response = dict(witness, actual_backend="formation_mtcg_v5",
+                    reason=witness.get("reason", output.get("reason", output["status"])))
+    if response.get("plan"):
+        response["audit"] = hybrid_call("certify", request, 18., plan=response["plan"], options=options)
+    return response
+
+
 def plan(scene, metadata, occupied, *, ackermann_only=False, period=.025):
     begin = perf_counter()
     limits = replace(Limits(), clearance=scene.blade_site.config.get("planning_clearance_m", Limits.clearance))
@@ -117,7 +138,21 @@ def plan(scene, metadata, occupied, *, ackermann_only=False, period=.025):
         options.update(sequence="A", enable_edits=False)
     # One deadline covers geometry search and timing. Previously these
     # shared 8 seconds for the seeded solve plus 30 seconds for retiming.
-    response = hybrid_call("solve", request, 38., options=options)
+    version = os.environ.get("COPTRANS_TEST_VERSION")
+    native_input = "map_action_search"
+    if version in ("v3", "v4"):
+        solver = os.environ.get("COPTRANS_BASELINE_SOLVER")
+        native_input = {"v3": "pps_v3", "v4": "jmps_v4"}[version]
+        if not solver:
+            response = dict(status="native_unavailable", reason="missing pinned transport solver")
+        else:
+            response = hybrid_call("solve", request, 38., solver=solver, options=options)
+        response["actual_backend"] = f"formation_{native_input}"
+    elif version == "v5" and not ackermann_only:
+        native_input = "mtcg_v5"
+        response = solve_mtcg(request, options, 38.)
+    else:
+        response = hybrid_call("solve", request, 38., options=options)
     certifier = BladeCertifier(scene, occupied) if response.get("plan") else None
     trajectory, report = check_candidate(request, response, limits, period, certifier)
     if trajectory is None:
@@ -127,4 +162,4 @@ def plan(scene, metadata, occupied, *, ackermann_only=False, period=.025):
         report["native_model"]["solve_options"] = options
         report["first_certified_s"] = response.get("first_certified_s")
     report["native_solver"]["budget_s"] = 38.
-    return trajectory, dict(report, native_input="map_action_search", wall_s=perf_counter()-begin)
+    return trajectory, dict(report, native_input=native_input, wall_s=perf_counter()-begin)

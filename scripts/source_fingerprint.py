@@ -11,7 +11,8 @@ import sys
 
 
 RUNTIME_ARTIFACTS = {
-    "fwis_hybrid_joint": ("lib/libfwis_hybrid_joint.so", "lib/fwis_hybrid_joint/hybrid_joint_case"),
+    "fwis_hybrid_joint": ("lib/libfwis_hybrid_joint.so", "lib/fwis_hybrid_joint/hybrid_joint_case",
+                          "lib/fwis_hybrid_joint/mtcg_plan"),
     "fwis_hybrid_joint_ros": ("lib/libhybrid_codec.so", "lib/fwis_hybrid_joint_ros/hybrid_joint_planner",
                               "lib/fwis_hybrid_joint_ros/hybrid_joint_executor"),
     "fwis_control": ("lib/fwis_control/ranger_tracking_controller_cpp", "lib/libfwis_paired_tracking.so",

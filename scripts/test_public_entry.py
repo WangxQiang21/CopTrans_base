@@ -25,12 +25,25 @@ def test_blade_commands_require_a_graphical_session(arguments):
 
 def test_numbered_menu_selects_double_map():
     root = Path(__file__).resolve().parents[1]
-    result = subprocess.run(["bash", str(root / "test")], cwd=root, input="2\n3\n",
+    result = subprocess.run(["bash", str(root / "test")], cwd=root, input="\n2\n3\n",
                             env=dict(os.environ, DISPLAY="", WAYLAND_DISPLAY=""),
                             capture_output=True, text=True)
     assert result.returncode == 2
-    assert all(name in result.stderr for name in ("1. 单车", "2. 双车", "3. 三车", "3. 环岛收窄"))
+    assert all(name in result.stderr for name in ("1. v3", "2. v4", "3. v5", "1. 单车", "2. 双车", "3. 三车", "3. 环岛收窄"))
     assert "Gazebo 和 RViz 需要显示环境" in result.stderr
+
+
+@pytest.mark.parametrize("version", ("v3", "v4", "v5"))
+def test_version_selection_previews_blade_without_starting_gui(version):
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        ["bash", str(root / "test"), "--version", version, "--case", "blade_roundabout_hard", "--dry-run"],
+        cwd=root, env=dict(os.environ, DISPLAY="", WAYLAND_DISPLAY=""),
+        capture_output=True, text=True, check=True,
+    )
+    config = json.loads(result.stdout)
+    assert config["scenario"] == "blade_roundabout_hard"
+    assert config["gazebo_gui"] and config["rviz_gui"]
 
 
 @pytest.mark.parametrize(("arguments", "task", "workbench"), [

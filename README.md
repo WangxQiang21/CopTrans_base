@@ -1,6 +1,6 @@
 # CopTrans 仿真测试
 
-在仓库根目录运行 `bash test`，在终端按编号选择**单车、双车叶片或三车 CTS**，再选地图。仿真会同时打开 Gazebo 和 RViz。也可以用下表的命令直接进入指定场景。
+在仓库根目录运行 `bash test`，先按编号选择 **1. v3、2. v4、3. v5**，直接回车使用 v5。然后按编号选择**单车、双车叶片或三车 CTS**和地图。仿真会同时打开 Gazebo 和 RViz。也可以用下表的命令直接进入指定场景。
 
 ```bash
 cd /home/wq/Whut/CopTrans_base
@@ -15,6 +15,12 @@ cd /home/wq/Whut/CopTrans_base
 | 查看地图 | `bash test --list-maps` | 列出场景名及三车集结布局 |
 | 跑一条论文路线 | `bash test INDOOR_S2_E` | 三车自动集结、运输 |
 | 跑全部论文用例 | `bash test --all` | 12 个三车 CTS 和 3 个双车叶片用例依次联调 |
+| 用 v4 跑指定用例 | `bash test --version v4 YARD_E_S1` | 跳过版本菜单，使用独立的 v4 Release |
+| 用 v3 跑全套 | `bash test --version v3 --all` | 用 PPS 跑共同的 12 个三车与 3 个双车用例 |
+| 只准备编译 | `bash test --version v5 --build-only` | 核对或构建所选版本的 Release，可将 v5 换成 v3 或 v4 |
+
+省略 `--version` 的直接用例命令默认使用 v5。v3、v4、v5 使用相同的地图、用例、Gazebo/RViz 启动、集结和跟踪控制。双车和三车的运输求解器分别使用 PPS、JMPS、MTCG。v3 和 v4 会单独构建固定版本的求解器，单车和集结始终使用当前版本的公共实现。首次运行会构建所需的 Release，之后源码和安装指纹匹配时直接复用。
+
 
 单车、双车和三车共用当前工作区的 `hybrid_joint` C++ 规划核心，以及 `fwis_control::Feedback` 的 A/O/S 非线性跟踪算法和增益配置。单车和三车使用 `standard` 速度档。双车按叶片场景的车货几何与速度约束生成轨迹，O 模式把两车的跟踪指令投影到同一平移速度，Gazebo 适配器负责同步下发和确认切换。脚本核对源码与 Release 构建产物，有变更时自动构建。双车归档中的 `shared_core_used` 记录最终轨迹是否由共享规划核心认证和定时，`tracking.control` 记录执行控制器。
 
