@@ -402,11 +402,32 @@ def measured_mode_changes(frames):
     return changes
 
 
+def recorded_completion_clock(result):
+    routes = mapping(result.get("routed_plan_keys"))
+    completed = result.get("complete")
+    if (result.get("status") != "passed" or not routes or not isinstance(completed, list)
+            or set(map(str, completed)) != set(map(str, routes))):
+        return None, None
+    keys = list(routes.values())
+    plan = keys[0]
+    if not isinstance(plan, list) or len(plan) != 2 or any(key != plan for key in keys):
+        return None, None
+    start_ns = number(plan[1])
+    snapshot = mapping(mapping(result.get("termination_observation")).get("decision"))
+    stop = number(snapshot.get("captured_ros_s"))
+    if start_ns is None or start_ns <= 0. or stop is None or stop < start_ns * 1e-9:
+        return None, None
+    start = start_ns * 1e-9
+    return start, stop - start
+
+
 def run_detail(run, *, full=True):
     warnings = list(run.warnings)
     model, plan_rows, request, plan_path = plan(run, warnings, with_frames=full)
     scene, scene_path = scene_data(run, warnings)
     released, executed, time_path = trace(run, warnings) if run.record["kind"] == "closed_loop" else (None, None, None)
+    if released is None and run.record["task"] != "double" and run.record["kind"] == "closed_loop":
+        released, executed = recorded_completion_clock(run.raw)
     row = dict(run.record)
     metrics = dict(row["metrics"])
     if executed is not None:
