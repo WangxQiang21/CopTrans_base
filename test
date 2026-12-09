@@ -28,6 +28,8 @@ Gazebo + RViz 联合调试
   bash test --version v4 YARD_E_S1                   用 v4 联调指定用例
   bash test --version v3 --all                       用 v3 联调全部 15 个论文用例
   bash test --version v5 --build-only                核对并准备 v5 的 Release
+  bash test INDOOR_S2_E --transport-control sccc     用 SCCC 跑三车（对照用 sec 或 baseline）
+  bash test double blade_right_angle_hard --transport-control sec  用 SEC 跑双车
   bash test --task multi --transport-task cts_wedge 使用任务配置选择地图、编队和货物
   bash test double --transport-task blade_pair      使用任务配置中的双车默认地图
   bash test CASE [CASE ...]                         运行指定的论文用例

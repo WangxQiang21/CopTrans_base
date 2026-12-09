@@ -65,6 +65,14 @@ def setup(context):
                     float(v) for xy in collision_outline(scene.cargo, margin) for v in xy]
     if config.get("workbench"):
         planner_overrides["operator_confirmation"] = True
+    transport_control = config.get("transport_control", "baseline")
+    if transport_control != "baseline":
+        planner_overrides["transport_control"] = transport_control
+        acceptance = config["acceptance"]
+        planner_overrides["sccc"] = {**controller_data["timing"], "kv": config.get("sccc_kv", 0.),
+                                     "position_limit": acceptance["terminal_position_m"],
+                                     "heading_limit": acceptance["terminal_yaw_rad"],
+                                     "pair_limit": acceptance["max_mount_error_m"]}
     overrides = directory / "planner_parameters.yaml"
     overrides.write_text(yaml.safe_dump(planner_overrides, sort_keys=False))
     planner_args = {"backend": config["planner_backend"], "use_sim_time": "true",
@@ -108,7 +116,7 @@ def setup(context):
     ]
     for index in robots:
         parameters = {"use_sim_time": True, "algorithm": config["controller_algorithm"],
-                      "config_file": str(controller_config)}
+                      "config_file": str(controller_config), "transport_control": transport_control}
         if task == "formation":
             parameters.update(trajectory_topic=f"/robot{index}/trajectory", permit_topic=PERMIT_TOPIC,
                               future_start_window_s=config["coordination"]["lead_s"] + .1)
@@ -159,6 +167,8 @@ def setup(context):
         if config.get("workbench"):
             topics += ["/coptrans/operator/start_pose", "/coptrans/operator/goal_pose", "/coptrans/operator/action",
                        "/hybrid_joint/preview", "/hybrid_joint/release_preview", "/formation/interactive_status"]
+        if transport_control != "baseline":
+            topics.append("/hybrid_joint/control_phase")
         actions.append(ExecuteProcess(
             cmd=["ros2", "bag", "record", "-o", str(directory / "bag"), *topics], output="screen"))
     actions.append(runner)

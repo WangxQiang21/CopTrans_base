@@ -28,6 +28,27 @@ cd /home/wq/Whut/CopTrans_base
 
 历史工作台默认读取 `reports/runs`。启动后打开 [本地历史页面](http://127.0.0.1:8765/)。自定义目录、填写优化项目和回放采样的用法见 [本地测试历史说明](scripts/test_history/README.md)。
 
+### 运输控制对比
+
+`--transport-control` 选择运输控制器。三个配置共用规划入口和底层 A/O/S 非线性跟踪。单车和集结使用原控制器。
+
+| 配置 | 三车 CTS | 双车刚性叶片 |
+| --- | --- | --- |
+| `baseline`（默认，B0） | 各车按任务时钟取参考并跟踪 | 双车跟踪和刚性共同速度投影 |
+| `sec`（B1，SEC） | 核对实际停稳、模式确认和构型后全组放行，按误差调节公共相位 | 同步放行和公共相位，保留刚性投影 |
+| `sccc`（最终算法，SCCC） | 在 SEC 上叠加有界相对误差反馈。A 的补偿保持曲率，O 的补偿只含平移，S 保持支承点静止 | 使用 SEC，归档字段 `effective_transport_control` 为 `sec` |
+
+```bash
+bash test --case INDOOR_S2_E --transport-control baseline
+bash test --case INDOOR_S2_E --transport-control sec
+bash test --case INDOOR_S2_E --transport-control sccc
+bash test double blade_right_angle_hard --transport-control sec
+```
+
+双车对比时，对同一个已认证的规划目录分别运行 `bash test --blade-run <规划目录> --transport-control baseline` 和 `bash test --blade-run <规划目录> --transport-control sec`。两次执行都读取该目录的 `plan.npz`。三车 SCCC 默认使用位置耦合。`--sccc-kv` 可增加速度误差反馈，范围为 0 至 0.2。
+
+Gazebo 回报车体速度、已应用模式和本次请求是否仍在切换中。实车部署需要接入四轮转角、转速及切换状态，并在台架验证停稳和轮组就绪。
+
 ## 1. 跑 15 个论文用例
 
 每个编号固定了**地图、货物起终位置及朝向**。三车正反向用例交换完整位姿。双车从已挂载状态按场景预设路线运行。选择编号后会自动启动 Gazebo 和 RViz。

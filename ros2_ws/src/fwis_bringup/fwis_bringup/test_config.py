@@ -92,6 +92,9 @@ def parse_arguments(argv, scenarios, registry, experiments):
     parser.add_argument("--transport-task", help="Select a task from transport_tasks.yaml")
     parser.add_argument("--planner-backend", help="Planner alias or ROS 2 backend ID")
     parser.add_argument("--controller-backend", default="auto", help="auto, pid, nonlinear_feedback")
+    parser.add_argument("--transport-control", type=str.lower, choices=("baseline", "sec", "sccc"),
+                        help="B0 baseline, B1 SEC, or SCCC with cross-coupled feedback")
+    parser.add_argument("--sccc-kv", type=float, help="SCCC velocity coupling gain, from 0 to 0.2")
     parser.add_argument("--tracker-implementation", choices=("python", "cpp"),
                         default=defaults.get("tracking_implementation", "python"))
     parser.add_argument("--architecture-profile", choices=("baseline", "optimized"),
@@ -185,6 +188,11 @@ def parse_arguments(argv, scenarios, registry, experiments):
             else args.controller_backend)
     except ValueError as error:
         parser.error(f"task={args.task}: {error}")
+    if not args.replay and args.transport_control in ("sec", "sccc") and (
+            args.task != "multi" or alias != "hybrid_joint" or algorithm != "nonlinear"):
+        parser.error("SEC and SCCC require native nonlinear formation transport in simulation")
+    if args.sccc_kv is not None and (args.transport_control != "sccc" or not 0. <= args.sccc_kv <= .2):
+        parser.error("--sccc-kv requires --transport-control sccc and a gain in [0, 0.2]")
     if alias == "hybrid_joint" and (args.tracker_implementation != "cpp" or args.without_planning_playback
                                    or any(flag is not None for flag in (
                                        args.multi_native_frontier, args.multi_convex_corridor,
@@ -229,6 +237,16 @@ def resolve(argv, config_directory, scenario_directory, output, *, include_quali
         except (OSError, ValueError) as error:
             raise SystemExit(f"Replay: {error}") from None
         config["no_build"] = args.no_build
+        legacy_control = config.get("transport_control")
+        if legacy_control in ("sync", "sync_ccc"):
+            config["transport_control"] = {"sync": "sec", "sync_ccc": "sccc"}[legacy_control]
+        if args.transport_control is not None:
+            if args.transport_control != "baseline" and (
+                    config["task"] != "multi" or config["planner_backend"] != "formation_hybrid_joint_cpp"
+                    or config["controller_algorithm"] != "nonlinear"):
+                raise SystemExit("SEC and SCCC require an archived native nonlinear formation experiment")
+            config["transport_control"] = args.transport_control
+            config["sccc_kv"] = args.sccc_kv or 0.
         if args.assembly_strategy is not None:
             if not config.get("assembly"):
                 raise SystemExit("--assembly-strategy requires a CTS assembly layout")
@@ -355,6 +373,7 @@ def resolve(argv, config_directory, scenario_directory, output, *, include_quali
                   start=start, goal=goal, waypoints=waypoints,
                   planner=alias, planner_backend=backend, controller_backend=controller,
                   controller_algorithm=algorithm, formation=mode["name"] if mode else None,
+                  transport_control=args.transport_control or "baseline", sccc_kv=args.sccc_kv or 0.,
                   coordination=mode, planner_overrides=overrides,
                   architecture_profile=args.architecture_profile,
                   speed_profile=args.speed_profile,

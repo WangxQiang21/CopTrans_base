@@ -15,7 +15,7 @@ from time import monotonic
 
 from builtin_interfaces.msg import Time
 from fwis_v3_msgs.msg import (FormationExecutionPermit, FormationPlanRequest, FormationPlaybackPlan,
-                             TimedPoint, TimedTrajectory)
+                             HybridControlPhase, TimedPoint, TimedTrajectory)
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist
 from nav_msgs.msg import OccupancyGrid, Odometry
 import rclpy
@@ -93,6 +93,10 @@ class RunExperiment(Node):
                 self.create_subscription(String, "/hybrid_joint/"+topic,
                     lambda m,role=role:self.native_ready.observe(role,m.data,monotonic()), DURABLE)
             self.create_subscription(String, "/hybrid_joint/admission", self.on_native_admission, DURABLE)
+            if self.multi and self.config.get("transport_control", "baseline") != "baseline":
+                self.last_transport_gate = None
+                self.create_subscription(HybridControlPhase, "/hybrid_joint/control_phase",
+                                         self.on_transport_phase, 10)
             self.native_cancel = self.create_publisher(String, "/hybrid_joint/cancel", 1)
         self.execution_without_playback = bool(
             self.multi and self.config["planner_overrides"].get("execution_without_playback"))
@@ -588,6 +592,19 @@ class RunExperiment(Node):
             self.native_release = event
             if self.plan_keys and self.phase == "arming":
                 self.native_running()
+
+    def on_transport_phase(self, msg):
+        if (self.result or not self.request or msg.plan_id != self.request.plan_id
+                or msg.model_sha256 != getattr(self, "model_sha256", None)):
+            return
+        event = (msg.model_sha256, msg.gate, msg.state, msg.ready_mask)
+        if event == self.last_transport_gate:
+            return
+        self.last_transport_gate = event
+        ready = [vehicle for i, vehicle in enumerate(msg.vehicle_ids) if msg.ready_mask & (1 << i)]
+        self.trace("transport_control_phase", plan_id=msg.plan_id, gate=msg.gate, state=msg.state,
+                   segment=msg.segment, phase_s=msg.phase, stamp_ns=stamp_ns(msg.stamp),
+                   request_s=msg.request_s, release_s=msg.release_s, ready=ready)
 
     def native_running(self):
         event = self.native_release
@@ -1114,6 +1131,7 @@ class RunExperiment(Node):
                     last_ground_truth_step_m=self.last_ground_truth_step,
                     metrics=self.summary(), **self.termination_fields(closing=closing))
         data.update(experiment_id=self.experiment_id, replay_of=self.config.get("replay_of"),
+                    transport_control=self.config.get("transport_control", "baseline"),
                     start=self.config["start"], goal=self.config["goal"],
                     model_sha256=getattr(self, "model_sha256", None))
         if self.assembly:

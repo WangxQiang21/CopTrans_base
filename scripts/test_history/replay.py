@@ -438,6 +438,8 @@ def run_detail(run, *, full=True):
                              assembly=first(run.config.get("assembly_strategy"), run.manifest.get("transport_only")))
     if row["task"] == "double":
         evidence = mapping(run.manifest.get("comparison_inputs"))
+        if row["kind"] == "closed_loop":
+            row["conditions"]["plan_sha256"] = run.raw.get("plan_sha256")
         if evidence and evidence.get("map_sha256") == row["map_sha256"]:
             settings = {key: evidence.get(key) for key in ("solve_input_sha256", "map_yaml_sha256")}
             if row["kind"] == "closed_loop":

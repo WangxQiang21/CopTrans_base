@@ -1,4 +1,5 @@
 #include "fwis_hybrid_joint_ros/inputs.hpp"
+#include "transport_sync.hpp"
 #include <fwis_v3_msgs/msg/hybrid_execution_permit.hpp>
 #include <algorithm>
 #include <future>
@@ -11,12 +12,34 @@ class Coordinator final : public Inputs
 public:
   Coordinator()
   : Inputs("hybrid_joint_executor"),
-    release_margin_ns(std::llround(declare_parameter("release_margin_s", .20)*1e9))
+    release_margin_ns(std::llround(declare_parameter("release_margin_s", .20)*1e9)),
+    transport_control(declare_parameter("transport_control", std::string("baseline")))
   {
     if(release_margin_ns <= 0 || release_margin_ns >= std::llround(settings.lead*1e9)) {
       throw std::invalid_argument("release margin must fit strictly inside the configured future start window");
     }
     permits = create_publisher<Permit>(permit_topic, 1);
+    if (transport_control != "baseline") {
+      if (!settings.multi || (transport_control != "sec" && transport_control != "sccc")) {
+        throw std::invalid_argument("SEC and SCCC require native formation transport");
+      }
+      phase_pub = create_publisher<ControlPhase>("/hybrid_joint/control_phase", 1);
+      sync_policy.coupling = transport_control == "sccc";
+      sync_policy.kv = declare_parameter("sccc.kv", 0.);
+      sync_policy.period = 1. / declare_parameter("sccc.frequency", 25.);
+      sync_policy.state_timeout = declare_parameter("sccc.state_timeout", .20);
+      sync_policy.max_skew = sync_policy.period;
+      sync_policy.stable_time = declare_parameter("sccc.stable_time", .08);
+      sync_policy.switch_timeout = declare_parameter("sccc.switch_timeout", .30);
+      sync_policy.settle_time = declare_parameter("sccc.settle_time", .08);
+      sync_policy.stop_speed = declare_parameter("sccc.stop_speed", .012);
+      sync_policy.stop_yaw_rate = declare_parameter("sccc.stop_yaw_rate", .020);
+      sync_policy.final_timeout = declare_parameter("sccc.final_stop_timeout", 1.50);
+      sync_policy.position_limit = declare_parameter("sccc.position_limit", .10);
+      sync_policy.heading_limit = declare_parameter("sccc.heading_limit", .10);
+      sync_policy.pair_limit = declare_parameter("sccc.pair_limit", .10);
+      sync_policy.validate();
+    }
     result = create_publisher<std_msgs::msg::String>("/hybrid_joint/admission", durable());
     sub = create_subscription<Envelope>(model_topic(), durable(), [this](const Envelope & m) {receive(m);});
     for (size_t i = 0; i < settings.ids.size(); ++i) {
@@ -34,6 +57,10 @@ public:
 
 private:
   const int64_t release_margin_ns;
+  const std::string transport_control;
+  sccc::Policy sync_policy;
+  std::optional<TransportSync> sync;
+  rclcpp::Publisher<ControlPhase>::SharedPtr phase_pub;
   rclcpp::Publisher<Permit>::SharedPtr permits;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr result;
   struct Proof {
@@ -92,6 +119,7 @@ private:
       j["receipt_ros_ns"] = Json::Int64(receipt_ros_ns);
       j["coordinator_ros_ns"] = Json::Int64(now().nanoseconds());
       j["accepted_ids"] = Json::Value(Json::arrayValue);
+      j["transport_control"] = transport_control;
       j["tracker_age_s"] = Json::Value(Json::arrayValue);
       const auto stamp = now().seconds();
       for (size_t i=0; i<feedback.size(); ++i) {
@@ -133,6 +161,7 @@ private:
     key.reset();
     expected.reset();
     early_admissions = {};
+    sync.reset();
   }
   void failure(uint32_t id, const std::string & reason) override {
     if (key) {
@@ -165,6 +194,7 @@ private:
     started(m);
     try {
       auto decoded = decode(m, grid, &*expected);
+      auto plan = std::make_shared<const hj::Plan>(std::move(decoded.plan));
       const auto model = parse(m.model_json);
       publication_steady_ns = model["publication_steady_ns"].asInt64();
       publication_ros_ns = model["publication_ros_ns"].asInt64();
@@ -183,13 +213,25 @@ private:
       collect_proofs();
       if (proofs.size() >= 2) throw std::runtime_error("previous_certificate_cancellation_pending");
       auto cancelled = std::make_shared<std::atomic_bool>(false);
+      if (phase_pub) {
+        auto policy = sync_policy;
+        const auto & limits = decoded.context.request.limits;
+        policy.speed = limits.speed;
+        policy.acceleration = limits.acceleration;
+        policy.yaw_rate = std::max(limits.yaw_rate, limits.spin_speed);
+        policy.yaw_acceleration = std::min(limits.yaw_acceleration, limits.spin_acceleration);
+        policy.wheelbase = limits.wheelbase;
+        policy.track = limits.track;
+        policy.wheel_speed = limits.wheel_speed;
+        sync.emplace(decoded.context, plan, epoch * 1e-9, policy);
+      }
       auto proof = std::async(std::launch::async,
-        [context=*expected, plan=std::move(decoded.plan), cancelled, deadline] {
+        [context=*expected, plan=std::move(plan), cancelled, deadline] {
           const auto cancel = [cancelled] {return cancelled->load();};
-          if (!route_satisfied(context.gates, plan, deadline, cancel)) {
+          if (!route_satisfied(context.gates, *plan, deadline, cancel)) {
             return hj::Audit{false, "ordered_reference_gates"};
           }
-          return hj::certify(context.request, plan, deadline, cancel);
+          return hj::certify(context.request, *plan, deadline, cancel);
         });
       proofs.push_back({m.model_sha256, std::move(cancelled), std::move(proof)});
       for (size_t i = 0; i < feedback.size(); ++i) {
@@ -253,6 +295,7 @@ private:
         accepted[i] = true;
       }
       if (phase == "COMPLETE") {complete[i] = true;}
+      if (sync) {sync->observe(i, row["sccc_state"]);}
       fresh[i] = hj::Clock::now();
       source_stamp[i] = row["stamp"].asDouble();
     } catch (const std::exception &) {stop("malformed_tracker_feedback");}
@@ -304,6 +347,18 @@ private:
       publish(false);
       diagnostic("COMPLETE", "");
       return;
+    }
+    if (sync) {
+      try {
+        const auto frame = sync->step(stamp * 1e-9);
+        if (frame && frame->state == sccc::State::Fault) {stop(std::string(frame->fault));return;}
+        if (frame) {
+          phase_pub->publish(sync->message(*frame, rclcpp::Time(stamp, RCL_ROS_TIME), key->start, key->model_sha256));
+        } else if (stamp * 1e-9 > std::max(ns(key->start) * 1e-9, sync->last_step()) + sync_policy.state_timeout) {
+          stop("sccc_snapshot_unavailable");
+          return;
+        }
+      } catch (const std::exception & error) {stop(std::string("sccc_execution:") + error.what());return;}
     }
     publish(true);
   }
