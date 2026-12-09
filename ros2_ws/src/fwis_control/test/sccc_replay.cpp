@@ -249,6 +249,29 @@ void guards()
   sccc::Coordinator rollback({{0.,1.,Mode::A,true}}, fleet_size, 1., {});
   rollback.step(1., obs, sampler, true);
   check(rollback.step(.97, obs, sampler, true).fault == "sccc_clock_jump", "ROS clock rollback");
+
+  sccc::Coordinator holds({{0.,.43,Mode::A,true}, {.43,.86,Mode::A,true}}, fleet_size, 1., {});
+  int requested = -1;
+  double request_time = 0.;
+  double next_hold = 0.;
+  for (int k = 0; k <= 30; ++k) {
+    const double now = 1. + k*period;
+    for (auto & car : obs) {
+      car.stamp = car.mode_stamp = now;
+      car.acknowledged_mode = requested;
+      car.acknowledged_at = request_time;
+    }
+    const auto hold = holds.step(now, obs, sampler, true);
+    check(!hold.drive(now), "hold emitted drive");
+    if (hold.segment == 1 && next_hold == 0.) {next_hold = now;}
+    if (hold.state == State::FinalStop) {
+      check(next_hold >= 1.43 && now >= next_hold + .43, "a certified Hold was shortened");
+      return;
+    }
+    requested = hold.request;
+    request_time = hold.request_since;
+  }
+  check(false, "consecutive holds did not finish");
 }
 }  // namespace
 

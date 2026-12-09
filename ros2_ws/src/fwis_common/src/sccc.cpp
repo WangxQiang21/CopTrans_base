@@ -296,9 +296,15 @@ Frame Coordinator::step(double now, const Observations & obs, const Sampler & sa
   frame_.stamp = now;
   if (!all_ready || now + policy_.period < nominal_end_) {return frame_;}
   if (segment.stationary) {
-    if (frame_.segment + 1 == segments_.size()) {enter(frame_.segment, now, true);return frame_;}
+    if (frame_.segment + 1 == segments_.size()) {
+      if (now >= nominal_end_) {enter(frame_.segment, now, true);}
+      return frame_;
+    }
     const auto & next = segments_[frame_.segment + 1];
-    if (next.stationary || next.mode != segment.mode) {enter(frame_.segment + 1, now);return frame_;}
+    if (next.stationary || next.mode != segment.mode) {
+      if (now >= nominal_end_) {enter(frame_.segment + 1, now);}
+      return frame_;
+    }
     ++frame_.segment;
     frame_.end = next.end;
   }
