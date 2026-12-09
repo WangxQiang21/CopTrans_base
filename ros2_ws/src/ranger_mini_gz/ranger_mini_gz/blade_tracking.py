@@ -144,52 +144,6 @@ class Plan:
         return int(self.motion_mode[sample]), dwell, end
 
 
-def controls(plan, t, observed, limits):
-    mode, dwell, phase_end = plan.phase(t)
-    if dwell:
-        return np.zeros((2, 3))
-    reference = plan.interpolate(plan.poses, t)
-    advance = min(limits.linear_tau, limits.angular_tau)
-    feedforward = plan.interpolate(plan.feedforward, min(t+advance, phase_end))
-    if mode == SPIN:
-        yaw_error = wrap(reference[1:, 2]-observed[1:, 2])
-        yaw_rates = np.clip(feedforward[:, 2] + 2.*yaw_error, -limits.max_yaw_rate, limits.max_yaw_rate)
-        yaw_rates[np.abs(yaw_rates) < 1e-6] = 0.
-        return np.column_stack((np.zeros((2, 2)), yaw_rates))
-    steering_tangent = math.tan(limits.high_steer_angle)
-    if mode == OBLIQUE:
-        world = np.mean([turn(*twist[:2], pose[2])
-                         for twist, pose in zip(feedforward, reference[1:], strict=True)], axis=0)
-        world += 1.35*(reference[0, :2] - observed[0, :2])
-        speed = float(np.linalg.norm(world))
-        if speed <= 1e-12:
-            return np.zeros((2, 3))
-        body = [turn(*world, -p[2]) for p in observed[1:]]
-        cap = limits.max_speed
-        if limits.high_steer_speed > 0. and any(abs(y) > steering_tangent*abs(x) for x, y in body):
-            cap = min(cap, limits.high_steer_speed)
-        scale = min(1., cap/speed)
-        # Ranger's Twist classifier assigns any nonzero vy to oblique.
-        # Keep its common world direction even at a longitudinal zero crossing.
-        return np.array([(scale*x, scale*y if y else 1e-12, 0.) for x, y in body])
-    high_steer_curvature = 2*steering_tangent / (limits.wheelbase + limits.track*steering_tangent)
-    guarded_radius = max(.83, limits.switch_radius+.03)
-    command = []
-    for car, desired, (v, _, omega) in zip(observed[1:], reference[1:], feedforward, strict=True):
-        ex, ey = turn(*(desired[:2]-car[:2]), -car[2])
-        error = float(wrap(desired[2] - car[2]))
-        # Same body-frame nonlinear Ackermann feedback law used by the single tracker.
-        speed = min(limits.max_speed, max(0., v*math.cos(error) + 1.35*ex))
-        yaw = omega + 9.*v*ey + 6.*v*math.sin(error)
-        cap = min(limits.max_yaw_rate, speed/guarded_radius)
-        yaw = min(cap, max(-cap, yaw))
-        if limits.high_steer_speed > 0. and abs(yaw) > high_steer_curvature*speed:
-            factor = min(1., limits.high_steer_speed/speed)
-            speed, yaw = speed*factor, yaw*factor
-        command.append((speed, 0., yaw))
-    return np.array(command)
-
-
 class Feedback:
     def __init__(self, scene):
         self.cv = Condition()
@@ -260,9 +214,9 @@ def mount_error(observed, offsets):
     return np.linalg.norm(observed[1:, :2]-expected, axis=1)
 
 
-def record(metrics_path, status, reason, plan, wall_time, samples, confirmations):
+def record(metrics_path, status, reason, plan, wall_time, samples, confirmations, controller):
     output = dict(status=status, passed=status == "passed", reason=reason, planned_duration_s=plan.duration, wall_s=wall_time,
-                  samples=len(samples), control="paired Ackermann, Oblique and Spin Twist tracking",
+                  samples=len(samples), control=controller,
                   planned_mode_switches=len(plan.switches), mode_confirmations=confirmations,
                   plant="Gazebo body-level motion with ideal pin constraint at the two observed vehicle centers")
     if samples:
@@ -293,6 +247,10 @@ def record(metrics_path, status, reason, plan, wall_time, samples, confirmations
 
 
 def track(plan, scene, settings, output, observation_timeout):
+    from fwis_control.paired_tracking import CONTROLLER, PairedTracking
+
+    controller = PairedTracking(settings)
+    advance = min(settings.linear_tau, settings.angular_tau)
     envelope = local_footprint(scene)
     road = scene.blade_site.road
     sg.prepare(road)
@@ -319,7 +277,7 @@ def track(plan, scene, settings, output, observation_timeout):
             dt = (stamp-start)*1e-9
             if fault:
                 raise RuntimeError(fault)
-            mode, dwell, _ = plan.phase(dt)
+            mode, dwell, phase_end = plan.phase(dt)
             if mode != requested:
                 requested, request_time = mode, dt
             if actual_modes[0] != actual_modes[1]:
@@ -335,7 +293,10 @@ def track(plan, scene, settings, output, observation_timeout):
             poly = world_footprint(envelope, observed[0])
             gap = float(boundary.distance(poly)) if road.covers(poly) else 0.
             mounts = mount_error(observed, scene.offsets)
-            command = zero if dwell or not confirmed or dt >= plan.duration else controls(plan, dt, observed, settings)
+            command = zero
+            if confirmed and not dwell and dt < plan.duration:
+                feedforward = plan.interpolate(plan.feedforward, min(dt + advance, phase_end))
+                command = controller(mode, desired[1:], observed[1:], feedforward)
             samples.append((dt, observed, desired, command, mounts, residual, gap, requested, actual_modes))
             if gap < MIN_ROAD_CLEARANCE or max(mounts) > MOUNT_LIMIT or max(relative_positions(observed, desired)) > TRACK_LIMIT:
                 raise RuntimeError(f"safety stop: road clearance {gap:.5f} m, mount error {max(mounts):.5f} m,"
@@ -371,7 +332,7 @@ def track(plan, scene, settings, output, observation_timeout):
                 if feedback.last:
                     next_stamp = max(next_stamp, feedback.last[0] + 1)
             feedback.send(next_stamp, zero, requested)
-    return record(output, status, reason, plan, monotonic()-started, samples, confirmations)
+    return record(output, status, reason, plan, monotonic()-started, samples, confirmations, CONTROLLER)
 
 
 def main():

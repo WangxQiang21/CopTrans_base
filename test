@@ -196,7 +196,7 @@ run_blade() {
         source "$install_base/setup.bash"
         exec 7>&-
         export COPTRANS_ARCHIVE_BUILD_SHA256="$source_digest"
-        printf '双车运输使用 Hybrid Joint 规划核心和叶片刚体跟踪，源码 %s\n' "${source_digest:0:12}"
+        printf '双车运输使用 Hybrid Joint 规划核心和共享 C++ 非线性跟踪，源码 %s\n' "${source_digest:0:12}"
     fi
     export PYTHONPATH="$source_pkg${PYTHONPATH:+:$PYTHONPATH}"
     exec python3 -m ranger_mini_gz.blade_experiment --archive "$run_root" \
