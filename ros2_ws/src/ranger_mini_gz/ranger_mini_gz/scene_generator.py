@@ -7,6 +7,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 
 import numpy as np
 import yaml
@@ -15,6 +16,7 @@ from ranger_mini_gz.scene_geometry import (
     Obstacle, clearance, interpolate, local_pose, positive, rasterize, rectangle, transform, vector,
 )
 from ranger_mini_gz.scene_world import STYLE_COLORS, write_gui_config, write_world
+from ranger_mini_gz.transport_task import Cargo, TransportTask, load_transport_task, read_yaml, restore_transport_task
 
 
 SCENARIOS = ("factory_indoor_01", "port_01", "factory_outdoor_01", "paper_yard")
@@ -25,18 +27,6 @@ ALL_BLADE_SCENES = (*BLADE_SCENES, *BLADE_HARD_SCENES)
 SCENE_VARIANTS = ("auto", "default", "west_single_lane", "wide", "critical", "too_narrow", "cts_assembly", "paper_cts")
 TASKS = ("single", "formation")
 WALL_THICKNESS = .15
-
-
-@dataclass(frozen=True)
-class Cargo:
-    name: str
-    size: tuple
-    offset: tuple
-    bottom: float
-    mount_height: float
-    mount_diameter: float
-    opacity: float
-    outline: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -60,14 +50,7 @@ class Scene:
     initial_body_yaw_offsets: tuple = (0., 0., 0.)
     assembly_starts: tuple = ()
     blade_site: object = None
-
-    def transport_geometry(self, margin=0.):
-        """Resolve the payload and active mounts in the planning reference frame."""
-        length, width = self.vehicle_size[:2]
-        return dict(vehicles=[(x, y, length + 2 * margin, width + 2 * margin)
-                              for x, y in self.offsets],
-                    cargo=(*self.cargo.offset, *self.cargo.size[:2]),
-                    cargo_polygon=self.cargo.outline or None)
+    transport_task: TransportTask | None = None
 
     def spawn_poses(self, task):
         start = self.experiments[task]["start"]
@@ -78,10 +61,6 @@ class Scene:
             for i, offset, yaw_offset in zip(
                 self.vehicle_ids, self.offsets, self.initial_body_yaw_offsets, strict=True)
         }
-
-
-def read_yaml(path):
-    return yaml.safe_load(path.read_text())
 
 
 def installed_paths():
@@ -107,18 +86,28 @@ def boundary_rows(size, height):
                "size": [dx, dy, height], "style": "boundary"}
 
 
-def load_scene(name, variant=None, resolution=None, paths=None):
-    if name not in (*SCENARIOS, *QUALIFICATION_SCENARIOS, *ALL_BLADE_SCENES):
+def load_scene(name, variant=None, resolution=None, paths=None, *, transport=None):
+    paths = paths or installed_paths()
+    sim = paths[0]
+    if transport is not None:
+        if name is None:
+            name = transport.map_name
+        if name == transport.map_name:
+            variant = variant or transport.map_variant
+            resolution = resolution if resolution is not None else transport.map_resolution
+    if not name or not re.fullmatch(r"[A-Za-z0-9_-]+", name) or not (sim / "scenarios" / f"{name}.yaml").is_file():
         raise ValueError(f"unknown scene {name!r}")
-    sim, common, backends = paths or installed_paths()
     raw = read_yaml(sim / "scenarios" / f"{name}.yaml")
     if raw["name"] != name:
         raise ValueError("scene name differs from its filename")
-    if name in ALL_BLADE_SCENES:
+    if "road" in raw:
         from ranger_mini_gz.blade_geometry import load_pair
         if variant not in (None, "auto", "default"):
             raise ValueError(f"variant {variant!r} is not available for {name}")
-        return load_pair(raw, sim, common, resolution)
+        transport = transport or load_transport_task("blade_pair", paths)
+        transport = replace(transport, map_name=name, map_variant="default", map_resolution=resolution)
+        return load_pair(raw, sim, transport, resolution)
+    transport = transport or load_transport_task("cts_wedge", paths)
     size = positive(vector(raw["size"], 2, "scene size"), "scene size")
     primary = map_resolution(size, raw["resolution"] if resolution is None else resolution)
     comparison = raw.get("comparison_resolution")
@@ -159,32 +148,9 @@ def load_scene(name, variant=None, resolution=None, paths=None):
         if obstacle.map_obstacle and (np.any(lo < -1e-8) or np.any(hi > np.asarray(size) + 1e-8)):
             raise ValueError(f"{obstacle.name}: collision footprint crosses the map boundary")
 
-    vehicle = read_yaml(common / "config" / "ranger_mini_2.yaml")["vehicle"]
-    vehicle_size = positive(tuple(float(vehicle[key]) for key in ("length", "width", "height")),
-                            "Ranger Mini size")
-    contract = read_yaml(backends / "config" / "multi_4wis" / "transport_formation.yaml")
-    offsets = tuple(vector(v, 2, "formation offset") for v in contract["offsets"])
-    ids = tuple(contract["vehicle_ids"])
-    if ids != (1, 2, 3) or len(offsets) != len(ids) or contract["initial_heading_policy"] != "cargo_heading":
-        raise ValueError("scene launch expects three Rangers with cargo-heading initialization")
+    vehicle_size, offsets, ids, cargo = transport.vehicle_size, transport.offsets, transport.vehicle_ids, transport.cargo
     if assembly_starts and len(assembly_starts) != len(ids):
         raise ValueError("assembly starts must contain one pose per vehicle in vehicle ID order")
-    if not np.allclose(vehicle_size[:2], [contract["body_length_m"], contract["body_width_m"]]):
-        raise ValueError("formation and vehicle footprint configurations disagree")
-
-    load = read_yaml(sim / "config" / "cargo_geometry.yaml")["cargo"]
-    cargo_size = positive(vector(load["size"], 3, "cargo.size"), "cargo.size")
-    cargo_offset = vector(load["center_offset"], 2, "cargo.center_offset")
-    mount_height, mount_diameter = positive(
-        (float(load["mount_height"]), float(load["mount_diameter"])), "cargo mount dimensions")
-    opacity = float(load["opacity"])
-    if not 0 < opacity <= 1:
-        raise ValueError("cargo opacity must be in (0, 1]")
-    if np.any(np.abs(np.asarray(offsets) - cargo_offset) + mount_diameter / 2 >
-              np.asarray(cargo_size[:2]) / 2):
-        raise ValueError("cargo does not overlap the full diameter of each centre mount")
-    cargo = Cargo(load["id"], cargo_size, cargo_offset, vehicle_size[2] + mount_height,
-                  mount_height, mount_diameter, opacity)
     if names.intersection({"ground", "route_paint", "start_paint", "goal_paint", cargo.name,
                            *(f"robot{i}" for i in ids)}):
         raise ValueError("an obstacle uses a reserved Gazebo model name")
@@ -206,9 +172,10 @@ def load_scene(name, variant=None, resolution=None, paths=None):
                   vector(raw["camera"]["eye"], 3, "camera.eye"),
                   vector(raw["camera"]["target"], 3, "camera.target"),
                   obstacles, experiments, vehicle_size, ids, offsets,
-                  contract["formation_id"], cargo, width,
+                  transport.formation_id, cargo, width,
                   vector(raw.get("initial_body_yaw_offsets", [0.] * len(ids)), len(ids),
-                         "initial_body_yaw_offsets"), assembly_starts=assembly_starts)
+                         "initial_body_yaw_offsets"), assembly_starts=assembly_starts,
+                  transport_task=replace(transport, map_name=name, map_variant=variant, map_resolution=primary))
     for task in TASKS:
         for key in ("start", "goal"):
             reference = experiments[task][key]
@@ -222,6 +189,15 @@ def load_scene(name, variant=None, resolution=None, paths=None):
         if gap["distance_m"] <= 0:
             raise ValueError(f"{name} assembly S{index} collides with {gap['obstacle']}")
     return scene
+
+
+def load_experiment_scene(config, paths=None):
+    """Recreate the scene from the task archived by the test launcher."""
+    task = restore_transport_task(config["transport_task"]) if "transport_task" in config else None
+    name, variant = config["scenario"], config.get("scene_variant", "default")
+    if task is not None and (task.map_name != name or task.map_variant != variant):
+        raise ValueError("resolved task and experiment select different maps")
+    return load_scene(name, variant, paths=paths, transport=task)
 
 
 def with_trial_road(scene, road_path):
@@ -388,6 +364,7 @@ def generate_scene(scene, directory, task, gui_template, *, audit=True, spawn_po
         metadata["environment_obstacles"] = [*world_checks]
         if scene.blade_site.island is not None:
             metadata["environment_obstacles"].append("central_island")
+    if scene.cargo.outline:
         metadata["cargo"]["outline_xy_m"] = list(map(list, scene.cargo.outline))
     if audit:
         metadata["clearance"] = scene_audit(scene)

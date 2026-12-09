@@ -1,67 +1,33 @@
 """Submit rigid blade requests to the shared action search and certify road clearance."""
 
 from dataclasses import replace
-import json
 import math
 import os
-from pathlib import Path
-import subprocess
 from time import perf_counter
 
 import numpy as np
-import shapely as sg
 
 from ranger_mini_gz.blade_certify import BladeCertifier
 from ranger_mini_gz.blade_planner import Limits, certify_candidate
-
-
-def hybrid_call(operation, request, budget, *, solver=None, **fields):
-    from ament_index_python.packages import PackageNotFoundError, get_package_prefix
-
-    try:
-        executable = (solver or Path(get_package_prefix("fwis_hybrid_joint")) /
-                      "lib/fwis_hybrid_joint/hybrid_joint_case")
-        message = json.dumps(dict(operation=operation, request=request, budget_s=budget, **fields),
-                             allow_nan=False, separators=(",", ":"))
-        result = subprocess.run([str(executable)], input=message + "\n", text=True, capture_output=True,
-                                timeout=budget + 12., check=True,
-                                env=dict(os.environ, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1"))
-        return json.loads(result.stdout.splitlines()[-1])
-    except (OSError, subprocess.SubprocessError, ValueError, IndexError, PackageNotFoundError) as error:
-        return dict(status="native_unavailable", reason=str(error))
+from ranger_mini_gz.transport_solver import hybrid_call, solve_transport
+from ranger_mini_gz.transport_task import transport_request
 
 
 def native_request(scene, metadata, occupied, limits):
-    edges = np.flatnonzero(np.diff(np.r_[False, occupied.ravel() != 0, False]))
-    height, width = occupied.shape
     experiment = scene.experiments["blade_pair"]
-
-    def boundary(pose):
-        return dict(reference=pose, heading=[pose[2], pose[2], 0.], constrain_reference_yaw=True,
-                    constrain_heading=[True, True, False])
-
-    geometry = scene.transport_geometry(limits.clearance)
-    # Use a circumscribed rounded offset so the physical clearance is already
-    # required when the native search screens and ranks cargo geometry.
-    quadrants = 8
-    padding = limits.clearance / math.cos(math.pi / (4 * quadrants))
-    envelope = sg.Polygon(geometry["cargo_polygon"]).buffer(padding, quad_segs=quadrants)
-    geometry["cargo_polygon"] = [tuple(vertex) for vertex in envelope.exterior.coords[:-1]]
-    return dict(**geometry,
-                ordered_reference_gates=[[*gate["x"], *gate["y"]] for gate in experiment["ordered_gates"]],
-                grid=dict(width=width, height=height, resolution=float(np.float32(metadata["resolution"])),
-                          origin=metadata["origin"][:2],
-                          occupied_runs=np.column_stack((edges[::2], edges[1::2]-edges[::2])).tolist()),
-                start=boundary(experiment["start"]), goal=boundary(experiment["goal"]),
-                allow_reverse=False, task_duration_cap=float(scene.blade_site.config.get("task_duration_cap_s", 300.)),
-                limits=dict(radius=limits.min_radius, speed=limits.body_speed, cargo_center_speed=limits.cargo_speed,
-                            acceleration=limits.acceleration, jerk=limits.jerk, lateral_acceleration=.65,
-                            yaw_rate=limits.yaw_rate, yaw_acceleration=.45, yaw_jerk=1.0,
-                            spin_speed=.31, spin_acceleration=.38, spin_jerk=1.0,
-                            wheelbase=limits.wheelbase, track=limits.track, wheel_speed=limits.wheel_speed,
-                            steer_angle=math.pi/2, steer_rate=limits.steer_rate,
-                            steer_acceleration=limits.steer_accel, prepare_time=limits.mode_dwell,
-                            high_steer_speed=limits.high_steer_speed, high_steer_angle=limits.high_steer_angle))
+    task = replace(scene.transport_task, cargo=scene.cargo, offsets=scene.offsets, vehicle_size=scene.vehicle_size)
+    request = transport_request(task, experiment["start"], experiment["goal"])
+    motion = dict(radius=limits.min_radius, speed=limits.body_speed, cargo_center_speed=limits.cargo_speed,
+                  acceleration=limits.acceleration, jerk=limits.jerk, lateral_acceleration=.65,
+                  yaw_rate=limits.yaw_rate, yaw_acceleration=.45, yaw_jerk=1.0,
+                  spin_speed=.31, spin_acceleration=.38, spin_jerk=1.0,
+                  wheelbase=limits.wheelbase, track=limits.track, wheel_speed=limits.wheel_speed,
+                  steer_angle=math.pi/2, steer_rate=limits.steer_rate,
+                  steer_acceleration=limits.steer_accel, prepare_time=limits.mode_dwell,
+                  high_steer_speed=limits.high_steer_speed, high_steer_angle=limits.high_steer_angle)
+    return request.native((metadata, occupied), motion, limits.clearance,
+                          float(scene.blade_site.config.get("task_duration_cap_s", 300.)),
+                          gates=[[*gate["x"], *gate["y"]] for gate in experiment["ordered_gates"]])
 
 
 def check_candidate(request, response, limits, period, certifier):
@@ -106,26 +72,6 @@ def check_candidate(request, response, limits, period, certifier):
                                                trace=response.get("trace")))
 
 
-def solve_mtcg(request, options, budget):
-    from ament_index_python.packages import PackageNotFoundError, get_package_prefix
-
-    try:
-        entry = Path(get_package_prefix("fwis_hybrid_joint")) / "lib/fwis_hybrid_joint/mtcg_plan"
-        process = subprocess.run(
-            [str(entry)], input=json.dumps(dict(request=request, options=options, budget_s=budget)),
-            text=True, capture_output=True, timeout=budget, check=True,
-            env=dict(os.environ, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1"))
-        output = json.loads(process.stdout)
-        witness = output.get("witness") or {}
-    except (OSError, subprocess.SubprocessError, ValueError, PackageNotFoundError) as error:
-        return dict(status="mtcg_error", reason=str(error))
-    response = dict(witness, actual_backend="formation_mtcg_v5",
-                    reason=witness.get("reason", output.get("reason", output["status"])))
-    if response.get("plan"):
-        response["audit"] = hybrid_call("certify", request, 18., plan=response["plan"], options=options)
-    return response
-
-
 def plan(scene, metadata, occupied, *, ackermann_only=False, period=.025):
     begin = perf_counter()
     limits = replace(Limits(), clearance=scene.blade_site.config.get("planning_clearance_m", Limits.clearance))
@@ -141,18 +87,10 @@ def plan(scene, metadata, occupied, *, ackermann_only=False, period=.025):
     version = os.environ.get("COPTRANS_TEST_VERSION")
     native_input = "map_action_search"
     if version in ("v3", "v4"):
-        solver = os.environ.get("COPTRANS_BASELINE_SOLVER")
         native_input = {"v3": "pps_v3", "v4": "jmps_v4"}[version]
-        if not solver:
-            response = dict(status="native_unavailable", reason="missing pinned transport solver")
-        else:
-            response = hybrid_call("solve", request, 38., solver=solver, options=options)
-        response["actual_backend"] = f"formation_{native_input}"
     elif version == "v5" and not ackermann_only:
         native_input = "mtcg_v5"
-        response = solve_mtcg(request, options, 38.)
-    else:
-        response = hybrid_call("solve", request, 38., options=options)
+    response = solve_transport(request, options, 38., version, ackermann_only=ackermann_only)
     certifier = BladeCertifier(scene, occupied) if response.get("plan") else None
     trajectory, report = check_candidate(request, response, limits, period, certifier)
     if trajectory is None:

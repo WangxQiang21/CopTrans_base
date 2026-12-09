@@ -1,6 +1,6 @@
 # CopTrans 仿真测试
 
-在仓库根目录运行 `bash test`，先按编号选择 **1. v3、2. v4、3. v5**，直接回车使用 v5。然后按编号选择**单车、双车叶片或三车 CTS**和地图。仿真会同时打开 Gazebo 和 RViz。也可以用下表的命令直接进入指定场景。
+在仓库根目录运行 `bash test`，按编号选择算法版本。`v5_MTCG` 提供 v3、v4 和 v5，直接回车使用 v5。`v3-PPS` 与 `v4-JMPS` 提供 v3 和 v4，直接回车使用当前分支的算法。然后按编号选择**单车、双车叶片或三车 CTS**和地图。仿真会同时打开 Gazebo 和 RViz。也可以用下表的命令直接进入指定场景。
 
 ```bash
 cd /home/wq/Whut/CopTrans_base
@@ -19,7 +19,7 @@ cd /home/wq/Whut/CopTrans_base
 | 用 v3 跑全套 | `bash test --version v3 --all` | 用 PPS 跑共同的 12 个三车与 3 个双车用例 |
 | 只准备编译 | `bash test --version v5 --build-only` | 核对或构建所选版本的 Release，可将 v5 换成 v3 或 v4 |
 
-省略 `--version` 的直接用例命令默认使用 v5。v3、v4、v5 使用相同的地图、用例、Gazebo/RViz 启动、集结和跟踪控制。双车和三车的运输求解器分别使用 PPS、JMPS、MTCG。v3 和 v4 会单独构建固定版本的求解器，单车和集结始终使用当前版本的公共实现。首次运行会构建所需的 Release，之后源码和安装指纹匹配时直接复用。
+省略 `--version` 的直接用例命令使用当前分支的默认算法。v3、v4、v5 使用相同的地图、用例、Gazebo/RViz 启动、集结和跟踪控制。三个版本的运输求解器分别使用 PPS、JMPS、MTCG。v3 和 v4 会单独构建固定版本的求解器，单车和集结使用当前工作区的公共实现。首次运行会构建所需的 Release，之后源码和安装指纹匹配时直接复用。
 
 
 单车、双车和三车共用当前工作区的 `hybrid_joint` C++ 规划核心，以及 `fwis_control::Feedback` 的 A/O/S 非线性跟踪算法和增益配置。单车和三车使用 `standard` 速度档。双车按叶片场景的车货几何与速度约束生成轨迹，O 模式把两车的跟踪指令投影到同一平移速度，Gazebo 适配器负责同步下发和确认切换。脚本核对源码与 Release 构建产物，有变更时自动构建。双车归档中的 `shared_core_used` 记录最终轨迹是否由共享规划核心认证和定时，`tracking.control` 记录执行控制器。
@@ -95,13 +95,25 @@ bash test multi paper_yard/paper_cts       # 室外论文装卸场
 `bash test` 从已注册的场景 YAML 加载地图和预设路线。
 
 - 要**精确指定起终点**，编辑相应场景 YAML 的 `experiments.formation.start` 与 `experiments.formation.goal`，格式为 `[x, y, yaw]`，单位是米、米、**弧度**。这是三车编队参考位姿。单车使用 `experiments.single.start` 和 `experiments.single.goal`。随后用 `--experiment full_route` 自动跑预设路线。也可先在 RViz 选好位置，再用下面的 `--retest` 重跑。
-- 要**修改地图**，在场景 YAML 调整 `size`、`obstacles` 或布局配置。Gazebo 世界和占据地图使用同一份场景描述。增加场景时，复制相近的 YAML，修改 `name` 并在 `scene_generator.py` 的 `SCENARIOS` 注册。`assembly_starts` 按 robot1、robot2、robot3 顺序填写集结车位。[场景目录](ros2_ws/src/ranger_mini_gz/scenarios) · [场景注册与生成](ros2_ws/src/ranger_mini_gz/ranger_mini_gz/scene_generator.py)
+- 要**修改地图**，在场景 YAML 调整 `size`、`obstacles` 或布局配置。Gazebo 世界和占据地图使用同一份场景描述。新增普通场景时，复制相近的 YAML，让 `name` 与文件名对应。`assembly_starts` 按任务配置的车辆顺序填写集结车位。[场景目录](ros2_ws/src/ranger_mini_gz/scenarios)
 
 ```bash
 bash test multi port_01 --experiment full_route
 ```
 
 `--experiment short_turn` 和 `--experiment short_straight` 分别选择预设短弯和直行目标。
+
+### 选择编队和货物任务
+
+[运输任务配置](ros2_ws/src/ranger_mini_gz/config/transport_tasks.yaml) 中的 `map` 和可选 `variant` 指定默认地图和布局。`formation` 可引用已有编队文件，也可直接写 `vehicle_ids` 以及 `offsets`。矩形编队可用 `rectangle_spacing_m` 指定纵向和横向中心距。`cargo` 可引用货物文件，也可直接填写 `id`、`size`、`center_offset`、`mount_height`、`mount_diameter` 和 `outline_xy_m`。尺寸、轮廓和挂点均以米为单位，轮廓与挂点使用同一编队参考系。省略 `outline_xy_m` 时使用由尺寸定义的矩形。
+
+```bash
+bash test --task multi --transport-task cts_wedge --experiment full_route
+bash test double --transport-task blade_pair
+bash test double blade_roundabout_hard --transport-task blade_pair
+```
+
+三车可用 `--scenario` 和 `--scene-variant` 覆盖任务默认地图。归档保存解析后的任务快照。车辆清单按配置中的顺序编码，运输起点使用实际挂接映射和各车起始航向。当前运输求解器支持两到三车，RViz 集结流程支持三车。
 
 ## 3. 双车叶片
 

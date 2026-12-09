@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from source_fingerprint import RUNTIME_ARTIFACTS, installed_fingerprint
+from source_fingerprint import HAS_MTCG, RUNTIME_ARTIFACTS, installed_fingerprint
 
 
 @pytest.mark.parametrize("arguments", [("blade_mountain_hard",), ("--blade-plan", "blade_mountain_hard"),
@@ -29,11 +29,12 @@ def test_numbered_menu_selects_double_map():
                             env=dict(os.environ, DISPLAY="", WAYLAND_DISPLAY=""),
                             capture_output=True, text=True)
     assert result.returncode == 2
-    assert all(name in result.stderr for name in ("1. v3", "2. v4", "3. v5", "1. 单车", "2. 双车", "3. 三车", "3. 环岛收窄"))
+    assert all(name in result.stderr for name in ("1. v3", "2. v4", "1. 单车", "2. 双车", "3. 三车", "3. 环岛收窄"))
+    assert ("3. v5" in result.stderr) == HAS_MTCG
     assert "Gazebo 和 RViz 需要显示环境" in result.stderr
 
 
-@pytest.mark.parametrize("version", ("v3", "v4", "v5"))
+@pytest.mark.parametrize("version", ("v3", "v4", "v5") if HAS_MTCG else ("v3", "v4"))
 def test_version_selection_previews_blade_without_starting_gui(version):
     root = Path(__file__).resolve().parents[1]
     result = subprocess.run(

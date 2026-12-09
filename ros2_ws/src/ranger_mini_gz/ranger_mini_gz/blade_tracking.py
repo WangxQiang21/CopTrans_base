@@ -16,6 +16,7 @@ import shapely as sg
 import yaml
 
 from ranger_mini_gz.blade_geometry import local_footprint, world_footprint
+from ranger_mini_gz.transport_task import restore_transport_task
 from ranger_mini_gz.blade_system import (
     CARGO, FEEDBACK_MODES_KEY, MODE_KEY, PAIR_MODES, VEHICLES, stamp_ns, turn, write_stamp,
 )
@@ -348,7 +349,10 @@ def main():
     paths = installed_paths()
     if args.scene_package_dir:
         paths = args.scene_package_dir, *paths[1:]
-    scene = with_trial_road(load_scene(args.scene, paths=paths), args.road)
+    receipt = args.plan.parent / "offline.json"
+    data = json.loads(receipt.read_text()).get("transport_task") if receipt.is_file() else None
+    transport = restore_transport_task(data) if data else None
+    scene = with_trial_road(load_scene(args.scene, paths=paths, transport=transport), args.road)
     settings = PlantSettings(**yaml.safe_load(args.plant.read_text())["plant"])
     result = track(Plan.read(args.plan), scene, settings, args.metrics, args.observation_timeout)
     print(json.dumps(result), flush=True)

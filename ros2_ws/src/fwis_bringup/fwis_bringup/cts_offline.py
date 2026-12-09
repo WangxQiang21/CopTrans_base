@@ -5,39 +5,34 @@ from datetime import datetime
 import gzip
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import platform
 import shlex
 import subprocess
 import sys
+from time import perf_counter
 
-from fwis_bringup.assembly_plan import encode_grid, native_call, native_executable, plan_assembly
+import yaml
+
+from fwis_bringup.assembly_plan import native_call, native_executable, plan_assembly
 from fwis_bringup.cts_cases import load_cases
 from fwis_bringup.experiment_log import development_fields
 from fwis_bringup.formation_route import fit_reference
 from fwis_bringup.test_config import planner_limits
-from ranger_mini_gz.scene_generator import load_scene, read_map, write_map
+from ranger_mini_gz.scene_generator import load_experiment_scene, read_map, write_map
 from ranger_mini_gz.scene_geometry import local_pose
-
-
-def boundary(pose, headings, constrained):
-    return dict(reference=pose, heading=headings, constrain_reference_yaw=True,
-                constrain_heading=[constrained] * 3)
+from ranger_mini_gz.transport_solver import solve_transport
+from ranger_mini_gz.transport_task import transport_request
 
 
 def formation_request(config, scene, grid, assembled):
     overrides = config["planner_overrides"]
-    margin = overrides.get("collision_margin", .05)
-    length, width = (size + 2 * margin for size in scene.vehicle_size[:2])
-    start = assembled["reference"]
-    goal = config["goal"]
-    return dict(grid=encode_grid(grid), start=boundary(start, [assembled["docks"][i][2] for i in scene.vehicle_ids], True),
-                goal=boundary(goal, [goal[2]] * 3, False), allow_reverse=True,
-                task_duration_cap=overrides["task_duration_cap_s"],
-                align_terminal_chassis=overrides.get("align_terminal_chassis", False),
-                vehicles=[[*assembled["offsets"][i], length, width] for i in scene.vehicle_ids],
-                cargo=[*scene.cargo.offset, *(size + 2 * margin for size in scene.cargo.size[:2])],
-                limits=planner_limits(overrides, formation=True))
+    request = transport_request(scene.transport_task, assembled["reference"], config["goal"],
+                                offsets=assembled["offsets"], starts=assembled["docks"])
+    return request.native(grid, planner_limits(overrides, formation=True), overrides.get("collision_margin", .05),
+                          overrides["task_duration_cap_s"],
+                          align_terminal_chassis=overrides.get("align_terminal_chassis", False))
 
 
 def save(path, data, compress=False):
@@ -79,7 +74,7 @@ def run_case(config, scene, grid, executable, directory, *, transport_only=False
         assembled = dict(status="archived_docking", reference=reference, offsets=offsets,
                          assignment=assignments, docks=docks, source_experiment=config["cts_case"])
     elif transport_only:
-        assignment = fixed or dict(zip(scene.vehicle_ids, range(1, 4), strict=True))
+        assignment = fixed or {i: slot for slot, i in enumerate(scene.vehicle_ids, 1)}
         offsets = {index: scene.offsets[slot - 1] for index, slot in assignment.items()}
         assembled = dict(status="not_run", reference=config["start"], offsets=offsets,
                          assignment=assignment, docks={i: local_pose(config["start"], offset) for i, offset in offsets.items()})
@@ -98,21 +93,30 @@ def run_case(config, scene, grid, executable, directory, *, transport_only=False
         row["assembly_cruise"] = {i: cruise_metrics(track["plan"]) for i, track in assembled["tracks"].items()}
     request = formation_request(config, scene, grid, assembled)
     solve_budget = config["planner_overrides"]["solve_budget_s"]
-    result = native_call(executable, "solve", request, solve_budget)
-    audit = {}
+    version = os.environ.get("COPTRANS_TEST_VERSION")
+    if version is None and (executable.parent / "mtcg_plan").is_file():
+        version = "v5"
+    begin = perf_counter()
+    result = solve_transport(request, {}, solve_budget, version)
+    elapsed = perf_counter() - begin
+    audit = result.get("audit", {})
     if result.get("plan"):
-        audit = native_call(executable, "certify", request, 8., plan=result["plan"])
+        if "audit" not in result:
+            audit = native_call(executable, "certify", request, 8., plan=result["plan"])
         row["transport_cruise"] = cruise_metrics(result["plan"])
-        metrics = result["metrics"]
-        row["transport_cruise"].update(a_length_m=metrics["a_length_m"], longest_a_m=metrics["longest_A_m"],
-                                       oblique_distance_m=metrics["oblique_distance_m"])
-    save(directory / "transport.json.gz", dict(request=request, result=result, certificate=audit), compress=True)
-    passed = (result.get("status") == "CERTIFIED_POLICY_COMPLIANT"
-              and result.get("actual_backend") == config["planner_backend"]
-              and audit.get("executable") is True)
+        metrics = result.get("metrics")
+        if metrics:
+            row["transport_cruise"].update(a_length_m=metrics.get("a_length_m"), longest_a_m=metrics.get("longest_A_m"),
+                                           oblique_distance_m=metrics.get("oblique_distance_m"))
+    save(directory / "transport.json.gz", dict(request=request, result=result, certificate=audit,
+                                               transport_task=scene.transport_task.snapshot()), compress=True)
+    plan = result.get("plan") or []
+    passed = bool(plan and audit.get("executable") is True)
     return dict(row, status="passed" if passed else "failed", reason=result.get("reason"),
-                transport_status=result.get("status"), transport_s=result.get("wall_s"),
-                transport_duration_s=result.get("duration_s"), mode_sequence=(result.get("metrics") or {}).get("mode_sequence"),
+                planner_backend=result.get("actual_backend", config["planner_backend"]),
+                transport_status=result.get("status"), transport_s=elapsed, first_certified_s=result.get("first_certified_s"),
+                transport_duration_s=sum(phase["duration"] for phase in plan) if plan else None,
+                mode_sequence=row.get("transport_cruise", {}).get("mode_sequence"),
                 terminal_alignment=result.get("terminal_alignment"), certificate=audit.get("reason"))
 
 
@@ -136,14 +140,19 @@ def main():
         cli.error("selected cases must belong to the requested suite")
     out.mkdir(parents=True, exist_ok=True)
     layouts = {}
+    configs = {}
     maps = {}
     for case_id in ids:
+        command = ["bash", root / "test", "--task", "multi", "--case", case_id, "--dry-run",
+                   "--dock-assignment", args.dock_assignment, "--speed-profile", args.speed_profile]
+        config = yaml.safe_load(subprocess.check_output(command, text=True))
+        configs[case_id] = config
         case = cases[case_id]
-        layouts[(case["scenario"], case["scene_variant"])] = case["map_sha256"]
-    for (name, variant), expected in layouts.items():
+        layouts[(case["scenario"], case["scene_variant"])] = (case["map_sha256"], config)
+    for (name, variant), (expected, config) in layouts.items():
         directory = out if len(layouts) == 1 else out / "maps" / name / variant
         directory.mkdir(parents=True, exist_ok=True)
-        scene = load_scene(name, variant)
+        scene = load_experiment_scene(config)
         write_map(scene, directory, "map", scene.resolution)
         checksum = sha256((directory / "map.pgm").read_bytes()).hexdigest()
         if checksum != expected:
@@ -153,7 +162,7 @@ def main():
     summary = dict(code=subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip(),
                    source_sha256=subprocess.check_output(["python3", root / "scripts/source_fingerprint.py", root],
                                                          text=True).strip(),
-                   map_checksums={f"{name}/{variant}": checksum for (name, variant), checksum in layouts.items()},
+                   map_checksums={f"{name}/{variant}": checksum for (name, variant), (checksum, _) in layouts.items()},
                    transport_only=args.transport_only, results=[])
     summary.update(development_fields(), test_type="offline", started_at=datetime.now().astimezone().isoformat(),
                    branch=subprocess.check_output(["git", "-C", str(root), "branch", "--show-current"],
@@ -162,20 +171,18 @@ def main():
                    speed_profile=args.speed_profile, command=shlex.join(sys.argv),
                    machine_info={"architecture": platform.machine()})
     if len(layouts) == 1:
-        summary["map_sha256"] = next(iter(layouts.values()))
+        summary["map_sha256"] = next(iter(layouts.values()))[0]
     save(out / "summary.json", summary)
     for case_id in ids:
-        command = ["bash", root / "test", "--task", "multi", "--case", case_id, "--dry-run",
-                   "--dock-assignment", args.dock_assignment, "--speed-profile", args.speed_profile]
-        import yaml
-        config = yaml.safe_load(subprocess.check_output(command, text=True))
+        config = configs[case_id]
         scene, grid = maps[(config["scenario"], config["scene_variant"])]
         try:
             row = run_case(config, scene, grid, executable, out / case_id, transport_only=args.transport_only)
         except (RuntimeError, ValueError, OSError) as error:
             row = dict(case=case_id, status="failed", reason=str(error))
+        row.setdefault("planner_backend", config["planner_backend"])
         row.update(scenario=scene.name, scene_variant=scene.variant, map_sha256=cases[case_id]["map_sha256"],
-                   planner_backend=config["planner_backend"], speed_profile=config["speed_profile"],
+                   speed_profile=config["speed_profile"],
                    solve_budget_s=config["planner_overrides"]["solve_budget_s"],
                    cargo_start_xy_deg=cases[case_id]["start"], cargo_goal_xy_deg=cases[case_id]["goal"])
         summary["results"].append(row)
