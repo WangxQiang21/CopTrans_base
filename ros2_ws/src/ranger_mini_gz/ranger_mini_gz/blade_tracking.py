@@ -171,9 +171,14 @@ class Feedback:
         if len(modes) != len(VEHICLES) or not all(mode in PAIR_MODES for mode in modes):
             fault = "invalid Gazebo mode feedback"
         stamp = stamp_ns(msg.header)
+        kinematics = None
+        if "measured_body_twist" in values and "applied_mode_request" in values and "switching" in values:
+            measured = np.asarray(values["measured_body_twist"], dtype=float).reshape(2, 3)
+            request, request_stamp = map(int, values["applied_mode_request"])
+            kinematics = (measured, request, request_stamp, tuple(map(int, values["switching"])))
         with self.cv:
             if self.last is None or stamp > self.last[0]:
-                self.last = (stamp, np.asarray(poses), float(values["constraint_residual_mps"][0]), fault, modes)
+                self.last = (stamp, np.asarray(poses), float(values["constraint_residual_mps"][0]), fault, modes, kinematics)
                 self.cv.notify()
 
     def next(self, last, wait):
@@ -215,9 +220,11 @@ def mount_error(observed, offsets):
     return np.linalg.norm(observed[1:, :2]-expected, axis=1)
 
 
-def record(metrics_path, status, reason, plan, wall_time, samples, confirmations, controller):
+def record(metrics_path, status, reason, plan, wall_time, samples, confirmations, controller,
+           variant="baseline", phase_rows=()):
     output = dict(status=status, passed=status == "passed", reason=reason, planned_duration_s=plan.duration, wall_s=wall_time,
-                  samples=len(samples), control=controller,
+                  samples=len(samples), control=controller, transport_control=variant,
+                  effective_transport_control="baseline" if variant == "baseline" else "sec",
                   planned_mode_switches=len(plan.switches), mode_confirmations=confirmations,
                   plant="Gazebo body-level motion with ideal pin constraint at the two observed vehicle centers")
     if samples:
@@ -240,17 +247,26 @@ def record(metrics_path, status, reason, plan, wall_time, samples, confirmations
                       mode_sequence_by_car=[[MOTION_LABELS[mode] for mode in modes[changes]]
                                             for modes, changes in zip(measured_modes.T, mode_changes.T, strict=True)])
         metrics_path = Path(metrics_path)
+        phase = {}
+        if phase_rows:
+            phase = {"sccc_phase_state": np.asarray(phase_rows)}
+            output["sync_phase_fields"] = ["tau", "alpha", "end", "mode", "requested_mode", "drive_allowed", "complete",
+                                          "gate", "release", "state", "relative_error", "spacing_error", "request_since",
+                                          "ready_1", "ready_2"]
         np.savez_compressed(metrics_path.with_suffix(".npz"), time=time, cargo=poses[:, 0], vehicles=poses[:, 1:],
                             command=cmd, reference=desired, mount_error=mounts, clearance=gaps,
-                            constraint_residual=residuals, requested_motion_mode=requested, motion_mode=measured_modes)
+                            constraint_residual=residuals, requested_motion_mode=requested, motion_mode=measured_modes,
+                            **phase)
     Path(metrics_path).write_text(json.dumps(output, indent=2) + "\n")
     return output
 
 
-def track(plan, scene, settings, output, observation_timeout):
-    from fwis_control.paired_tracking import CONTROLLER, PairedTracking
+def track(plan, scene, settings, output, observation_timeout, variant="baseline", model=None):
+    from fwis_control.paired_tracking import CONTROLLER, PairedPhase, PairedTracking
 
     controller = PairedTracking(settings)
+    clock = (PairedPhase(controller.library, plan, model, settings, TRACK_LIMIT, TERMINAL_YAW, MOUNT_LIMIT)
+             if variant != "baseline" else None)
     advance = min(settings.linear_tau, settings.angular_tau)
     envelope = local_footprint(scene)
     road = scene.blade_site.road
@@ -261,12 +277,15 @@ def track(plan, scene, settings, output, observation_timeout):
     stamp = -1
     zero = np.zeros((2, 3))
     samples = []
+    phase_rows = []
     confirmations = []
     requested = ACKERMANN
     request_time = None
     status, reason = "failed", ""
+    command = zero
+    tau = 0.
     try:
-        stamp, observed, residual, fault, actual_modes = feedback.next(stamp, observation_timeout)
+        stamp, observed, residual, fault, actual_modes, plant = feedback.next(stamp, observation_timeout)
         if fault or max(relative_positions(observed, plan.poses[0])) > .025 or np.max(
                 np.abs(wrap(observed[:, 2] - plan.poses[0, :, 2]))) > .025:
             raise RuntimeError(fault or "Gazebo initial assembly does not match the plan")
@@ -278,32 +297,43 @@ def track(plan, scene, settings, output, observation_timeout):
             dt = (stamp-start)*1e-9
             if fault:
                 raise RuntimeError(fault)
-            mode, dwell, phase_end = plan.phase(dt)
+            poly = world_footprint(envelope, observed[0])
+            gap = float(boundary.distance(poly)) if road.covers(poly) else 0.
+            mounts = mount_error(observed, scene.offsets)
+            complete = dt >= plan.duration + STOP_WINDOW
+            tau, rate = dt, 1.
+            mode, dwell, phase_end = plan.phase(tau)
+            if clock:
+                if plant is None:
+                    raise RuntimeError("SCCC requires stamped paired actuator feedback")
+                row = clock.step(dt, observed[1:], actual_modes, plant, (plant[2]-start)*1e-9,
+                                 command, gap >= MIN_ROAD_CLEARANCE and max(mounts) <= MOUNT_LIMIT)
+                tau, rate, phase_end = row[:3]
+                mode = int(row[3] if row[5] else row[4]) if row[5] or row[4] >= 0 else requested
+                dwell, complete = not bool(row[5]), bool(row[6])
+                phase_rows.append(row.copy())
             if mode != requested:
                 requested, request_time = mode, dt
-            if actual_modes[0] != actual_modes[1]:
+            if actual_modes[0] != actual_modes[1] and (not clock or not dwell):
                 raise RuntimeError("vehicle mode feedback is desynchronized")
-            confirmed = actual_modes[0] == requested
+            confirmed = all(mode == requested for mode in actual_modes)
             if confirmed and request_time is not None:
                 confirmations.append(dict(mode=MOTION_LABELS[requested], requested_s=request_time,
                                           confirmed_s=dt, latency_s=dt-request_time))
                 request_time = None
             if not confirmed and not dwell:
                 raise RuntimeError("both vehicles must confirm the new mode before the stationary dwell ends")
-            desired = plan.interpolate(plan.poses, dt)
-            poly = world_footprint(envelope, observed[0])
-            gap = float(boundary.distance(poly)) if road.covers(poly) else 0.
-            mounts = mount_error(observed, scene.offsets)
+            desired = plan.interpolate(plan.poses, tau)
             command = zero
-            if confirmed and not dwell and dt < plan.duration:
-                feedforward = plan.interpolate(plan.feedforward, min(dt + advance, phase_end))
+            if confirmed and not dwell and tau < plan.duration:
+                feedforward = rate * plan.interpolate(plan.feedforward, min(tau + rate * advance, phase_end))
                 command = controller(mode, desired[1:], observed[1:], feedforward)
             samples.append((dt, observed, desired, command, mounts, residual, gap, requested, actual_modes))
             if gap < MIN_ROAD_CLEARANCE or max(mounts) > MOUNT_LIMIT or max(relative_positions(observed, desired)) > TRACK_LIMIT:
                 raise RuntimeError(f"safety stop: road clearance {gap:.5f} m, mount error {max(mounts):.5f} m,"
                                    f" tracking error {max(relative_positions(observed, desired)):.5f} m")
             feedback.send(stamp, command, requested)
-            if dt >= plan.duration + STOP_WINDOW:
+            if complete:
                 if (max(relative_positions(observed, plan.poses[-1])) > TERMINAL_POSITION or
                         np.max(np.abs(wrap(observed[:, 2] - plan.poses[-1, :, 2]))) > TERMINAL_YAW):
                     raise RuntimeError("terminal position or heading is outside tolerance")
@@ -319,13 +349,15 @@ def track(plan, scene, settings, output, observation_timeout):
                 break
             feedback.publish_reference(stamp, start, desired, observed, "TRACKING")
             last = stamp
-            stamp, observed, residual, fault, actual_modes = feedback.next(last, 3.)
+            stamp, observed, residual, fault, actual_modes, plant = feedback.next(last, 3.)
     except (RuntimeError, KeyboardInterrupt) as error:
         reason = str(error) or "operator interrupt"
         if samples:
-            stopped_reference = plan.interpolate(plan.poses, (stamp-start)*1e-9)
+            stopped_reference = plan.interpolate(plan.poses, tau)
             feedback.publish_reference(stamp, start, stopped_reference, observed, "STOPPED")
     finally:
+        if clock:
+            clock.close()
         # Send a zero twist at a fresh stamp, including on cancellation.
         if stamp >= 0:
             next_stamp = stamp + 1
@@ -333,7 +365,8 @@ def track(plan, scene, settings, output, observation_timeout):
                 if feedback.last:
                     next_stamp = max(next_stamp, feedback.last[0] + 1)
             feedback.send(next_stamp, zero, requested)
-    return record(output, status, reason, plan, monotonic()-started, samples, confirmations, CONTROLLER)
+    return record(output, status, reason, plan, monotonic()-started, samples, confirmations, CONTROLLER,
+                  variant, phase_rows[:len(samples)])
 
 
 def main():
@@ -345,6 +378,7 @@ def main():
     parser.add_argument("--road", type=Path)
     parser.add_argument("--plant", type=Path, required=True)
     parser.add_argument("--observation-timeout", type=float, default=25.)
+    parser.add_argument("--transport-control", choices=("baseline", "sec", "sccc"), default="baseline")
     args = parser.parse_args()
     paths = installed_paths()
     if args.scene_package_dir:
@@ -354,7 +388,16 @@ def main():
     transport = restore_transport_task(data) if data else None
     scene = with_trial_road(load_scene(args.scene, paths=paths, transport=transport), args.road)
     settings = PlantSettings(**yaml.safe_load(args.plant.read_text())["plant"])
-    result = track(Plan.read(args.plan), scene, settings, args.metrics, args.observation_timeout)
+    model = None
+    if args.transport_control != "baseline":
+        model_file = args.plan.parent / "native_model.json"
+        archive = json.loads(receipt.read_text())
+        from hashlib import sha256
+        if not model_file.is_file() or sha256(model_file.read_bytes()).hexdigest() != archive.get("native_model_sha256"):
+            raise ValueError("SCCC requires the certified native phase schedule")
+        model = json.loads(model_file.read_text())
+    result = track(Plan.read(args.plan), scene, settings, args.metrics, args.observation_timeout,
+                   args.transport_control, model)
     print(json.dumps(result), flush=True)
     return int(result["status"] != "passed")
 

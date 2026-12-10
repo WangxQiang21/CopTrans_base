@@ -46,6 +46,7 @@ inline PreparedPlan prepare_hybrid(
   result.trajectory.plan_id = model->context.id;
   result.model_sha256 = hash;
   result.model_sample = reference;
+  result.transport_formation = ids.size() > 1;
   for (double t:{0., h::duration(model->plan)}) {
     auto v = reference(t);
     if (!v.twist.finite() || !v.twist.zero()) {

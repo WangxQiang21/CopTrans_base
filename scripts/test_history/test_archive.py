@@ -2,12 +2,23 @@ import gzip
 import json
 
 from archive import ArchiveIndex, NOTE_FILE, within
-from replay import map_payload, run_detail
+from replay import map_payload, recorded_completion_clock, run_detail
 
 
 def write(path, data):
     path.parent.mkdir(exist_ok=True, parents=True)
     path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def test_completed_plan_keeps_simulation_time_when_timing_trace_is_missing():
+    result = dict(status="passed", complete=[1, 2], routed_plan_keys={1: [3, 10**9], 2: [3, 10**9]},
+                  termination_observation={"decision": {"captured_ros_s": 5.25}})
+    assert recorded_completion_clock(result) == (1., 4.25)
+    result["routed_plan_keys"][2][0] = 4
+    assert recorded_completion_clock(result) == (None, None)
+    result["routed_plan_keys"][2][0] = 3
+    result["complete"] = [1]
+    assert recorded_completion_clock(result) == (None, None)
 
 
 def test_index_defers_payload_and_distinguishes_offline(tmp_path):

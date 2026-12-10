@@ -49,6 +49,8 @@ const Preflight & Execution::admit(
   }
   plan_ = &plan;
   switch_index_ = 0;
+  shared_gate_ = 0;
+  driving_gate_ = 0;
   expected_mode_ = initial_mode;
   last_tick_.reset();
   still_since_.reset();
@@ -175,6 +177,83 @@ Output Execution::tick(double now, const std::optional<Observation> & obs) noexc
   }
   controller_.accept(result.command);
   return {phase_, result.command, raw, reference, {}, result.reasons};
+}
+
+Output Execution::tick_shared(double now, const std::optional<Observation> & obs,
+  const std::optional<fwis_common::sccc::Frame> & frame, bool authorized) noexcept
+{
+  namespace sccc = fwis_common::sccc;
+  if (!plan_) {return {phase_, {}, {}, {}, {}, {}};}
+  if (!std::isfinite(now) || !feedback_is_fresh(obs, now)) {return abort("missing_stale_or_invalid_feedback");}
+  const auto dt = last_tick_ ? now - *last_tick_ : timing_.period();
+  if (!(dt > 0. && dt <= timing_.state_timeout)) {return abort("control_clock_jump_or_overrun");}
+  last_tick_ = now;
+  if (!frame || !authorized) {
+    if (now < start_ || (!shared_gate_ && now <= start_ + timing_.clock_tolerance)) {
+      return brake(Phase::WaitStart, {}, obs->mode, dt);
+    }
+    return abort("sccc_shared_phase_missing_or_expired");
+  }
+  if (frame->state == sccc::State::Fault || frame->gate < shared_gate_) {
+    return abort("sccc_invalid_shared_phase");
+  }
+  Reference reference;
+  try {reference = plan_->model_sample(frame->phase_at(now));}
+  catch (...) {return abort("invalid_model_sample");}
+  if (!std::isfinite(reference.pose.x) || !std::isfinite(reference.pose.y) ||
+      !std::isfinite(reference.pose.yaw) || !reference.twist.finite()) {
+    return abort("invalid_model_sample");
+  }
+  if (frame->state == sccc::State::Complete && stopped(*obs)) {
+    phase_ = Phase::Complete;
+    plan_ = nullptr;
+    checked_ = nullptr;
+    return {phase_, {}, {}, reference, {}, {}};
+  }
+  if (!frame->drive(now)) {
+    controller_.reset();
+    shared_gate_ = frame->gate;
+    std::optional<Mode> request;
+    if (frame->request >= 0 && stopped(*obs)) {request = static_cast<Mode>(frame->request);}
+    const auto phase = frame->state >= sccc::State::FinalStop ? Phase::FinalStop :
+      now < start_ ? Phase::WaitStart : request ? Phase::WaitModeConfirmation : Phase::Stopping;
+    reference.twist = {};
+    return brake(phase, reference, obs->mode, dt, request);
+  }
+  if (now < start_ || frame->gate != shared_gate_ || obs->mode != static_cast<Mode>(frame->mode) ||
+      reference.mode != obs->mode) {
+    return abort("sccc_unconfirmed_segment_release", reference);
+  }
+  if (driving_gate_ != frame->gate && now - frame->release > timing_.period() + timing_.clock_tolerance) {
+    return abort("sccc_late_segment_release", reference);
+  }
+  driving_gate_ = frame->gate;
+  reference.twist.vx *= frame->rate;
+  reference.twist.vy *= frame->rate;
+  reference.twist.wz *= frame->rate;
+  if (reference.twist.zero()) {
+    controller_.reset();
+    return brake(Phase::Tracking, reference, obs->mode, dt);
+  }
+  if (reference.mode == Mode::Ackermann && std::abs(reference.twist.vx) > 1e-9) {
+    direction_ = std::copysign(1., reference.twist.vx);
+  }
+  auto raw = controller_.update(reference, *obs, dt, direction_);
+  const auto delta = sccc::correction(frame->mode, {reference.twist.vx, reference.twist.vy, reference.twist.wz},
+    obs->pose.yaw, frame->correction_world[0], coupling_policy_.correction_max, coupling_policy_.correction_ratio);
+  raw.vx += delta[0];
+  raw.vy += delta[1];
+  raw.wz += delta[2];
+  const double yaw_error = reference.pose.yaw - obs->pose.yaw;
+  const auto vy = reference.mode == Mode::Oblique ? std::optional<double>(
+    std::sin(yaw_error)*reference.twist.vx + std::cos(yaw_error)*reference.twist.vy) : std::nullopt;
+  const auto applied = filter_.apply(raw, reference.mode, dt, direction_, vy, true);
+  if (applied.reasons.count && applied.reasons.codes[0] == "nonfinite_or_invalid_interval") {
+    return abort("invalid_controller_output", reference);
+  }
+  controller_.accept(applied.command);
+  phase_ = Phase::Tracking;
+  return {phase_, applied.command, raw, reference, {}, applied.reasons, Twist{delta[0],delta[1],delta[2]}};
 }
 
 std::optional<Output> Execution::transition(

@@ -241,6 +241,9 @@ class ArchiveIndex:
         finished, _ = stamp(manifest.get("finished_at"), "")
         original = first(raw.get("status"), manifest.get("status"))
         case = first(raw.get("case"), raw.get("cts_case"), manifest.get("case_id"), config.get("cts_case"))
+        control = first(raw.get("effective_transport_control"),
+                        mapping(raw.get("tracking")).get("effective_transport_control"),
+                        raw.get("transport_control"), config.get("transport_control"), notes.get("transport_control"))
         record = dict(
             id=blake2s(str(folder).encode(), digest_size=12).hexdigest(),
             experiment_id=folder.name, batch_id=manifest.get("batch_id"),
@@ -263,6 +266,7 @@ class ArchiveIndex:
                                        raw.get("planner_backend"), manifest.get("planner_backend"),
                                        raw.get("planner"), config.get("planner_backend")),
             controller=first(raw.get("controller"), manifest.get("controller_backend"), config.get("controller_backend")),
+            transport_control={"sync": "sec", "sync_ccc": "sccc"}.get(control, control),
             speed_profile=first(raw.get("speed_profile"), manifest.get("speed_profile"), config.get("speed_profile")),
             map_sha256=first(raw.get("map_sha256"), manifest.get("map_sha256")),
             metrics=metrics, warnings=warnings, root=str(root), path=str(folder),
@@ -358,6 +362,8 @@ class ArchiveIndex:
             version = first(row["build_sha256"], row["commit"], row["id"])
             planner = row["planner"] if task == "multi" else task
             key = (row["root"], row["kind"], row["batch_id"], version, row["speed_profile"], planner)
+            if row["transport_control"]:
+                key += (row["transport_control"],)
             if not explicit and row["git_dirty"] in (True, "true") and not row["build_sha256"]:
                 key += (row["id"],)
             batch_id = blake2s(repr(key).encode(), digest_size=10).hexdigest()
@@ -373,7 +379,7 @@ class ArchiveIndex:
             newest = max(records, key=lambda row: row["started_at"] or "")
             batch.update({key: newest[key] for key in
                           ("branch", "commit", "build_sha256", "started_at", "title", "summary", "speed_profile",
-                           "comparison_id", "comparison_role")})
+                           "comparison_id", "comparison_role", "transport_control")})
             batch.update(total=len(records), archive_batch_id=newest["batch_id"],
                          label=(newest["batch_id"] or "版本内最近记录").split("/")[-1])
         return sorted(grouped.values(), key=lambda row: row["started_at"] or "", reverse=True)

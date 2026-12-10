@@ -13,6 +13,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/FormationPlaybackPlan.msg"
   "msg/FormationExecutionPermit.msg"
   "msg/HybridExecutionPermit.msg"
+  "msg/HybridControlPhase.msg"
   "msg/FormationPrimitive.msg"
   "msg/FormationTimedPoint.msg"
   "msg/FormationTimedTrajectory.msg"

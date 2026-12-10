@@ -229,6 +229,9 @@ def resolve(argv, config_directory, scenario_directory, output, *, include_quali
         except (OSError, ValueError) as error:
             raise SystemExit(f"Replay: {error}") from None
         config["no_build"] = args.no_build
+        legacy_control = config.get("transport_control")
+        if legacy_control in ("sync", "sync_ccc"):
+            config["transport_control"] = {"sync": "sec", "sync_ccc": "sccc"}[legacy_control]
         if args.assembly_strategy is not None:
             if not config.get("assembly"):
                 raise SystemExit("--assembly-strategy requires a CTS assembly layout")
@@ -349,12 +352,15 @@ def resolve(argv, config_directory, scenario_directory, output, *, include_quali
             overrides["continuous_a_refinement"] = False
     if args.interactive and alias != "hybrid_joint":
         overrides = dict(overrides, publish_uniform_progress=True)
+    transport_control = "sccc" if (args.task == "multi" and alias == "hybrid_joint"
+                                   and algorithm == "nonlinear") else "baseline"
     config = dict(mode=args.mode, task=args.task, scene_task=scene_task, scenario=args.scenario,
                   scene_variant=variant,
                   experiment="interactive" if args.interactive else args.experiment,
                   start=start, goal=goal, waypoints=waypoints,
                   planner=alias, planner_backend=backend, controller_backend=controller,
                   controller_algorithm=algorithm, formation=mode["name"] if mode else None,
+                  transport_control=transport_control, sccc_kv=0.,
                   coordination=mode, planner_overrides=overrides,
                   architecture_profile=args.architecture_profile,
                   speed_profile=args.speed_profile,

@@ -6,6 +6,7 @@ const STATUSES = {
 };
 const KINDS = {closed_loop:"闭环联调",offline:"离线规划",unknown:"类型未记录"};
 const TASKS = {single:"单车",double:"双车",multi:"三车",formation:"三车"};
+const TRANSPORT_CONTROL = {baseline:"B0 原控制器",sec:"B1 SEC",sccc:"SCCC"};
 const METRICS = [
   ["planner_s","规划墙钟","s"],["assembly_s","集结规划","s"],
   ["plan_s","计划执行","s"],["execution_s","实测执行","s"],
@@ -227,8 +228,8 @@ function paperCases(task = "multi") { return index.cases.filter(item => (item.ta
 function versionName(batch) { return (batch.branch || "分支未记录")+" · "+sha(batch.commit); }
 function versionLabel(batch) {
   const task = batch.task === "double" ? "双车叶片" : "三车 CTS";
-  return [KINDS[batch.kind] || KINDS.unknown,task,versionName(batch),
-          dateLabel(batch.started_at),batch.total+"/"+paperCases(batch.task).length+" 用例"].join(" · ");
+  return [KINDS[batch.kind] || KINDS.unknown,task,TRANSPORT_CONTROL[batch.transport_control],versionName(batch),
+          dateLabel(batch.started_at),batch.total+"/"+paperCases(batch.task).length+" 用例"].filter(Boolean).join(" · ");
 }
 function ctsBatches() { return index.batches.filter(batch => batch.task !== "double"); }
 function batchOptions() {return ctsBatches().map(batch => [batch.id,versionLabel(batch)]);}
@@ -657,6 +658,11 @@ function checkedConditions(a,b) {
       different = true;
     }
   }
+  if (stage === "conditions" && a.task === "double" && a.kind === "closed_loop" &&
+      a.transport_control && b.transport_control && a.transport_control !== b.transport_control) {
+    if (!x.plan_sha256 || !y.plan_sha256) labels.push("轨迹哈希缺失");
+    else if (x.plan_sha256 !== y.plan_sha256) {labels.push("执行轨迹"); different = true;}
+  }
   return {ok:!labels.length, different, labels};
 }
 function delta(x,y,key,unit,ok) {
@@ -750,7 +756,8 @@ function compareRunsView(version, requested) {
       if (runChoices.length>=2) break;
       if (!runChoices.includes(row.id)) runChoices.push(row.id);
     }
-    const options = runs.map(r => [r.id,[nameOf(r),KINDS[r.kind],sha(r.commit),dateLabel(r.started_at),r.experiment_id].join(" · ")]);
+    const options = runs.map(r => [r.id,[nameOf(r),KINDS[r.kind],TRANSPORT_CONTROL[r.transport_control],sha(r.commit),
+      dateLabel(r.started_at),r.experiment_id].filter(Boolean).join(" · ")]);
     fields.replaceChildren(...runChoices.map((id,i) => {
       const input = select(options,id);
       input.addEventListener("change",() => {runChoices[i]=input.value;});
@@ -816,6 +823,7 @@ async function detailView(id,version) {
       ["场景",display(data.scenario)+" / "+display(data.variant)],["车辆",TASKS[data.task] || data.task],
       ["分支",display(data.branch,"未记录")],["Commit",display(data.commit,"未记录")],
       ["开始",data.started_at],["结束",data.finished_at],["规划器",data.planner],["控制器",data.controller],
+      ["运输控制",display(TRANSPORT_CONTROL[data.transport_control],"未记录")],
       ["速度配置",data.speed_profile],["地图哈希",data.map_sha256],["状态原因",data.reason],
       ["模式序列",data.metrics.mode_sequence],["实测记录",data.actual_count+" 条"],
       ["采样间隔",number(data.actual_period_s,"s",3)],
