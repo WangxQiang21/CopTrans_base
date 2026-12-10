@@ -8,13 +8,16 @@ import xacro
 SPAWN_HEIGHT = 0.322
 
 
-def body_bridges(robot):
-    return [
+def body_bridges(robot, *, transport_sync=False):
+    bridges = [
         f"/{robot}/cmd_vel@geometry_msgs/msg/Twist]gz.msgs.Twist",
         f"/{robot}/odom@nav_msgs/msg/Odometry[gz.msgs.Odometry",
         f"/{robot}/motion_state@std_msgs/msg/Int32[gz.msgs.Int32",
         f"/{robot}/sim_request_mode@std_msgs/msg/Int32]gz.msgs.Int32",
     ]
+    if transport_sync:
+        bridges.append(f"/{robot}/sccc_mode_state@std_msgs/msg/String[gz.msgs.StringMsg")
+    return bridges
 
 
 def model_actions(description, world, robot, placement, color, frame,

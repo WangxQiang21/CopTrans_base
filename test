@@ -21,13 +21,13 @@ fi
 usage() {
     cat <<'EOF'
 Gazebo + RViz 联合调试
-  bash test                                        先选 v3/v4/v5，再选模式和地图（回车默认 v5）
+  bash test                                        先选 v3 或 v4，再选模式和地图（回车默认 v3）
   bash test single port_01                         单车，在 RViz 选择车辆起终点
   bash test double blade_mountain_hard              双车叶片，自动规划并执行
   bash test multi factory_indoor_01/paper_cts        三车，逐辆标车位，再标货物起终点
   bash test --version v4 YARD_E_S1                   用 v4 联调指定用例
   bash test --version v3 --all                       用 v3 联调全部 15 个论文用例
-  bash test --version v5 --build-only                核对并准备 v5 的 Release
+  bash test --build-only                            核对并准备当前默认版本的 Release
   bash test --task multi --transport-task cts_wedge 使用任务配置选择地图、编队和货物
   bash test double --transport-task blade_pair      使用任务配置中的双车默认地图
   bash test CASE [CASE ...]                         运行指定的论文用例
@@ -39,7 +39,8 @@ Gazebo + RViz 联合调试
   bash test --history                               打开本地测试历史工具
 
 直接输入普通地图名时使用三车。在三车命令末尾加 --experiment full_route 可跑预设路线。
-每项仿真都启动 Gazebo 和 RViz。地图布局和起终点的用法见 README.md。
+每项仿真都启动 Gazebo 和 RViz。CTS 运输使用 SCCC，刚性双车叶片使用 SEC。
+控制器对照选项在 v5 提供。地图布局和起终点的用法见 README.md。
 EOF
 }
 
@@ -285,6 +286,8 @@ run_blade() {
 for argument in "$@"; do
     case "$argument" in
         -h|--help) usage; exit 0 ;;
+        --transport-control|--transport-control=*|--sccc-kv|--sccc-kv=*)
+            case_error '当前使用固定的运输控制器。请在 v5 选择对照控制器。' ;;
         --headless|--headless=*|--gui|--gui=*)
             case_error 'bash test 统一使用 Gazebo 和 RViz。请去掉只开一个窗口或关闭窗口的选项。' ;;
     esac

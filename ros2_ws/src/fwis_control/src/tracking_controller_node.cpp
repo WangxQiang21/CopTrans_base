@@ -21,6 +21,7 @@
 
 #include <ament_index_cpp/get_package_share_directory.hpp>
 #include <fwis_v3_msgs/msg/formation_execution_permit.hpp>
+#include <fwis_v3_msgs/msg/hybrid_control_phase.hpp>
 #include <fwis_v3_msgs/msg/hybrid_execution_permit.hpp>
 #include <fwis_v3_msgs/msg/timed_trajectory.hpp>
 #include <geometry_msgs/msg/twist.hpp>
@@ -46,7 +47,9 @@ bool timing_directory_configured() noexcept
 }
 
 using fwis_v3_msgs::msg::FormationExecutionPermit;
+using fwis_v3_msgs::msg::HybridControlPhase;
 using fwis_v3_msgs::msg::TimedTrajectory;
+namespace sccc = fwis_common::sccc;
 constexpr int64_t ns_per_second = 1000000000;
 
 template<typename Time>
@@ -190,6 +193,9 @@ struct Status
   double compute_s{};
   double callback_interval_s{};
   std::optional<ControlTiming> timing;
+  std::optional<sccc::Observation> synchronized_observation;
+  std::optional<double> phase_rate;
+  uint64_t gate{};
 };
 
 void json_number(std::ostream & stream, double value)
@@ -286,6 +292,25 @@ std_msgs::msg::String status_message(const Status & row, const std::string & alg
     }
     stream << "],\"compute_s\":" << row.compute_s
            << ",\"callback_interval_s\":" << row.callback_interval_s;
+    if (row.synchronized_observation) {
+      const auto & obs = *row.synchronized_observation;
+      stream << ",\"sccc_state\":{\"pose\":";
+      json_vec(stream, obs.pose);
+      stream << ",\"twist\":";
+      json_vec(stream, obs.twist);
+      stream << ",\"state_stamp\":" << obs.stamp << ",\"mode_stamp\":" << obs.mode_stamp
+             << ",\"acknowledged_at\":" << obs.acknowledged_at << ",\"mode\":" << obs.mode
+             << ",\"acknowledged_mode\":" << obs.acknowledged_mode
+             << ",\"switching\":" << (obs.switching ? "true" : "false")
+             << ",\"commanded_stop\":" << (obs.commanded_stop ? "true" : "false") << '}';
+      stream << ",\"sccc_gate\":" << row.gate;
+      if (row.phase_rate) {stream << ",\"sccc_alpha\":" << *row.phase_rate;}
+      if (out.coupling_requested) {
+        const auto & delta = *out.coupling_requested;
+        stream << ",\"sccc_requested_correction\":";
+        json_vec(stream, {delta.vx, delta.vy, delta.wz});
+      }
+    }
     if (row.timing) {
       const auto & t = *row.timing;
       stream << ",\"control_timing\":{\"timer_due_clock_ns\":" << t.timer.due_clock_ns
@@ -330,6 +355,7 @@ public:
           "config_file", ament_index_cpp::get_package_share_directory("fwis_control") +
           "/config/ranger_tracking.yaml"))),
     algorithm_(declare_parameter("algorithm", std::string("nonlinear"))),
+    transport_control_(declare_parameter("transport_control", std::string("baseline"))),
     permit_topic_(declare_parameter("permit_topic", std::string{})),
     future_window_(declare_parameter("future_start_window_s", 0.)),
     timing_enabled_(declare_parameter("timing_telemetry", timing_directory_configured())),
@@ -337,6 +363,9 @@ public:
   {
     if (algorithm_ != "nonlinear" && algorithm_ != "pid") {
       throw std::invalid_argument("unknown tracking algorithm: " + algorithm_);
+    }
+    if (transport_control_ != "baseline" && transport_control_ != "sec" && transport_control_ != "sccc") {
+      throw std::invalid_argument("unknown transport control variant");
     }
     if (!permit_topic_.empty() && !(std::isfinite(future_window_) && future_window_ > 0.)) {
       throw std::invalid_argument("coordinated tracking requires a positive future start window");
@@ -398,6 +427,26 @@ public:
     mode_sub_ = create_subscription<std_msgs::msg::Int32>(
       "motion_state", 5, [this](const std_msgs::msg::Int32 & msg) {on_mode(msg.data);},
       control_options);
+    if (transport_control_ != "baseline") {
+      if (!model_sub_ || algorithm_ != "nonlinear") {
+        throw std::invalid_argument("SCCC requires the native nonlinear transport tracker");
+      }
+      phase_sub_ = create_subscription<HybridControlPhase>("/hybrid_joint/control_phase", 1,
+        [this](HybridControlPhase::ConstSharedPtr phase) {
+          if (phase_ && phase->start == phase_->start && phase->tick_seq <= phase_->tick_seq) {return;}
+          phase_ = std::move(phase);
+        }, control_options);
+      sccc_mode_sub_ = create_subscription<std_msgs::msg::String>("sccc_mode_state", 5,
+        [this](const std_msgs::msg::String & msg) {
+          Actuator state;
+          std::istringstream input(msg.data);
+          if (input >> state.stamp_ns >> state.mode >> state.request >> state.request_ns >> state.switching &&
+              valid_mode(state.mode) && (state.request == -1 || valid_mode(state.request)) &&
+              state.request_ns <= state.stamp_ns && (!actuator_ || state.stamp_ns > actuator_->stamp_ns)) {
+            actuator_ = state;
+          }
+        }, control_options);
+    }
     if (!permit_topic_.empty()) {
       if(model_sub_){
         const auto receive = [this](const fwis_v3_msgs::msg::HybridExecutionPermit& msg){
@@ -560,6 +609,42 @@ private:
     return age < -config_.timing.clock_tolerance || age > config_.timing.state_timeout;
   }
 
+  std::optional<sccc::Frame> shared_phase(double now_s) const noexcept
+  {
+    if (!phase_ || phase_->plan_id != plan_->trajectory.plan_id ||
+        stamp_ns(phase_->start) != plan_->trajectory.stamp_ns || phase_->model_sha256 != plan_->model_sha256 ||
+        phase_->state > static_cast<unsigned>(sccc::State::Fault) || !valid_mode(phase_->mode) ||
+        (phase_->requested_mode != -1 && !valid_mode(phase_->requested_mode))) {return {};}
+    const double stamp = seconds(stamp_ns(phase_->stamp));
+    const double expires = seconds(stamp_ns(phase_->valid_until));
+    if (stamp > now_s + config_.timing.clock_tolerance || expires < now_s ||
+        expires - stamp > config_.timing.state_timeout + 1e-8 || !std::isfinite(phase_->phase) ||
+        !std::isfinite(phase_->phase_end) || !std::isfinite(phase_->release_s) ||
+        !std::isfinite(phase_->release_phase) || phase_->release_phase < 0. ||
+        phase_->release_phase > phase_->phase_end ||
+        !std::isfinite(phase_->alpha) || phase_->alpha < 0. || phase_->alpha > 1. ||
+        phase_->phase < 0. || phase_->phase_end < phase_->phase) {return {};}
+    auto id = std::find(phase_->vehicle_ids.begin(), phase_->vehicle_ids.end(), vehicle_id_);
+    if (id == phase_->vehicle_ids.end()) {return {};}
+    const auto i = std::distance(phase_->vehicle_ids.begin(), id);
+    const double x = phase_->correction_xy[2*i], y = phase_->correction_xy[2*i+1];
+    if (!std::isfinite(x) || !std::isfinite(y)) {return {};}
+    sccc::Frame result;
+    result.state = static_cast<sccc::State>(phase_->state);
+    result.mode = static_cast<sccc::Mode>(phase_->mode);
+    result.stamp = stamp;
+    result.phase = phase_->phase;
+    result.end = phase_->phase_end;
+    result.rate = phase_->alpha;
+    result.release = phase_->release_s;
+    result.release_phase = phase_->release_phase;
+    result.gate = phase_->gate;
+    result.segment = phase_->segment;
+    result.request = phase_->requested_mode;
+    if (transport_control_ == "sccc") {result.correction_world[0] = {x, y, 0.};}
+    return result;
+  }
+
   void publish_command(
     const Twist & twist, std::optional<Mode> mode, ControlTiming * timing = nullptr)
   {
@@ -633,6 +718,16 @@ private:
       row.feedback_mode = state->mode;
       if (output.reference) {
         row.body_error = state->pose.error_to(output.reference->pose);
+      }
+      if (transport_control_ != "baseline" && plan_->transport_formation && actuator_) {
+        row.synchronized_observation = sccc::Observation{
+          {state->pose.x, state->pose.y, state->pose.yaw}, {state->twist.vx, state->twist.vy, state->twist.wz},
+          state->stamp, seconds(actuator_->stamp_ns), seconds(actuator_->request_ns), actuator_->mode,
+          actuator_->request, output.command.zero(), actuator_->switching};
+        if (const auto shared = shared_phase(ros_now)) {
+          row.phase_rate = shared->rate;
+          row.gate = shared->gate;
+        }
       }
     }
     if (timing) {
@@ -717,8 +812,27 @@ private:
     const bool invalid_permit =
       !permit_topic_.empty() && engine_.active() && permit_invalid(ros_now);
     const auto core_started = timing ? steady_ns() : 0;
-    const auto result = invalid_permit ?
-      engine_.abort("formation_permit_missing_or_revoked") : engine_.tick(ros_now, state);
+    Output result;
+    if (invalid_permit) {
+      result = engine_.abort("formation_permit_missing_or_revoked");
+    } else if (plan_ && plan_->transport_formation && transport_control_ != "baseline") {
+      if (state && actuator_) {
+        state->mode = static_cast<Mode>(actuator_->mode);
+        state->mode_stamp = seconds(actuator_->stamp_ns);
+      }
+      const bool authorized = permit_ && permit_->enabled && permit_->plan_id == plan_->trajectory.plan_id &&
+        stamp_ns(permit_->start) == plan_->trajectory.stamp_ns &&
+        std::string_view(native_permit_hash_.data(), 64) == plan_->model_sha256 &&
+        ros_now - seconds(stamp_ns(permit_->stamp)) <= config_.timing.state_timeout;
+      auto shared = shared_phase(ros_now);
+      if (shared && shared->drive(ros_now) && (!actuator_ || actuator_->switching)) {
+        result = engine_.abort("sccc_actuator_not_ready");
+      } else {
+        result = engine_.tick_shared(ros_now, state, shared, authorized);
+      }
+    } else {
+      result = engine_.tick(ros_now, state);
+    }
     if (timing) {
       timing->core_ns = steady_ns() - core_started;
     }
@@ -758,7 +872,7 @@ private:
   }
 
   const Configuration config_;
-  const std::string algorithm_, permit_topic_;
+  const std::string algorithm_, transport_control_, permit_topic_;
   const double future_window_;
   const bool timing_enabled_;
   std::string expected_frame_;
@@ -778,6 +892,8 @@ private:
   std::string native_hash_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<std_msgs::msg::Int32>::SharedPtr mode_sub_;
+  rclcpp::Subscription<HybridControlPhase>::SharedPtr phase_sub_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr sccc_mode_sub_;
   rclcpp::Subscription<FormationExecutionPermit>::SharedPtr permit_sub_;
   rclcpp::TimerBase::SharedPtr control_timer_, watchdog_, status_timer_;
 
@@ -791,6 +907,9 @@ private:
   OdometryTiming odometry_timing_;
   uint64_t status_drops_{};
   std::optional<std::pair<Mode, double>> mode_;
+  struct Actuator {int64_t stamp_ns{}, request_ns{};int mode{}, request{};bool switching{};};
+  std::optional<Actuator> actuator_;
+  HybridControlPhase::ConstSharedPtr phase_;
   std::optional<FormationExecutionPermit> permit_;
   rclcpp::Subscription<fwis_v3_msgs::msg::HybridExecutionPermit>::SharedPtr native_permit_sub_;
   rclcpp::Subscription<fwis_v3_msgs::msg::HybridExecutionPermit>::SharedPtr assembly_permit_sub_;

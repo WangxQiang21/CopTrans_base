@@ -32,12 +32,14 @@ def setup(context):
     body_twist = args["body_twist"] == "true"
     plant_overrides = {}
     replay_plant = None
+    transport_sync = False
     show_corridor = interactive = assembly = workbench = False
     show_cargo_trace = True
     experiment_id = ""
     if args["experiment_file"]:
         experiment_path = Path(args["experiment_file"])
         config = read_config(experiment_path)
+        transport_sync = config.get("transport_control", "baseline") != "baseline"
         if "transport_task" in config:
             scene = load_experiment_scene(config, paths)
         else:
@@ -112,7 +114,7 @@ def setup(context):
         remaps.append(remap)
         if body_twist:
             actions.append(Node(package="ros_gz_bridge", executable="parameter_bridge",
-                                name=f"{robot}_body_bridge", arguments=body_bridges(robot),
+                                name=f"{robot}_body_bridge", arguments=body_bridges(robot, transport_sync=transport_sync),
                                 additional_env=bridge_environment, output="screen"))
     actions.extend([
         Node(package="ros_gz_bridge", executable="parameter_bridge", name="scene_bridge",

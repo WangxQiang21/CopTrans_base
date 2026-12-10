@@ -17,12 +17,14 @@ cd /home/wq/Whut/CopTrans_base
 | 跑全部论文用例 | `bash test --all` | 12 个三车 CTS 和 3 个双车叶片用例依次联调 |
 | 用 v4 跑指定用例 | `bash test --version v4 YARD_E_S1` | 跳过版本菜单，使用独立的 v4 Release |
 | 用 v3 跑全套 | `bash test --version v3 --all` | 用 PPS 跑共同的 12 个三车与 3 个双车用例 |
-| 只准备编译 | `bash test --version v5 --build-only` | 核对或构建所选版本的 Release，可将 v5 换成 v3 或 v4 |
+| 只准备编译 | `bash test --build-only` | 核对或构建当前默认版本的 Release，也可用 `--version` 指定 v3 或 v4 |
 
 省略 `--version` 的直接用例命令使用当前分支的默认算法。v3、v4、v5 使用相同的地图、用例、Gazebo/RViz 启动、集结和跟踪控制。三个版本的运输求解器分别使用 PPS、JMPS、MTCG。v3 和 v4 会单独构建固定版本的求解器，单车和集结使用当前工作区的公共实现。首次运行会构建所需的 Release，之后源码和安装指纹匹配时直接复用。
 
 
 单车、双车和三车共用当前工作区的 `hybrid_joint` C++ 规划核心，以及 `fwis_control::Feedback` 的 A/O/S 非线性跟踪算法和增益配置。单车和三车使用 `standard` 速度档。双车按叶片场景的车货几何与速度约束生成轨迹，O 模式把两车的跟踪指令投影到同一平移速度，Gazebo 适配器负责同步下发和确认切换。脚本核对源码与 Release 构建产物，有变更时自动构建。双车归档中的 `shared_core_used` 记录最终轨迹是否由共享规划核心认证和定时，`tracking.control` 记录执行控制器。
+
+v3 和 v4 的 C++ 联合运输使用 SCCC。刚性双车叶片使用 SEC 和既有刚性投影。单车运动和各车集结沿用原 C++ 跟踪。v5 的测试入口提供 B0、SEC、SCCC 的对照选项。
 
 三车运输默认在车货状态空间扩展 A/O/S 动作，状态保留三个挂点对应的车身朝向和轮端衔接条件。地图代价用于排序，每条实际动作入队前检查车货连续扫掠。到达目标后合并可连续的动作并定时，整轨通过原约束认证后才提交。日志 `timing_trace.jsonl` 的 `first_certified_s` 是首条认证轨迹的规划墙钟，`policy_reason` 的 `ACTION_LATTICE` 与 `ACTION_LATTICE_REFINED` 分别表示直接定时和连续精修的动作链。`action_search` 记录动作搜索展开和扫掠次数。搜索和整轨排序都计入模式切换代价，实际 Prepare 仍按轮端准备条件定时。[切换优化与闭环对照](reports/experiments/2026-12-02/action-search-rewrite/comparison.md) · [重构前的联调基线](reports/experiments/2026-12-02/action-search-comparison/comparison.md)
 

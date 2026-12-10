@@ -1,6 +1,7 @@
 """Gazebo body-level plant for two Ranger Mini chassis carrying a rigid blade."""
 
 import math
+import os
 from pathlib import Path
 from threading import Lock
 from time import monotonic
@@ -105,6 +106,7 @@ class BladeSystem:
         self.world = World(entity)
         self.world_name = self.world.name(ecm)
         self.settings = PlantSettings(**yaml.safe_load(Path(sdf.get_string("settings")).read_text())["plant"])
+        self.transport_sync = os.environ.get("COPTRANS_BLADE_TRANSPORT_CONTROL") == "sec"
         ax, ay, bx, by = map(float, sdf.get_string("mount_offsets").split())
         self.offsets = ((ax, ay), (bx, by))
         if not math.isclose(ax, -bx) or not math.isclose(ay, -by) or not math.hypot(ax, ay):
@@ -201,6 +203,8 @@ class BladeSystem:
             self.active = fresh and (changing or any(command != ZERO for command in commands))
         twists = update_pair(self.response, now, dt, commands, request)
         if self.response[0].mode != self.response[1].mode:
+            if self.transport_sync and request is not None and all(twist == ZERO for twist in twists):
+                return
             with self.lock:
                 self.fault = "paired_plant_modes_desynchronized"
             return
@@ -236,6 +240,13 @@ class BladeSystem:
         with self.lock:
             if self.fault:
                 state.header.data.add(key="fault", value=[self.fault])
+            if self.transport_sync:
+                state.header.data.add(key="applied_mode_request", value=[str(self.requested_mode), str(self.command_stamp)])
+                state.header.data.add(key="switching", value=[str(int(r.pending_mode is not None)) for r in self.response])
+        velocities = [measured_twist(previous[i], pose, now-last_time) if previous else ZERO
+                      for i, pose in enumerate(measured[1:], start=1)]
+        if self.transport_sync:
+            state.header.data.add(key="measured_body_twist", value=[str(v) for car in velocities for v in car])
         for name, pose in zip((CARGO, *VEHICLES), measured, strict=True):
             put_pose(state.pose.add(name=name), pose)
         self.state.publish(state)
@@ -245,7 +256,7 @@ class BladeSystem:
             odom.header.data.add(key="frame_id", value=["map"])
             odom.header.data.add(key="child_frame_id", value=[f"{name}/base_link"])
             put_pose(odom.pose, pose)
-            vx, vy, yaw = measured_twist(previous[index], pose, now-last_time) if previous else ZERO
+            vx, vy, yaw = velocities[index-1]
             odom.twist.linear.x, odom.twist.linear.y, odom.twist.angular.z = vx, vy, yaw
             self.odom[index-1].publish(odom)
             self.motion_state[index-1].publish(Int32(data=self.response[index-1].mode))

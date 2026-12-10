@@ -302,7 +302,7 @@ def certify_tracking(scene, map_path, telemetry):
                                endpoint_position_tolerance_m=.06, endpoint_yaw_tolerance_rad=.06)
 
 
-def closed_loop(package, archive, case, gui, rviz, factor):
+def closed_loop(package, archive, case, gui, rviz, factor, transport_control="sec"):
     from ament_index_python.packages import get_package_share_directory
 
     record, scene = qualified_case(case, package)
@@ -329,12 +329,15 @@ def closed_loop(package, archive, case, gui, rviz, factor):
         model_share = Path(get_package_share_directory("ranger_mini_description")).parent
         resources = os.pathsep.join(filter(None, (str(world_dir), str(model_share), os.environ.get("GZ_SIM_RESOURCE_PATH"))))
         env = dict(os.environ, GZ_PARTITION=f"coptrans_blade_{trial.name}_{os.getpid()}", GZ_SIM_RESOURCE_PATH=resources)
+        effective_control = "baseline" if transport_control == "baseline" else "sec"
+        env["COPTRANS_BLADE_TRANSPORT_CONTROL"] = effective_control
         gaz = ["gz", "sim", "-r", "-v", "3"]
         gaz += ["--gui-config", str(world_dir / "gui.config")] if gui else ["-s"]
         gaz += [str(world_dir / "world.sdf")]
         plan_path, metrics = case / "plan.npz", trial / "tracking.json"
         track = [sys.executable, "-m", "ranger_mini_gz.blade_tracking", str(plan_path), str(metrics),
-                 "--scene", scene.name, "--scene-package-dir", str(package), "--plant", str(plant)]
+                 "--scene", scene.name, "--scene-package-dir", str(package), "--plant", str(plant),
+                 "--transport-control", transport_control]
         road_args = ["--road", str(case / "road.geojson")] if "road_sha256" in record else []
         track += road_args
         started = monotonic()
@@ -396,7 +399,8 @@ def closed_loop(package, archive, case, gui, rviz, factor):
                     stop(process)
         report = dict(scene=scene.name, offline_dir=str(case), wall_s=monotonic()-started, requested_real_time_factor=factor,
                       world_sha256=digest(world_dir / "world.sdf"), plan_sha256=record["plan_sha256"],
-                      plant_sha256=digest(plant),
+                      plant_sha256=digest(plant), transport_control=transport_control,
+                      effective_transport_control=effective_control,
                       rviz_requested=rviz, gazebo_gui_requested=gui,
                       planner=record["planner"], shared_core_used=record.get("shared_core_used", False),
                       transport="Gazebo Transport Twist with measured ECM pose feedback",
@@ -474,6 +478,7 @@ def main():
         print(json.dumps(dict(task="double", scenario=scene if named_scene else None,
                               plan_directory=None if named_scene else str(case.resolve()),
                               transport_task=resolved.transport_task.snapshot() if named_scene else None,
+                              transport_control="sec",
                               gazebo_gui=gui, rviz_gui=args.rviz, real_time_factor=factor)))
         return 0
     archive.mkdir(parents=True, exist_ok=True)

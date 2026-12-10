@@ -9,6 +9,8 @@
 #include <string_view>
 #include <vector>
 
+#include "fwis_common/sccc.hpp"
+
 namespace fwis_control
 {
 
@@ -228,6 +230,7 @@ struct PreparedPlan
   Preflight different_mode;
   std::string model_sha256;
   std::function<Reference(double)> model_sample;
+  bool transport_formation{};
   const Preflight & checked(Mode initial_mode) const noexcept;
 };
 
@@ -247,6 +250,7 @@ struct Output
   std::optional<Reference> reference;
   std::optional<Mode> requested_mode;
   Reasons reasons;
+  std::optional<Twist> coupling_requested{};
 };
 
 // Each Execution belongs to one control thread. The caller owns immutable plans
@@ -260,6 +264,8 @@ public:
   Output abort(std::string_view reason, std::optional<Reference> reference = {}) noexcept;
   bool feedback_is_fresh(const std::optional<Observation> & observation, double now) const noexcept;
   Output tick(double now, const std::optional<Observation> & observation) noexcept;
+  Output tick_shared(double now, const std::optional<Observation> & observation,
+    const std::optional<fwis_common::sccc::Frame> & frame, bool authorized) noexcept;
   bool active() const noexcept {return plan_ != nullptr;}
   double start() const noexcept {return start_;}
   Phase phase() const noexcept {return phase_;}
@@ -274,6 +280,7 @@ private:
     const Reference & reference, double dt) noexcept;
 
   Timing timing_;
+  fwis_common::sccc::Policy coupling_policy_;
   Feedback controller_;
   SafetyFilter filter_;
   const PreparedPlan * plan_{};
@@ -283,6 +290,7 @@ private:
   std::size_t switch_index_{};
   double start_{}, direction_{};
   std::optional<double> last_tick_, still_since_, request_at_, settle_from_;
+  uint64_t shared_gate_{}, driving_gate_{};
 };
 
 }  // namespace fwis_control

@@ -6,6 +6,7 @@ import time
 
 from gz.msgs10.int32_pb2 import Int32
 from gz.msgs10.odometry_pb2 import Odometry
+from gz.msgs10.stringmsg_pb2 import StringMsg
 from gz.msgs10.twist_pb2 import Twist
 from gz.sim8 import Model
 from gz.transport13 import Node
@@ -35,6 +36,8 @@ class BodyTwistSystem:
         self.transport.subscribe(Int32, f"/{self.name}/sim_request_mode", self.on_mode_request)
         self.odom = self.transport.advertise(f"/{self.name}/odom", Odometry)
         self.mode = self.transport.advertise(f"/{self.name}/motion_state", Int32)
+        self.sccc_mode = self.transport.advertise(f"/{self.name}/sccc_mode_state", StringMsg)
+        self.observed_request = -1, 0
 
     def on_twist(self, message):
         received_ns = time.monotonic_ns() if self.timing else 0
@@ -64,6 +67,8 @@ class BodyTwistSystem:
                      and time.monotonic() - self.command_wall <= self.timeout)
             command = self.command if fresh else ZERO
             request = self.request if fresh and 0. <= now - self.request_time <= self.timeout else None
+            self.observed_request = ((request, round(self.request_time * 1e9))
+                                     if request is not None else (-1, 0))
             if fresh and self.timing and self.timing.sequence != self.timing.last_consumed:
                 capture = self.timing.sequence, self.command_received_ns
         consumed_ns = time.monotonic_ns() if capture else 0
@@ -95,6 +100,11 @@ class BodyTwistSystem:
             self.timing.odometry(stamp, time.monotonic_ns())
         self.odom.publish(msg)
         self.mode.publish(Int32(data=state.mode))
+        if self.sccc_mode.has_connections():
+            request, request_stamp = self.observed_request
+            switching = int(self.body.response.pending_mode is not None)
+            # This is the body-response model's applied mode, not a wheel-angle measurement.
+            self.sccc_mode.publish(StringMsg(data=f"{stamp} {state.mode} {request} {request_stamp} {switching}"))
 
 
 def get_system():
