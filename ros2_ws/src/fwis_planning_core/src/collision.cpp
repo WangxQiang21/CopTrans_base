@@ -101,7 +101,7 @@ CollisionKernel::CollisionKernel(const GridSnapshot & grid, std::vector<Footprin
   if (cargo_) {
     validate_shape(*cargo_);
   }
-  if (use_rigid_layout && vehicles_.size() <= 3) {
+  if (use_rigid_layout) {
     // Inflating a rectangle by p on each side increases its corner radius by
     // at most sqrt(2)*p. The cargo's inscribed clearance grows by p instead.
     const double diagonal = std::sqrt(2.);

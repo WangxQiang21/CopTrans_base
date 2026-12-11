@@ -4,6 +4,7 @@
 #include <cmath>
 #include <map>
 #include <numeric>
+#include <set>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
@@ -12,7 +13,7 @@ namespace fwis_hybrid_joint
 {
 namespace
 {
-constexpr auto max_vehicles = Headings{}.size();
+constexpr auto max_vehicles = max_assembly_vehicles;
 constexpr auto infinity = std::numeric_limits<double>::infinity();
 constexpr double time_tolerance = 1e-9;
 using Indices = std::array<std::size_t, max_vehicles>;
@@ -27,6 +28,7 @@ struct Option {
 };
 struct Group {
   Indices options{};
+  double horizon{};
   Rank rank;
 };
 struct Release {
@@ -43,8 +45,8 @@ class ScheduleSearch
 {
 public:
   ScheduleSearch(const std::vector<AssemblySchedulePath>& paths, std::array<double,2> shape,
-      Clock::time_point deadline, const Cancel& cancel)
-  : shape_(shape), deadline_(deadline), cancel_(cancel)
+      Clock::time_point deadline, const Cancel& cancel, bool charge_start_wait)
+  : shape_(shape), deadline_(deadline), cancel_(cancel), charge_start_wait_(charge_start_wait)
   {
     if (paths.empty() || paths.size() > max_vehicles ||
         !std::all_of(shape.begin(), shape.end(), [](double x) {return std::isfinite(x) && x > 0.;})) {
@@ -105,7 +107,11 @@ public:
 
     const auto fallback = best_releases(time_limit);
     if (!interrupted()) {
-      if (fallback) time_limit = std::min(time_limit, fallback->horizon);
+      if (fallback) {
+        const double idle = charge_start_wait_ ?
+          std::accumulate(fallback->waits.begin(),fallback->waits.end(),0.) : 0.;
+        time_limit = std::min(time_limit, fallback->horizon + idle);
+      }
       else {
         double cap = 0.;
         for (const auto* path : paths_) cap = std::max(cap, path->task_duration_cap);
@@ -221,7 +227,7 @@ private:
       }
       if (interrupted()) return best;
       if (placed != paths_.size()) continue;
-      const Rank rank{round_time(horizon + weighted), round_time(horizon), sum};
+      const Rank rank{round_time(horizon + (charge_start_wait_ ? sum : weighted)), round_time(horizon), sum};
       if (best_rank && rank >= *best_rank) continue;
       best = Release{waits, horizon};
       best_rank = rank;
@@ -260,28 +266,22 @@ private:
       if (std::find(additions.begin(), additions.end(), add) == additions.end()) additions.push_back(add);
     }
     for (const auto& [delay, extension] : additions) options.push_back({delay, base + extension, extension, first, {}});
-    if (longest != first) for (const auto& [delay, extension] : additions) {
-      options.push_back({delay, base + extension, extension, longest, {}});
+    std::set<std::size_t> affected{longest};
+    for(const auto& conflict:conflicts_){
+      if(conflict.first!=path.vehicle_id && conflict.second!=path.vehicle_id)continue;
+      double end=0.;
+      std::size_t approach=first;
+      for(std::size_t j=0;j<phases.size();++j){
+        if(phases[j].kind==Kind::Motion && phases[j].mode!=Mode::S)approach=j;
+        end+=phases[j].duration;
+        if(end>=conflict.proof.time_s)break;
+      }
+      affected.insert(approach);
     }
+    affected.erase(first);
+    for(auto phase:affected)for(const auto& [delay,extension]:additions)
+      options.push_back({delay,base+extension,extension,phase,{}});
     return options;
-  }
-
-  void collect_groups(std::size_t i, Group partial, double time_limit, std::vector<Group>& groups) const
-  {
-    if (i == paths_.size()) {
-      groups.push_back(std::move(partial));
-      return;
-    }
-    const auto [previous_horizon, previous_wait, previous_total] = partial.rank;
-    for (std::size_t option = 0; option < options_[i].size(); ++option) {
-      const auto& timing = options_[i][option];
-      const double end = timing.duration + timing.delay;
-      if (end > time_limit + time_tolerance || end > paths_[i]->task_duration_cap) continue;
-      partial.options[i] = option;
-      partial.rank = {std::max(previous_horizon, end), previous_wait + weights_[i] * timing.delay,
-                      previous_total + end};
-      collect_groups(i + 1, partial, time_limit, groups);
-    }
   }
 
   const AssemblyTrack& materialize(std::size_t i, std::size_t option)
@@ -299,34 +299,55 @@ private:
   void search_speed_options(double time_limit, const Delays& releases)
   {
     for (std::size_t i = 0; i < paths_.size(); ++i) options_[i] = timing_options(i, time_limit, releases[i]);
-    std::vector<Group> ranked;
-    collect_groups(0, {}, time_limit, ranked);
-    std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {return a.rank < b.rank;});
+    std::optional<Group> best;
+    std::vector<AssemblyScheduleCheck> best_checks;
     std::map<std::tuple<std::size_t,std::size_t,std::size_t,std::size_t>, AssemblyPairProof> proofs;
-    for (const auto& group : ranked) {
-      if (interrupted()) return;
-      std::vector<AssemblyScheduleCheck> checks;
-      for (const auto& [i, j] : pairs_) {
-        const auto a = group.options[i], b = group.options[j];
-        const auto [entry, inserted] = proofs.try_emplace({i, j, a, b});
-        if (inserted) {
-          entry->second = assembly_pair_clearance(materialize(i, a), materialize(j, b), shape_, deadline_, cancel_);
+    // Search clocks in distance-time space. Check each new path against the
+    // prefix immediately. Memory stays bounded by pair options, even for N=4.
+    const auto visit=[&](const auto& self,std::size_t i,Group group,
+                         std::vector<AssemblyScheduleCheck>& checks)->void {
+      if(interrupted())return;
+      if(best && group.rank>=best->rank)return;
+      if(i==paths_.size()){
+        best=group;
+        best_checks=checks;
+        return;
+      }
+      for(std::size_t a=0;a<options_[i].size() && !interrupted();++a){
+        const auto& t=options_[i][a];
+        const double end=t.duration+t.delay;
+        if(end>time_limit+time_tolerance || end>paths_[i]->task_duration_cap)continue;
+        auto next=group;
+        next.options[i]=a;
+        next.horizon=std::max(group.horizon,end);
+        const double wait=std::get<1>(group.rank)+(charge_start_wait_?t.delay:weights_[i]*t.delay);
+        next.rank={next.horizon+(charge_start_wait_?wait:0.),wait,std::get<2>(group.rank)+end};
+        if(best && next.rank>=best->rank)continue;
+        const auto prefix=checks.size();
+        std::size_t j=0;
+        for(;j<i;++j){
+          const auto b=group.options[j];
+          const auto [entry,inserted]=proofs.try_emplace({j,i,b,a});
+          if(inserted)entry->second=assembly_pair_clearance(materialize(j,b),materialize(i,a),shape_,deadline_,cancel_);
+          if(!entry->second.passed)break;
+          checks.push_back(check_row(j,i,0.,entry->second));
         }
-        if (!entry->second.passed) break;
-        checks.push_back(check_row(i, j, 0., entry->second));
+        if(j==i)self(self,i+1,next,checks);
+        checks.resize(prefix);
       }
-      if (checks.size() != pairs_.size()) continue;
-      Delays delays{}, extensions{};
-      std::array<std::optional<std::size_t>, max_vehicles> phases{};
-      for (std::size_t i = 0; i < paths_.size(); ++i) {
-        const auto& timing = options_[i][group.options[i]];
-        delays[i] = timing.delay;
-        extensions[i] = timing.extension;
-        phases[i] = timing.phase;
-      }
-      if (!interrupted()) result_.schedule = make_schedule(delays, extensions, phases, std::move(checks));
-      return;
+    };
+    std::vector<AssemblyScheduleCheck> checks;
+    visit(visit,0,{},checks);
+    if(!best || (cancel_ && cancel_()))return;
+    Delays delays{},extensions{};
+    std::array<std::optional<std::size_t>,max_vehicles> phases{};
+    for(std::size_t i=0;i<paths_.size();++i){
+      const auto& option=options_[i][best->options[i]];
+      delays[i]=option.delay;
+      phases[i]=option.phase;
+      extensions[i]=option.extension;
     }
+    result_.schedule=make_schedule(delays,extensions,phases,std::move(best_checks));
   }
 
   AssemblySchedule make_schedule(const Delays& delays, const Delays& extensions,
@@ -348,6 +369,7 @@ private:
   std::array<double,2> shape_;
   Clock::time_point deadline_;
   const Cancel& cancel_;
+  bool charge_start_wait_;
   std::vector<const AssemblySchedulePath*> paths_;
   Delays durations_{}, weights_{};
   std::vector<std::size_t> priority_;
@@ -363,6 +385,13 @@ private:
 AssemblyScheduleResult schedule_assembly(const std::vector<AssemblySchedulePath>& paths,
     std::array<double,2> shape, double time_limit_s, Clock::time_point deadline, const Cancel& cancel)
 {
-  return ScheduleSearch(paths, shape, deadline, cancel).run(time_limit_s);
+  return schedule_assembly(paths,shape,time_limit_s,deadline,cancel,false);
+}
+
+AssemblyScheduleResult schedule_assembly(const std::vector<AssemblySchedulePath>& paths,
+    std::array<double,2> shape, double time_limit_s, Clock::time_point deadline, const Cancel& cancel,
+    bool charge_start_wait)
+{
+  return ScheduleSearch(paths, shape, deadline, cancel, charge_start_wait).run(time_limit_s);
 }
 } // namespace fwis_hybrid_joint

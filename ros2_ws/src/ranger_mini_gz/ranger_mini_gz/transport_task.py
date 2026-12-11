@@ -98,6 +98,10 @@ def blade_cargo(payload, vehicle_height):
 
 
 def load_transport_task(name, paths):
+    from ranger_mini_gz.v41_scene import V41_SCENARIOS, load_transport_task as load_frozen_task
+
+    if name in V41_SCENARIOS:
+        return load_frozen_task(name, paths)
     simulation, common, backends = paths
     registry = read_yaml(simulation / "config/transport_tasks.yaml")
     if name not in registry:
@@ -187,14 +191,12 @@ class TransportRequest:
     goals: tuple
 
     def native(self, grid, limits, clearance, duration_cap, *, align_terminal_chassis=None, gates=None):
-        """Encode for the current solver ABI, which has three heading slots."""
+        """Encode the task in its configured vehicle order."""
         count = len(self.task.vehicle_ids)
-        if count > 3:
-            raise ValueError(f"the current native transport solver supports at most 3 vehicles, got {count}")
 
         def boundary(reference, poses, constrained):
-            return dict(reference=reference, heading=[p[2] for p in poses] + [0.] * (3 - count),
-                        constrain_reference_yaw=True, constrain_heading=[constrained] * count + [False] * (3 - count))
+            return dict(reference=reference, heading=[p[2] for p in poses],
+                        constrain_reference_yaw=True, constrain_heading=[constrained] * count)
 
         cargo = self.task.cargo
         outline = collision_outline(cargo, clearance)

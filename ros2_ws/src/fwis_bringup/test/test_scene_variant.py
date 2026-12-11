@@ -18,40 +18,38 @@ def dry_run(*args):
     )
 
 
-@pytest.mark.parametrize(("args", "variant"), [
-    ((), "west_single_lane"),
-    (("--scene-variant", "critical"), "critical"),
-    (("--scene-variant", "too_narrow"), "too_narrow"),
-    (("--scene-variant", "default"), "default"),
-    (("--scenario", "port_01"), "default"),
+@pytest.mark.parametrize(("args", "scenario", "variant"), [
+    ((), "factory_indoor_01", "paper_cts"),
+    (("--scenario", "factory_indoor_01", "--scene-variant", "paper_cts"), "factory_indoor_01", "paper_cts"),
+    (("--scenario", "v4_a_jacket_hard"), "v4_a_jacket_hard", "default"),
 ])
-def test_variant_is_part_of_resolved_experiment(args, variant):
+def test_variant_is_part_of_resolved_experiment(args, scenario, variant):
     process = dry_run("--task", "multi", "--experiment", "full_route", *args)
     assert process.returncode == 0, process.stderr
     config = yaml.safe_load(process.stdout)
-    assert config["scene_variant"] == variant
+    assert (config["scenario"], config["scene_variant"]) == (scenario, variant)
     assert config["interactive"] is False
 
 
 def test_layout_from_another_scenario_is_rejected():
-    process = dry_run("--scenario", "port_01", "--scene-variant", "critical")
+    process = dry_run("--task", "multi", "--scenario", "v4_a_jacket_hard", "--scene-variant", "paper_cts")
     assert process.returncode != 0
-    assert "is not available for port_01" in process.stderr
+    assert "paper_cts" in process.stderr
 
 
 def test_replay_will_not_override_an_archived_layout():
-    process = dry_run("--replay", "20260101_000000_replay", "--scene-variant", "critical")
+    process = dry_run("--replay", "20260101_000000_replay", "--scene-variant", "paper_cts")
     assert process.returncode != 0
     assert "uses the recorded scene layout" in process.stderr
 
 
-@pytest.mark.parametrize("task", ["single", "multi"])
-def test_new_experiments_use_qualified_backend_with_explicit_rollback(task):
+@pytest.mark.parametrize(("task", "scenario"), [("single", "single_map04"), ("multi", "factory_indoor_01")])
+def test_new_experiments_use_qualified_backend_with_explicit_rollback(task, scenario):
     registry = yaml.safe_load(REGISTRY.read_text())
     default_alias = registry["defaults"]["planners"][task]
     default_backend = registry["planners"][task][default_alias]
-    current = dry_run("--task", task)
-    rollback = dry_run("--task", task, "--experiment", "full_route", "--planner-backend", "legacy",
+    current = dry_run("--task", task, "--scenario", scenario)
+    rollback = dry_run("--task", task, "--scenario", scenario, "--experiment", "full_route", "--planner-backend", "legacy",
                        "--architecture-profile", "baseline", "--tracker-implementation", "python")
     assert current.returncode == rollback.returncode == 0
     current, rollback = (yaml.safe_load(run.stdout) for run in (current, rollback))
@@ -75,7 +73,7 @@ def test_optimized_features_can_be_retested_in_isolation():
 
 
 def test_explicit_planner_override_still_works():
-    process = dry_run("--task", "single", "--planner-backend", "continuous_mode_path")
+    process = dry_run("--task", "single", "--scenario", "single_map04", "--planner-backend", "continuous_mode_path")
     assert process.returncode == 0, process.stderr
     assert yaml.safe_load(process.stdout)["planner_backend"] == "single_continuous_mode_path"
 
@@ -87,7 +85,7 @@ def test_interactive_entry_gets_the_same_optimized_defaults():
     assert default["interactive"] is True
     assert default["experiment"] == "interactive"
     assert default["assembly"] is True
-    assert default["scene_variant"] == "cts_assembly"
+    assert default["scenario"] == "factory_indoor_01" and default["scene_variant"] == "paper_cts"
     assert "replay_endpoints" not in default
     process = subprocess.run(
         ["bash", str(ROOT / "test"), "--task", "multi", "--interactive", "--dry-run"],

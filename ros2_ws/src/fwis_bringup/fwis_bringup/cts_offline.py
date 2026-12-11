@@ -56,12 +56,14 @@ def cruise_metrics(plan):
                 switches=sum(a != b for a, b in zip(mode_sequence, mode_sequence[1:])),
                 enroute_spins=interior.count("S"),
                 spin_s=sum(p["duration"] for p in motions if p["mode"] == "S"),
+                reverse_ackermann_s=sum(p["duration"] for p in motions if p["mode"] == "A"
+                                        and any(gear < 0 for gear in p["gear"])),
                 prepare_s=sum(p["duration"] for p in plan if p["kind"] == "prepare"))
 
 
 def run_case(config, scene, grid, executable, directory, *, transport_only=False):
     directory.mkdir()
-    assignment = config["dock_assignment"]
+    assignment = config.get("dock_assignment")
     fixed = dict(zip(scene.vehicle_ids, assignment, strict=True)) if assignment else None
     recorded = config.get("archived_docking")
     if recorded and (assignment is None or assignment == recorded["assignment"]):
@@ -80,7 +82,9 @@ def run_case(config, scene, grid, executable, directory, *, transport_only=False
                          assignment=assignment, docks={i: local_pose(config["start"], offset) for i, offset in offsets.items()})
     else:
         center = local_pose(config["start"], scene.cargo.offset)
-        assembled = plan_assembly(scene, grid, center, fixed=fixed, profile=config["speed_profile"],
+        parking = config.get("assembly_starts")
+        starts = None if parking is None else dict(zip(scene.vehicle_ids, parking, strict=True))
+        assembled = plan_assembly(scene, grid, center, fixed=fixed, starts=starts, profile=config["speed_profile"],
                                   overrides=config["assembly_planner_overrides"], executable=executable,
                                   strategy=config.get("assembly_strategy", "full"))
     save(directory / "assembly.json.gz", assembled, compress=True)
@@ -101,7 +105,7 @@ def run_case(config, scene, grid, executable, directory, *, transport_only=False
     elapsed = perf_counter() - begin
     audit = result.get("audit", {})
     if result.get("plan"):
-        if "audit" not in result:
+        if "audit" not in result or version in ("v3", "v4"):
             audit = native_call(executable, "certify", request, 8., plan=result["plan"])
         row["transport_cruise"] = cruise_metrics(result["plan"])
         metrics = result.get("metrics")
@@ -125,7 +129,7 @@ def main():
     cli.add_argument("--root", required=True, type=Path)
     cli.add_argument("--output", type=Path, required=True)
     cli.add_argument("--case", action="append", help="run a fixed case by ID, repeatable")
-    cli.add_argument("--suite", choices=("historical", "paper"), help="select the historical or two-map paper suite")
+    cli.add_argument("--suite", choices=("paper", "paper_v41"), help="select part of the current case set")
     cli.add_argument("--dock-assignment", default="auto")
     cli.add_argument("--speed-profile", choices=("standard", "baseline"), default="standard")
     cli.add_argument("--transport-only", action="store_true", help="test the native transport planner from an already docked state")
@@ -133,7 +137,7 @@ def main():
     root = args.root.resolve()
     out = args.output.resolve()
     cases = load_cases(root / "ros2_ws/src/fwis_bringup/config")
-    ids = args.case or [name for name, row in cases.items() if row["suite"] == (args.suite or "historical")]
+    ids = args.case or [name for name, row in cases.items() if not args.suite or row["suite"] == args.suite]
     if len(ids) != len(set(ids)) or not set(ids) <= cases.keys():
         cli.error("each case must be a unique registered CTS case ID")
     if args.suite and any(cases[name]["suite"] != args.suite for name in ids):
@@ -157,7 +161,7 @@ def main():
         checksum = sha256((directory / "map.pgm").read_bytes()).hexdigest()
         if checksum != expected:
             raise SystemExit(f"Frozen CTS map checksum mismatch for {name}/{variant}")
-        maps[(name, variant)] = (scene, read_map(directory / "map.yaml"))
+        maps[(name, variant)] = read_map(directory / "map.yaml")
     executable = native_executable()
     summary = dict(code=subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip(),
                    source_sha256=subprocess.check_output(["python3", root / "scripts/source_fingerprint.py", root],
@@ -175,7 +179,8 @@ def main():
     save(out / "summary.json", summary)
     for case_id in ids:
         config = configs[case_id]
-        scene, grid = maps[(config["scenario"], config["scene_variant"])]
+        scene = load_experiment_scene(config)
+        grid = maps[(scene.name, scene.variant)]
         try:
             row = run_case(config, scene, grid, executable, out / case_id, transport_only=args.transport_only)
         except (RuntimeError, ValueError, OSError) as error:

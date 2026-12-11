@@ -1,9 +1,10 @@
 // JSON interface for native planning, certification and assembly search.
 #include "fwis_hybrid_joint/model.hpp"
 #include "fwis_hybrid_joint/assembly_search.hpp"
+#include "fwis_hybrid_joint/assembly_geometry.hpp"
 #include "fwis_hybrid_joint/route.hpp"
 #include "../src/clock.hpp"
-#include "../src/rigid_polygon.hpp"
+#include "fwis_hybrid_joint/formation_collision.hpp"
 #include "../src/mtcg_sections.hpp"
 #include "../src/search_internal.hpp"
 #include <json/json.h>
@@ -14,6 +15,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 
 namespace hj = fwis_hybrid_joint;
 using Json::Value;
@@ -30,13 +32,30 @@ template <typename T> Value json_array(const T& values) {
   for (auto x: values) out.append(x);
   return out;
 }
-hj::Boundary boundary(const Value& v) {
+template <typename T>
+hj::VehicleSlots<T> vehicle_array(const Value& value,std::size_t count,T inactive) {
+  // Read existing one-/two-vehicle records whose arrays had three slots.
+  if (!value.isArray() || (value.size()!=count && !(count<3 && value.size()==3)))
+    throw std::invalid_argument("expected one array entry per vehicle");
+  auto out=hj::uniform_vehicle_slots(inactive);
+  for (Json::ArrayIndex i=0; i<count; ++i) {
+    if constexpr (std::is_same_v<T,bool>) out[i]=value[i].asBool();
+    else out[i]=static_cast<T>(value[i].asDouble());
+  }
+  return out;
+}
+template <typename T> Value json_vehicle_array(const hj::VehicleSlots<T>& values,std::size_t count) {
+  Value out(Json::arrayValue);
+  for (std::size_t i=0;i<count;++i) out.append(values[i]);
+  return out;
+}
+hj::Boundary boundary(const Value& v,std::size_t count) {
   hj::Boundary b;
   auto q=array<double,3>(v["reference"]);
   b.reference={q[0],q[1],q[2]};
-  b.heading=array<double,3>(v["heading"]);
+  b.heading=vehicle_array(v["heading"],count,0.);
   b.constrain_reference_yaw=v["constrain_reference_yaw"].asBool();
-  for (unsigned i=0;i<3;++i) b.constrain_heading[i]=v["constrain_heading"][i].asBool();
+  b.constrain_heading=vehicle_array(v["constrain_heading"],count,false);
   return b;
 }
 hj::Request request(const Value& v, bool footprint_only) {
@@ -53,9 +72,12 @@ hj::Request request(const Value& v, bool footprint_only) {
   r.grid=std::make_shared<hj::GridSnapshot>(n,m,g["resolution"].asDouble(),
     fwis_planning_core::Point2d{g["origin"][0].asDouble(),g["origin"][1].asDouble()},std::move(cells));
   for (auto& car:v["vehicles"]) r.vehicles.push_back(array<double,4>(car));
+  const auto count=r.vehicles.size();
+  if (count==0 || count>hj::max_vehicle_count)
+    throw std::invalid_argument("vehicle count exceeds the supported storage range");
   if (!v["cargo"].isNull()) r.cargo=array<double,4>(v["cargo"]);
   if (footprint_only) return r;
-  r.start=boundary(v["start"]); r.goal=boundary(v["goal"]);
+  r.start=boundary(v["start"],count); r.goal=boundary(v["goal"],count);
   r.allow_reverse=v["allow_reverse"].asBool();
   r.task_duration_cap=v["task_duration_cap"].asDouble();
   r.align_terminal_chassis=v.get("align_terminal_chassis",false).asBool();
@@ -96,8 +118,6 @@ std::vector<hj::RouteGate> route_gates(const Value& v) {
 }
 Value check_footprint(const hj::Request& r,const hj::CargoPolygon& polygon,const Value& input) {
   const auto count=r.vehicles.size();
-  if (count<1 || count>hj::Headings{}.size())
-    throw std::invalid_argument("expected one to three vehicles");
   const auto& poses=input["poses"];
   if (!poses.isArray() || poses.empty())
     throw std::invalid_argument("expected non-empty footprint poses");
@@ -136,7 +156,7 @@ hj::Mode mode(char c) {
   if (c=='S') return hj::Mode::S;
   throw std::invalid_argument("unknown mode");
 }
-hj::Plan plan(const Value& raw) {
+hj::Plan plan(const Value& raw,std::size_t count) {
   hj::Plan p;
   for (auto& v:raw) {
     hj::Phase ph;
@@ -144,25 +164,26 @@ hj::Plan plan(const Value& raw) {
     auto k=v["kind"].asString();
     if (k!="motion" && k!="prepare" && k!="hold") throw std::invalid_argument("unknown phase");
     ph.kind=k=="motion"?hj::Kind::Motion:k=="prepare"?hj::Kind::Prepare:hj::Kind::Hold;
-    ph.gear=array<int,3>(v["gear"]);
+    ph.gear=vehicle_array(v["gear"],count,1);
     ph.duration=v["duration"].asDouble();
     ph.cruise_ramp_fraction=v.get("cruise_ramp_fraction",0.0).asDouble();
-    ph.heading0=array<double,3>(v["heading0"]); ph.heading1=array<double,3>(v["heading1"]);
+    ph.heading0=vehicle_array(v["heading0"],count,0.); ph.heading1=vehicle_array(v["heading1"],count,0.);
     for (auto& q:v["pieces"])
       ph.pieces.push_back({array<double,6>(q[0]),array<double,6>(q[1]),array<double,6>(q[2])});
     p.phases.push_back(std::move(ph));
   }
   return p;
 }
-Value encode(const hj::Plan& p) {
+Value encode(const hj::Plan& p,std::size_t count) {
   Value output(Json::arrayValue);
   for (auto& ph:p.phases) {
     Value v;
     v["mode"]=std::string(1,letter(ph.mode));
     v["kind"]=ph.kind==hj::Kind::Motion?"motion":ph.kind==hj::Kind::Prepare?"prepare":"hold";
     v["cruise_ramp_fraction"]=ph.cruise_ramp_fraction;
-    v["gear"]=json_array(ph.gear); v["duration"]=ph.duration;
-    v["heading0"]=json_array(ph.heading0); v["heading1"]=json_array(ph.heading1);
+    v["gear"]=json_vehicle_array(ph.gear,count); v["duration"]=ph.duration;
+    v["heading0"]=json_vehicle_array(ph.heading0,count);
+    v["heading1"]=json_vehicle_array(ph.heading1,count);
     v["pieces"]=Value(Json::arrayValue);
     for (auto& q:ph.pieces) {
       Value piece(Json::arrayValue);
@@ -184,7 +205,7 @@ Value audit(const hj::Audit& a) {
 hj::AssemblyTrack assembly_track(const Value& v) {
   const auto start=array<double,3>(v["start"]);
   hj::AssemblyTrack track;
-  track.plan=plan(v["plan"]);
+  track.plan=plan(v["plan"],1);
   track.start={start[0],start[1],start[2]};
   track.delay_s=v.get("delay_s",0.).asDouble();
   const auto& limits=v["limits"];
@@ -235,8 +256,8 @@ Value assembly_operation(const Value& input,const std::string& operation,hj::Clo
   const auto deadline=begin+std::chrono::duration_cast<hj::Clock::duration>(std::chrono::duration<double>(budget));
   const auto shape=array<double,2>(input["shape"]);
   const auto& paths=input["paths"];
-  if (!paths.isArray() || paths.size()>3 || paths.empty())
-    throw std::invalid_argument("expected up to three assembly tracks");
+  if (!paths.isArray() || paths.size()>hj::max_assembly_vehicles || paths.empty())
+    throw std::invalid_argument("assembly track count is outside the supported range");
   if (operation=="assembly_pair") {
     if (paths.size()!=2) throw std::invalid_argument("pair clearance requires two tracks");
     return assembly_proof(hj::assembly_pair_clearance(assembly_track(paths[0]),assembly_track(paths[1]),shape,deadline));
@@ -274,22 +295,42 @@ Value assembly_search(const Value& input,hj::Clock::time_point begin) {
   if (!std::isfinite(budget) || budget<=0. || budget>3600.)
     throw std::invalid_argument("invalid assembly search budget");
   const auto strategy=input["strategy"].asString();
-  if (strategy!="full" && strategy!="lazy")
+  if (strategy!="full" && strategy!="lazy" && strategy!="hungarian" && strategy!="spatial_st")
     throw std::invalid_argument("unknown assembly strategy");
   hj::AssemblySearchRequest query{};
   query.single=request(input["request"],false);
-  query.strategy=strategy=="lazy" ? hj::AssemblyStrategy::Lazy : hj::AssemblyStrategy::Full;
-  query.ids=array<std::uint32_t,3>(input["vehicle_ids"]);
+  if(strategy=="lazy")query.strategy=hj::AssemblyStrategy::Lazy;
+  if(strategy=="hungarian")query.strategy=hj::AssemblyStrategy::Hungarian;
+  if(strategy=="spatial_st")query.strategy=hj::AssemblyStrategy::SpatialST;
+  const auto& ids=input["vehicle_ids"];
+  const auto count=ids.size();
+  const auto& starts=input["starts"];
+  const auto& docks=input["docks"];
+  const auto& fixed=input["fixed"];
+  if (!ids.isArray() || count<2 || count>hj::max_assembly_vehicles ||
+      !starts.isArray() || starts.size()!=count || !docks.isArray() || docks.size()!=count ||
+      (!fixed.isNull() && (!fixed.isArray() || fixed.size()!=count)))
+    throw std::invalid_argument("assembly fleet count or dimensions are invalid");
+  for (const auto& id:ids) {
+    if (!id.isUInt()) throw std::invalid_argument("invalid assembly vehicle ID");
+    query.ids.push_back(id.asUInt());
+  }
   query.pair_shape=array<double,2>(input["shape"]);
   query.chassis_length_m=input["chassis_length_m"].asDouble();
+  query.approach_guide=input.get("assembly_approach",false).asBool();
   query.solve_budget_s=input["solve_budget_s"].asDouble();
-  if (!input["fixed"].isNull())
-    query.fixed=array<std::size_t,3>(input["fixed"]);
-  for (unsigned i=0; i<query.ids.size(); ++i) {
-    const auto start=array<double,3>(input["starts"][i]);
-    const auto dock=array<double,3>(input["docks"][i]);
-    query.starts[i]={start[0],start[1],start[2]};
-    query.docks[i]={dock[0],dock[1],dock[2]};
+  if (!fixed.isNull()) {
+    query.fixed.emplace();
+    for (const auto& slot:fixed) {
+      if (!slot.isUInt()) throw std::invalid_argument("invalid assembly dock assignment");
+      query.fixed->push_back(slot.asUInt());
+    }
+  }
+  for (unsigned i=0; i<count; ++i) {
+    const auto start=array<double,3>(starts[i]);
+    const auto dock=array<double,3>(docks[i]);
+    query.starts.push_back({start[0],start[1],start[2]});
+    query.docks.push_back({dock[0],dock[1],dock[2]});
   }
   const auto deadline=begin+std::chrono::duration_cast<hj::Clock::duration>(std::chrono::duration<double>(budget));
   const auto result=hj::search_assembly(query,deadline);
@@ -298,10 +339,24 @@ Value assembly_search(const Value& input,hj::Clock::time_point begin) {
   out["reason"]=result.reason;
   out["wall_s"]=result.wall_s;
   out["computation_backend"]="cpp_native_search";
-  out["assembly_strategy"]=result.strategy==hj::AssemblyStrategy::Lazy ? "lazy" : "full";
+  out["assembly_strategy"]=result.strategy==hj::AssemblyStrategy::SpatialST ? "spatial_st" :
+                           result.strategy==hj::AssemblyStrategy::Hungarian ? "hungarian" :
+                           result.strategy==hj::AssemblyStrategy::Lazy ? "lazy" : "full";
   out["assignment_policy"]=result.assignment_policy;
+  if(result.spatial_conflict_pairs)out["spatial_conflict_pairs"]=Json::UInt64(*result.spatial_conflict_pairs);
   out["assignment_distance_resolution_m"]=result.resolution;
   out["dock_pair_queries"]=Json::UInt64(result.dock_pair_queries);
+  out["route_search_calls"]=Json::UInt64(result.evidence.size());
+  out["schedule_calls"]=Json::UInt64(result.schedule_calls);
+  out["distinct_assignments_evaluated"]=Json::UInt64(result.distinct_assignments_evaluated);
+  if(result.static_assignment)out["static_assignment"]=json_array(*result.static_assignment);
+  if(result.static_cost_s){
+    for(const auto& costs:*result.static_cost_s){
+      Value row(Json::arrayValue);
+      for(const auto& cost:costs)row.append(cost?Value(*cost):Value());
+      out["static_cost_s"].append(std::move(row));
+    }
+  }
   out["planning_stages_s"]=Value(Json::objectValue);
   for (const auto& [name,time] : result.stages) out["planning_stages_s"][name]=time;
   out["evidence"]=Value(Json::arrayValue);
@@ -351,10 +406,12 @@ Value assembly_search(const Value& input,hj::Clock::time_point begin) {
     const auto key=std::to_string(path.vehicle_id);
     out["assignment"][key]=Json::UInt64(path.slot);
     auto& track=out["tracks"][key];
-    track["plan"]=encode(path.plan);
+    track["plan"]=encode(path.plan,1);
     track["duration_s"]=hj::duration(path.plan);
     track["start"]=json_array(std::array{path.start.x,path.start.y,path.start.yaw});
-    track["goal"]=json_array(std::array{path.dock.x,path.dock.y,path.dock.yaw});
+    const auto end_heading=path.plan.phases.empty()?path.start.yaw:
+      hj::evaluate(path.request,path.plan,hj::duration(path.plan)).bodies[0].pose.yaw;
+    track["goal"]=json_array(std::array{path.dock.x,path.dock.y,end_heading});
     track["length_m"]=path.length_m;
     track["source"]=path.source;
     cost["distance_m"][key]=path.length_m;
@@ -559,7 +616,7 @@ Value analyze_sections(const hj::Request& r,const Value& input,hj::Clock::time_p
       out["reason"]=solved.reason; out["terminal_alignment"]=solved.terminal_alignment;
       out["status"]=solved.plan?"CERTIFIED_WITNESS":"UNCERTIFIED_WITNESS";
       if(solved.plan){
-        out["plan"]=encode(*solved.plan);out["duration_s"]=hj::duration(*solved.plan);
+        out["plan"]=encode(*solved.plan,r.vehicles.size());out["duration_s"]=hj::duration(*solved.plan);
         out["mode_sequence"]=mode_sequence(*solved.plan);
       }
       return out;
@@ -584,7 +641,7 @@ Value analyze_sections(const hj::Request& r,const Value& input,hj::Clock::time_p
     out["terminal_alignment"]=solved.terminal_alignment;
     if (solved.plan) {
       out["status"]="CERTIFIED_WITNESS";
-      out["plan"]=encode(*solved.plan);
+      out["plan"]=encode(*solved.plan,r.vehicles.size());
       out["duration_s"]=hj::duration(*solved.plan);
       out["mode_sequence"]=mode_sequence(*solved.plan);
     } else {
@@ -636,7 +693,7 @@ Value analyze_sections(const hj::Request& r,const Value& input,hj::Clock::time_p
       witness["id"]=Json::UInt64(index);
       witness["from"]=Json::UInt64(edge.from); witness["to"]=Json::UInt64(edge.to);
       witness["mode"]=std::string(1,letter(edge.motion.mode));
-      witness["gear"]=json_array(edge.motion.gear);
+      witness["gear"]=json_vehicle_array(edge.motion.gear,r.vehicles.size());
       for (auto u:{0.,1.}) {
         auto s=hj::evaluate_geometry(r,edge.motion,u);
         Value b;
@@ -681,7 +738,7 @@ Value run(const Value& input) {
     return analyze_sections(r,input,deadline);
   }
   if (operation=="certify" || operation=="sample") {
-    const auto trajectory=plan(input["plan"]);
+    const auto trajectory=plan(input["plan"],r.vehicles.size());
     auto proof=hj::certify(r,trajectory,deadline);
     if (proof.executable && !hj::route_satisfied(gates,trajectory,deadline))
       proof={false,"ORDERED_REFERENCE_GATES"};
@@ -695,10 +752,12 @@ Value run(const Value& input) {
     throw std::invalid_argument("docking cannot satisfy ordered reference gates");
   if (!polygon.empty() && operation!="solve" && operation!="retime_geometry")
     throw std::invalid_argument("only coupled transport planning supports a polygonal payload");
-  if ((operation!="solve" && operation!="docking" && operation!="docking_graph" && operation!="retime_geometry") ||
+  if ((operation!="solve" && operation!="docking" && operation!="docking_graph" &&
+       operation!="assembly_approach" && operation!="retime_geometry") ||
       input.isMember("plan") || (input.isMember("motion") && operation!="retime_geometry"))
     throw std::invalid_argument("unrecognized or non-blind solve");
   hj::SolveOptions options;
+  options.single_passage=operation=="solve" && r.vehicles.size()==1 && !r.cargo;
   if (opt.isObject()) {
     for (char c:opt["sequence"].asString()) options.initial_sequence.push_back(mode(c));
     options.enable_edits=opt.get("enable_edits",options.enable_edits).asBool();
@@ -721,8 +780,9 @@ Value run(const Value& input) {
       options.reference_seed_yaw.push_back(heading.asDouble());
     }
   }
-  auto solution=operation=="retime_geometry"?hj::retime_geometry(r,plan(input["motion"]),deadline):
+  auto solution=operation=="retime_geometry"?hj::retime_geometry(r,plan(input["motion"],r.vehicles.size()),deadline):
     operation=="docking_graph"?hj::solve_docking_graph(r,deadline):
+    operation=="assembly_approach"?hj::solve_assembly_approach(r,deadline,{},options):
     operation=="docking"?hj::solve_docking(r,deadline):hj::solve(r,deadline,{},options);
   if (solution.plan && !hj::route_satisfied(gates,*solution.plan,hj::Clock::now()+std::chrono::seconds(2))) {
     solution.plan.reset();
@@ -761,7 +821,7 @@ Value run(const Value& input) {
       }
       out["assembly_retime_s"]=std::chrono::duration<double>(hj::Clock::now()-start).count();
     }
-    out["plan"]=encode(*solution.plan);
+    out["plan"]=encode(*solution.plan,r.vehicles.size());
     out["duration_s"]=hj::duration(*solution.plan);
     if (!assembly_compact) {
       out["metrics"]=diagnostics(r,*solution.plan);

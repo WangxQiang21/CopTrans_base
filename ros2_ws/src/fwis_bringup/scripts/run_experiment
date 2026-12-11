@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Start a measured experiment and coordinate the three existing trackers."""
+"""Start a measured experiment and coordinate the configured trackers."""
 
 from array import array
 from bisect import bisect_right
@@ -101,6 +101,8 @@ class RunExperiment(Node):
         self.execution_without_playback = bool(
             self.multi and self.config["planner_overrides"].get("execution_without_playback"))
         scene = load_experiment_scene(self.config, paths)
+        if self.config.get("assembly_starts"):
+            scene = replace(scene, assembly_starts=tuple(map(tuple, self.config["assembly_starts"])))
         experiment = {key: tuple(self.config[key]) for key in ("start", "goal", "waypoints")}
         self.scene = replace(scene, experiments={**scene.experiments, self.task: experiment})
         self.spawns = self.scene.spawn_poses(self.task)
@@ -184,7 +186,9 @@ class RunExperiment(Node):
             overrides = self.config.get("replay_planner", self.config["planner_overrides"])
             margin = (overrides.get("collision_margin", .05) if self.multi else
                       overrides.get("vehicle", {}).get("safety_margin", .04))
-            self.placement = FormationPlacement(self.scene, cells, margin)
+            assembly_vehicle = self.config.get("assembly_planner_overrides", {}).get("vehicle", {})
+            self.placement = FormationPlacement(self.scene, cells, margin,
+                                                staging_margin=assembly_vehicle.get("safety_margin"))
             self.pending_start = self.pending_goal = self.selected_start = self.placing = None
             self.last_selected_start = self.last_selected_goal = None
             self.placement_still_since = None
@@ -391,10 +395,13 @@ class RunExperiment(Node):
 
     def on_map(self, grid):
         origin = grid.info.origin
+        expected_x, expected_y, _ = self.scene.map_origin
+        orientation = origin.orientation
         self.map_matches = (grid.header.frame_id == "map"
                             and (grid.info.height, grid.info.width) == self.map_shape
                             and abs(grid.info.resolution - self.scene.resolution) < 1e-6
-                            and (origin.position.x, origin.position.y, origin.orientation.w) == (0., 0., 1.)
+                            and (origin.position.x, origin.position.y) == (expected_x, expected_y)
+                            and (orientation.x, orientation.y, orientation.z, orientation.w) == (0., 0., 0., 1.)
                             and grid.data == self.map_bytes)
         if not self.map_matches:
             self.finish("failed", "map_differs_from_scene")
@@ -462,8 +469,11 @@ class RunExperiment(Node):
                 self.finish("failed", f"robot{i}_spawn_pose_mismatch")
                 return
         self.initial = poses
-        self.reference = (fit_reference(self.scene.offsets, [poses[i] for i in self.spawns])
-                          if self.multi else poses[1])
+        if self.scene.frozen_key:
+            self.reference = tuple(self.config["start"])
+        else:
+            self.reference = (fit_reference(self.scene.offsets, [poses[i] for i in self.spawns])
+                              if self.multi else poses[1])
         if self.start_pub is not None:
             initial = self.stamped_pose(self.reference)
             if self.multi:
@@ -485,19 +495,25 @@ class RunExperiment(Node):
                 or abs(wrap(self.reference[2] - self.config["start"][2])) > .10):
             self.finish("stopped", "assembly_cargo_pose_residual")
             return
+        if self.scene.frozen_key:
+            self.reference = tuple(self.config["start"])
         self.native_mount_starts = {
-            i: (*local_pose(self.reference, offset)[:2], self.odom[i][2][2])
+            i: (*local_pose(self.reference, offset)[:2],
+                self.odom[i][2][2])
             for i, offset in zip(self.spawns, offsets, strict=True)
         }
         self.assembly_attached = True
         self.transport_plan_id = plan_id
         self.trace("assembly_docked", assignment=assembly["assignment"], transport_plan_id=plan_id)
+        if self.config.get("assembly_only"):
+            self.finish("passed", "assembly_docked")
+            return
         if self.workbench:
             self.workbench.docked(plan_id)
             return
         self.request_after = monotonic()
         self.phase = "initializing_planner"
-        self.ui("transport_planning", detail="三车已对准挂点并停稳，开始 CTS 联合规划")
+        self.ui("transport_planning", detail="全部车辆已对准挂点并停稳，开始 CTS 联合规划")
 
     def reset_workbench_transport(self):
         if self.result is not None:
@@ -615,7 +631,8 @@ class RunExperiment(Node):
         self.phase = "running"
         self.admitted.update(self.spawns)
         self.trace("permit_enabled", start_ns=event["start_ns"])
-        detail = "三车已通过 C++ 联合准入，按同一时刻起步" if self.multi else "单车轨迹已准入，开始执行"
+        detail = (f"{len(self.spawns)} 辆车已通过 C++ 联合准入，按同一时刻起步" if self.multi else
+                  "单车轨迹已准入，开始执行")
         self.ui("transport_executing" if self.assembly else "running", detail=detail)
 
     def on_formation(self, msg):
@@ -654,7 +671,7 @@ class RunExperiment(Node):
             self.save_plan(msg, projections)
             self.planner_source = "hybrid_joint"
             self.phase = "arming"
-            self.ui("arming", detail="等待 C++ 三车联合准入")
+            self.ui("arming", detail="等待 C++ 联合准入")
             if self.native_release:
                 self.native_running()
             return
@@ -694,7 +711,7 @@ class RunExperiment(Node):
         self.phase = "arming"
         for index, route in routes.items():
             self.routes[index].publish(route)
-        self.ui("arming", detail="等待三车控制器预检通过")
+        self.ui("arming", detail="等待各车控制器预检通过")
         self.trace("routes_published", model_sha256=self.model_sha256, start_ns=start_ns)
         self.get_logger().info(f"Routed plan {msg.plan_id} to {sorted(routes)} at common time {start_ns} ns")
 
@@ -813,6 +830,14 @@ class RunExperiment(Node):
         stale = [i for i in self.spawns if not self.feedback_fresh(i, now, wall)]
         can_measure = not stale or (self.result is not None and all(
             i in self.truth and wall - self.truth[i][0] <= 1. for i in self.spawns))
+        if (self.metrics.environment_domain is not None and not self.result and not stale and
+                self.phase in ("assembly_executing", "docking", "running")):
+            poses = {i: self.truth[i][1] for i in self.spawns}
+            contact = self.metrics.environment_contact(poses, self.multi and (not self.assembly or self.assembly_attached))
+            if contact:
+                reason = "frozen_scene_contact" if self.scene.frozen_key else "blade_road_contact"
+                self.finish("stopped", reason, detail=contact)
+                return
         monitor_formation = self.interactive and self.placing is None and now > 0.
         if (can_measure and self.phase != "workbench_placing" and (self.initial or monitor_formation)
                 and wall - self.measure_wall >= .1):
@@ -865,7 +890,8 @@ class RunExperiment(Node):
         elif self.assembly and (self.phase.startswith("assembly_") or self.phase == "docking"):
             self.assembly.tick(now, wall, stale)
         elif self.phase == "initializing_planner":
-            if not stale and wall >= self.request_after and self.planner_ready():
+            if (not stale and wall >= self.request_after and self.planner_ready()
+                    and (not self.workbench or self.workbench.start_ready(wall))):
                 self.publish_goal()
         elif self.phase == "waiting_for_plan_validation":
             verified = (self.job.get("execution_verified") is True if self.execution_without_playback
@@ -920,7 +946,7 @@ class RunExperiment(Node):
                     and self.terminal_alignment == "aligned" and self.phase == "running"
                     and now >= stamp_ns(self.arm_stamp) / NSEC + self.alignment_start_s):
                 self.in_terminal_alignment = True
-                self.ui("terminal_alignment", detail="货物位姿保持，三车安全原地对齐")
+                self.ui("terminal_alignment", detail="货物位姿保持，车辆原地对齐")
             if self.complete == self.spawns.keys():
                 self.check_result()
             return
@@ -932,7 +958,7 @@ class RunExperiment(Node):
                 self.phase = "running"
                 self.trace("permit_enabled", start_ns=stamp_ns(self.arm_stamp))
                 self.permit(True)
-                self.ui("running", detail="共用执行许可已发出，三车使用同一启动时刻")
+                self.ui("running", detail="共用执行许可已发出，各车使用同一启动时刻")
             return
         if self.complete == self.spawns.keys():
             self.check_result()
@@ -1078,7 +1104,7 @@ class RunExperiment(Node):
             if self.solver_elapsed_s is None:
                 self.solver_elapsed_s = self.plan_wall
             if not detail:
-                detail = "三车已完成并停车" if status == "passed" else "三车执行停车"
+                detail = "车辆已完成并停车" if status == "passed" else "车辆执行停车"
             self.ui("finished" if status == "passed" else "failed", reason="" if status == "passed" else reason,
                     detail=detail + "\n按 Ctrl+C 退出，重新运行脚本开始下一轮。")
             if self.interactive:
@@ -1146,6 +1172,7 @@ class RunExperiment(Node):
                         assembly_speed_adjustments_s=assembly.get("motion_extensions_s"),
                         assembly_vehicle_timing_s=self.assembly.vehicle_timing,
                         assembly_min_measured_pair_gap_m=self.assembly.min_measured_gap,
+                        assembly_min_vehicle_footprint_gap_m=self.assembly.min_footprint_gap,
                         terminal_alignment=self.terminal_alignment,
                         cargo_centers={key: list(local_pose(self.config[key], self.scene.cargo.offset))
                                        for key in ("start", "goal")})

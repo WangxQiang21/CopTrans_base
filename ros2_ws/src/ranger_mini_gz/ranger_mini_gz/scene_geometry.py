@@ -183,10 +183,11 @@ def convex_distance(body, other, body_axes, other_axes):
     return min(point_segments_distance(body, other), point_segments_distance(other, body))
 
 
-def clearance(body, obstacles, size):
+def clearance(body, obstacles, size, origin=(0., 0.)):
     """Minimum XY distance to environmental collision geometry or the world boundary."""
     lo, hi = body.min(axis=0), body.max(axis=0)
-    nearest = float(min(*lo, *(size - hi)))
+    origin = np.asarray(origin)
+    nearest = float(min(*(lo - origin), *(origin + size - hi)))
     if nearest <= 0:
         return 0.0, "world_boundary"
     witness = "world_boundary"

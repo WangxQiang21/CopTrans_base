@@ -3,13 +3,15 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <string_view>
 #include <vector>
 
 namespace fwis_common::sccc
 {
-constexpr std::size_t max_vehicles = 3;
+// One bit per configured vehicle in the transport readiness mask.
+constexpr std::size_t max_vehicles = std::numeric_limits<std::uint8_t>::digits;
 using Vector = std::array<double, 3>;
 using Fleet = std::array<Vector, max_vehicles>;
 

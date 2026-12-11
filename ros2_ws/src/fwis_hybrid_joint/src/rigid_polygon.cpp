@@ -1,4 +1,4 @@
-#include "rigid_polygon.hpp"
+#include "fwis_hybrid_joint/formation_collision.hpp"
 
 #include <algorithm>
 #include <cmath>

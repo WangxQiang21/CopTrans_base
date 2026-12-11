@@ -1,5 +1,5 @@
 #include "fwis_hybrid_joint/model.hpp"
-#include "rigid_polygon.hpp"
+#include "fwis_hybrid_joint/formation_collision.hpp"
 #include "policy_values.hpp"
 #include <algorithm>
 #include <array>
@@ -51,7 +51,7 @@ PolicyScore score_policy(const Request& r,const Plan& plan,Clock::time_point dea
   FormationCollision map(r,r.cargo_polygon);
   PolicyScore out;
   const auto count=r.vehicles.size();
-  std::array<Wheels,3> previous_wheels{};
+  VehicleSlots<Wheels> previous_wheels{};
   std::optional<Mode> last_mode;
   Gears last_gear{};
   for(std::size_t index=0;index<plan.phases.size();++index){

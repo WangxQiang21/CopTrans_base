@@ -1,0 +1,136 @@
+--- a/include/fwis_hybrid_joint/model.hpp
++++ b/include/fwis_hybrid_joint/model.hpp
+@@ -19,4 +19,5 @@
+ enum class Kind { Motion, Prepare, Hold };
+-using Headings = std::array<double, 3>;
+-using Gears = std::array<int, 3>;
++inline constexpr std::size_t transport_slots = 4;
++using Headings = std::array<double, transport_slots>;
++using Gears = std::array<int, transport_slots>;
+ using Quintic = std::array<double, 6>; // Bernstein coefficients at degree 5
+@@ -32,3 +33,3 @@
+   Mode mode{Mode::A};
+-  Gears gear{1,1,1};
++  Gears gear{1,1,1,1};
+   double duration{};
+@@ -42,3 +43,3 @@
+   bool constrain_reference_yaw{true};
+-  std::array<bool,3> constrain_heading{true,true,true};
++  std::array<bool,transport_slots> constrain_heading{true,true,true,true};
+ };
+@@ -74,3 +75,3 @@
+   Pose2d reference{};
+-  std::array<Body,3> bodies{};
++  std::array<Body,transport_slots> bodies{};
+   Mode mode{Mode::A};
+--- a/benchmark/run_case.cpp
++++ b/benchmark/run_case.cpp
+@@ -34,5 +34,5 @@
+   b.reference={q[0],q[1],q[2]};
+-  b.heading=array<double,3>(v["heading"]);
++  b.heading=array<double,hj::transport_slots>(v["heading"]);
+   b.constrain_reference_yaw=v["constrain_reference_yaw"].asBool();
+-  for (unsigned i=0;i<3;++i) b.constrain_heading[i]=v["constrain_heading"][i].asBool();
++  for (unsigned i=0;i<hj::transport_slots;++i) b.constrain_heading[i]=v["constrain_heading"][i].asBool();
+   return b;
+@@ -144,6 +144,6 @@
+     ph.kind=k=="motion"?hj::Kind::Motion:k=="prepare"?hj::Kind::Prepare:hj::Kind::Hold;
+-    ph.gear=array<int,3>(v["gear"]);
++    ph.gear=array<int,hj::transport_slots>(v["gear"]);
+     ph.duration=v["duration"].asDouble();
+     ph.cruise_ramp_fraction=v.get("cruise_ramp_fraction",0.0).asDouble();
+-    ph.heading0=array<double,3>(v["heading0"]); ph.heading1=array<double,3>(v["heading1"]);
++    ph.heading0=array<double,hj::transport_slots>(v["heading0"]); ph.heading1=array<double,hj::transport_slots>(v["heading1"]);
+     for (auto& q:v["pieces"])
+--- a/src/certificate.cpp
++++ b/src/certificate.cpp
+@@ -361,3 +361,3 @@
+   const auto point=evaluate_phase(r,ph,tm*ph.duration);
+-  double head[3]{};
++  double head[transport_slots]{};
+   for (std::size_t i=0;i<r.vehicles.size();++i) head[i]=point.bodies[i].pose.yaw;
+@@ -575,3 +575,3 @@
+     last_motion.mode=Mode::A;
+-    Gears last_gear{1,1,1};
++    Gears last_gear{1,1,1,1};
+     bool have_motion=false;
+@@ -630,3 +630,3 @@
+       if(!geometry)for(const auto &s:{start,end}) {
+-        double h[3]{};
++        double h[transport_slots]{};
+         for(std::size_t i=0;i<n;++i) h[i]=s.bodies[i].pose.yaw;
+--- a/src/policy.cpp
++++ b/src/policy.cpp
+@@ -53,3 +53,3 @@
+   const auto count=r.vehicles.size();
+-  std::array<Wheels,3> previous_wheels{};
++  std::array<Wheels,transport_slots> previous_wheels{};
+   std::optional<Mode> last_mode;
+--- a/src/search.cpp
++++ b/src/search.cpp
+@@ -558,3 +558,3 @@
+   std::array<std::array<double,4>,3> prior{};
+-  Mode prev=Mode::A;Gears gear{1,1,1};
++  Mode prev=Mode::A;Gears gear{1,1,1,1};
+   for(int k=0;k<p.count;++k) {
+@@ -684,3 +684,3 @@
+   const auto previous=last==plan.phases.rend()?Sample{}:evaluate_phase(r,*last,last->duration);
+-  const auto previous_gear=last==plan.phases.rend()?Gears{1,1,1}:last->gear;
++  const auto previous_gear=last==plan.phases.rend()?Gears{1,1,1,1}:last->gear;
+   double range=0.;
+@@ -840,3 +840,3 @@
+         append_motion(r,prefix,move);
+-        Headings heads{target,target,target};
++        Headings heads{};heads.fill(target);
+         const bool spin=std::abs(delta(start_heading,target))>1e-9;
+@@ -1367,3 +1367,3 @@
+     std::abs(delta(r.start.reference.yaw,r.goal.reference.yaw))>=pi/4.;
+-  std::array<double,3> heading_offsets;
++  Headings heading_offsets;
+   std::transform(r.start.heading.begin(),r.start.heading.begin()+n,heading_offsets.begin(),
+@@ -1854,3 +1854,3 @@
+   auto candidate=*result.plan;
+-  append_motion(r,candidate,stationary_spin(r,end,Headings{yaw,yaw,yaw}));
++  append_motion(r,candidate,stationary_spin(r,end,Headings{yaw,yaw,yaw,yaw}));
+   const auto proof=run.check(r,candidate);
+--- a/src/nlp_api.h
++++ b/src/nlp_api.h
+@@ -5,5 +5,6 @@
+ #define HJ_MAX_SPANS 12
++inline constexpr int hj_max_vehicles = 4;
+ struct HJPhase {
+-  int mode, spans, gear[3];
+-  double cruise_ramp_fraction, tau, h0[3], h1[3], coefficient[HJ_MAX_SPANS][3][6];
++  int mode, spans, gear[hj_max_vehicles];
++  double cruise_ramp_fraction, tau, h0[hj_max_vehicles], h1[hj_max_vehicles], coefficient[HJ_MAX_SPANS][3][6];
+ };
+@@ -28,4 +29,4 @@
+   HJPhase phase[HJ_MAX_PHASES];
+-  double offset[3][2], start[6], goal[6];
+-  int fixed_goal[4]; // reference yaw, body headings
++  double offset[hj_max_vehicles][2], start[3+hj_max_vehicles], goal[3+hj_max_vehicles];
++  int fixed_goal[1+hj_max_vehicles]; // reference yaw, body headings
+   double radius, speed, acceleration, jerk, yaw_rate, spin_rate, spin_acc, spin_jerk;
+--- a/src/casadi_solver.cpp
++++ b/src/casadi_solver.cpp
+@@ -317,4 +317,6 @@
+   SX x=parameter(p.start[0]),y=parameter(p.start[1]),yaw=parameter(p.start[2]),tau_sum=0;
+-  std::array<SX,3> h{SX(p.start[3]),SX(p.start[4]),SX(p.start[5])};
+-  std::array<std::array<SX,4>,3> prior{};
++  if(p.bodies<1 || p.bodies>hj_max_vehicles)throw std::invalid_argument("invalid vehicle count");
++  std::vector<SX> h(p.bodies);
++  for(int i=0;i<p.bodies;++i)h[i]=SX(p.start[3+i]);
++  std::vector<std::array<SX,4>> prior(p.bodies);
+   for(auto& row:prior)row.fill(SX(0));
+@@ -347,3 +349,3 @@
+     outputs.push_back(tau);
+-    std::array<SX,3> h0=h;
++    const auto h0=h;
+     auto entry=prior,exit=prior;
+@@ -659,4 +661,4 @@
+     auto& ph=p.phase[k];ph.tau=coefficients[o++];
+-    for(auto& h:ph.h0) h=coefficients[o++];
+-    for(auto& h:ph.h1) h=coefficients[o++];
++    for(int i=0;i<p.bodies;++i) ph.h0[i]=coefficients[o++];
++    for(int i=0;i<p.bodies;++i) ph.h1[i]=coefficients[o++];
+     for(int j=0;j<ph.spans;++j)for(auto& axis:ph.coefficient[j])for(double& c:axis)c=coefficients[o++];

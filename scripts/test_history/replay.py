@@ -4,6 +4,7 @@ import gzip
 import json
 from math import ceil
 from pathlib import Path
+import re
 from statistics import median
 import struct
 from xml.etree import ElementTree
@@ -12,17 +13,10 @@ import zlib
 import yaml
 
 from archive import PROJECT, extremum, first, mapping, number, read_object
+from evaluation import KIND, MODE, assembly_evaluation, cargo_length, token, transport_evaluation
 
 
 DETAIL_LIMIT = 64 * 1024 * 1024
-MODE = ("A", "O", "S")
-KIND = ("motion", "prepare", "hold")
-
-
-def token(value, choices):
-    if type(value) is int and 0 <= value < len(choices):
-        return choices[value]
-    return value if value in choices else None
 
 
 def vector(value, length):
@@ -58,7 +52,7 @@ def phase_model(raw):
         return None
     mounts = [vector(body, 4) for body in request["vehicles"]]
     ids = request.get("vehicle_ids") or list(range(1, len(mounts) + 1))
-    if len(ids) != len(mounts) or not 1 <= len(mounts) <= 3 or not all(mounts):
+    if len(ids) != len(mounts) or not mounts or len(set(ids)) != len(ids) or not all(mounts):
         raise ValueError("轨迹模型的车辆或挂点无效")
     normalized = []
     for row in phases:
@@ -176,7 +170,9 @@ def npz_frames(path, *, planned=False):
 
 
 def motion(run, warnings):
-    file = run.file("metrics/motion.jsonl.gz", "metrics/motion.jsonl", "motion.jsonl.gz", "motion.jsonl")
+    assembly_only = run.config.get("assembly_only")
+    file = (run.file("metrics/assembly_motion.jsonl.gz", "metrics/assembly_motion.jsonl") if assembly_only else
+            run.file("metrics/motion.jsonl.gz", "metrics/motion.jsonl", "motion.jsonl.gz", "motion.jsonl"))
     if not file:
         npz = run.file("tracking.npz") if run.record["kind"] == "closed_loop" else None
         if npz:
@@ -190,7 +186,7 @@ def motion(run, warnings):
         for line in packed(file).splitlines():
             try:
                 row = json.loads(line)
-                t = number(row.get("stamp_s"))
+                t = number(row.get("time_s" if assembly_only else "stamp_s"))
                 poses = {str(key): pose for key, value in mapping(row.get("poses")).items()
                          if (pose := vector(value, 3))}
                 if t is None or not poses or (frames and t <= frames[-1]["t"]):
@@ -226,13 +222,36 @@ def trace(run, warnings):
                         warnings.append("存在损坏的时序记录")
         except (OSError, ValueError, EOFError):
             warnings.append("时序日志不可读")
+    return frames, path
+
+
+def transport_clock(frames):
     end = next((row for row in reversed(frames) if row.get("event") == "finish"), {})
     permit = next((row for row in reversed(frames) if row.get("event") == "permit_enabled" and
                    (end.get("plan_id") is None or row.get("plan_id") == end.get("plan_id"))), {})
     epoch = number(permit.get("start_ns"))
     end_ns = number(end.get("ros_time_ns"))
     actual = (end_ns - epoch) * 1e-9 if epoch is not None and end_ns is not None and end_ns >= epoch else None
-    return epoch * 1e-9 if epoch is not None else None, actual, path
+    return epoch * 1e-9 if epoch is not None else None, actual
+
+
+def archived_assembly(run, warnings):
+    path = run.file("assembly.json.gz", "assembly.json")
+    if path is None:
+        numbered = [(int(match[1]), candidate) for candidate in run.folder.glob("trajectories/assembly_*.json*")
+                    if (match := re.fullmatch(r"assembly_(\d+)\.json(?:\.gz)?", candidate.name))]
+        if numbered:
+            path = run.file("trajectories/" + max(numbered)[1].name)
+    if path:
+        try:
+            result = mapping(read_data(path))
+            for track in mapping(result.get("tracks")).values():
+                if isinstance(track, dict) and number(track.get("length_m")) is None:
+                    track["length_m"] = cargo_length(phase_model(track), (0., 0.))
+            return result, path
+        except (OSError, ValueError, EOFError, TypeError, AttributeError):
+            warnings.append("集结轨迹归档不可读")
+    return {}, path
 
 
 def shortest_display(rows, gaps):
@@ -271,6 +290,8 @@ def maps(run):
     candidates = ((None, False),)
     if isinstance(scenario, str) and isinstance(variant, str):
         candidates += ((f"maps/{scenario}/{variant}/", True),)
+    if run.record.get("paper_section") and isinstance(scenario, str):
+        candidates += ((f"maps/{scenario}/", True),)
     candidates += (("", True),)
     for prefix, batch in candidates:
         names = ("scene/map.yaml", "map.yaml") if not prefix else (prefix + "map.yaml",)
@@ -294,6 +315,9 @@ def within_map(directory, image):
     return within(directory, image) or within(directory, image + ".gz")
 
 
+MAX_MAP_CELLS = 40_000_000
+
+
 def pgm_data(data):
     pos = 0
 
@@ -314,7 +338,7 @@ def pgm_data(data):
         return data[begin:pos]
 
     magic, width, height, scale = take(), int(take()), int(take()), int(take())
-    if not 0 < width * height <= 16_000_000 or width < 1 or height < 1 or not 0 < scale <= 255:
+    if not 0 < width * height <= MAX_MAP_CELLS or width < 1 or height < 1 or not 0 < scale <= 255:
         raise ValueError("不支持的 PGM 尺寸")
     if magic == b"P2":
         values = bytes(int(take()) for _ in range(width * height))
@@ -332,7 +356,7 @@ def pgm_data(data):
 @lru_cache(maxsize=8)
 def map_image(path, mtime, occupied, free, negate):
     del mtime  # file revision is part of the cache key
-    width, height, scale, grayscale = pgm_data(packed(Path(path), 20 * 1024 * 1024))
+    width, height, scale, grayscale = pgm_data(packed(Path(path), MAX_MAP_CELLS + 1024 * 1024))
 
     def chunk(name, data):
         return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
@@ -345,11 +369,14 @@ def map_image(path, mtime, occupied, free, negate):
             return bytes((242, 245, 244))
         return bytes((177, 190, 192))
 
-    palette = [tint(i) for i in range(256)]
-    rgb = [b"\0" + b"".join(palette[v] for v in grayscale[begin:begin+width])
-           for begin in range(0, len(grayscale), width)]
-    return width, height, (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
-                           + chunk(b"IDAT", zlib.compress(b"".join(rgb))) + chunk(b"IEND", b""))
+    palette = b"".join(tint(i) for i in range(256))
+    stride = width + 1
+    scanlines = bytearray(stride * height)
+    for row in range(height):
+        scanlines[row * stride + 1:(row + 1) * stride] = grayscale[row * width:(row + 1) * width]
+    return width, height, (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 3, 0, 0, 0))
+                           + chunk(b"PLTE", palette)
+                           + chunk(b"IDAT", zlib.compress(scanlines)) + chunk(b"IEND", b""))
 
 
 def map_payload(run):
@@ -425,7 +452,8 @@ def run_detail(run, *, full=True):
     warnings = list(run.warnings)
     model, plan_rows, request, plan_path = plan(run, warnings, with_frames=full)
     scene, scene_path = scene_data(run, warnings)
-    released, executed, time_path = trace(run, warnings) if run.record["kind"] == "closed_loop" else (None, None, None)
+    events, time_path = trace(run, warnings) if run.record["kind"] == "closed_loop" else ([], None)
+    released, executed = transport_clock(events)
     if released is None and run.record["task"] != "double" and run.record["kind"] == "closed_loop":
         released, executed = recorded_completion_clock(run.raw)
     row = dict(run.record)
@@ -442,6 +470,13 @@ def run_detail(run, *, full=True):
     if metrics["prepare_s"] is None and model:
         metrics["prepare_s"] = sum(p["duration"] for p in model["phases"] if p["kind"] == "prepare")
     row["metrics"], row["warnings"] = metrics, warnings
+    assembly, assembly_path = archived_assembly(run, warnings) if row["task"] in ("multi", "formation") else ({}, None)
+    if model:
+        row["vehicle_count"] = len(model["ids"])
+    elif assembly.get("tracks"):
+        row["vehicle_count"] = len(assembly["tracks"])
+    row["evaluation"] = dict(assembly=assembly_evaluation(run, assembly, events),
+                             transport=transport_evaluation(run, metrics, model, request, scene, events))
     limits = first(request.get("limits"), run.config.get("planner_overrides"),
                    run.raw.get("limits"), run.manifest.get("limits"))
     geometry_request = (dict(vehicles=request["vehicles"], cargo=request.get("cargo"),
@@ -470,8 +505,39 @@ def run_detail(run, *, full=True):
                                       ("geometry", "limits", "speed_profile", "budget_s")})
             row["conditions"].update(request_settings=settings,
                                      metric_basis="blade/gazebo_tracking" if row["kind"] == "closed_loop" else "blade/plan")
+        else:
+            row["conditions"].update(
+                limits=dict(native=limits, blade=run.manifest.get("limits")) if limits else None,
+                budget_s=number(mapping(run.manifest.get("native_solver")).get("budget_s")),
+                metric_basis="blade/gazebo_tracking" if row["kind"] == "closed_loop" else "blade/plan",
+                request_settings=dict(map_yaml_sha256=run.manifest.get("map_yaml_sha256"),
+                                      requested_real_time_factor=run.raw.get("requested_real_time_factor"),
+                                      plant_sha256=run.raw.get("plant_sha256")))
+    elif row["evaluation"]["assembly"]["applicable"]:
+        assembly_limits = mapping(run.config.get("assembly_planner_overrides"))
+        any_track = mapping(next(iter(mapping(assembly.get("tracks")).values()), {}))
+        chassis = mapping(any_track.get("request")).get("vehicles")
+        starts = scene.get("assembly_starts")
+        row["assembly_conditions"] = dict(
+            kind=row["kind"], scenario=row["conditions"]["scenario"], map_sha256=row["map_sha256"],
+            start=starts, goal=vector(first(run.config.get("start"), run.raw.get("start")), 3),
+            geometry=dict(cargo=scene.get("cargo"), offsets=scene.get("formation_offsets_m"), chassis=chassis)
+            if starts and scene.get("cargo") and chassis else None,
+            limits=assembly_limits or None, speed_profile=row["speed_profile"],
+            budget_s=number(assembly_limits.get("solve_budget_s")), metric_basis="assembly/vehicle_centers",
+            request_settings=dict(dock_assignment=run.config.get("dock_assignment"),
+                                  coordination=run.config.get("coordination"), plant=run.config.get("plant_overrides"),
+                                  controller=run.config.get("controller_limit_overrides"),
+                                  joint_gui=row.get("joint_gui")))
     if not full:
         return row
+    if run.config.get("assembly_only") and assembly:
+        row["assembly_reference"] = vector(assembly.get("reference"), 3)
+        row["assembly_models"] = [
+            dict(id=str(car), delay=track.get("delay_s", 0.), model=track_model)
+            for car, track in mapping(assembly.get("tracks")).items()
+            if (track_model := phase_model(track)) is not None
+        ]
     actual, motion_path = motion(run, warnings) if run.record["kind"] == "closed_loop" else ([], None)
     period, gaps = temporal_info(actual)
     if gaps:
@@ -483,14 +549,14 @@ def run_detail(run, *, full=True):
         warnings.append("归档地图损坏或格式不兼容")
     if map_meta is None:
         warnings.append("没有可用的归档地图")
-    cargo = mapping(scene.get("cargo"))
+    cargo = mapping(scene.get("cargo") or run.raw.get("cargo_geometry"))
     request_cargo = vector(request.get("cargo"), 4)
     if not cargo and request_cargo:
         cargo = dict(size_m=request_cargo[2:], offset_m=request_cargo[:2],
                      outline_xy_m=request.get("cargo_polygon"), source="规划包络")
     if not actual and run.record["kind"] == "closed_loop":
         warnings.append("未归档可用的闭环运动样本")
-    if not plan_rows and model is None:
+    if not plan_rows and model is None and not (run.config.get("assembly_only") and assembly):
         warnings.append("未归档可用的规划轨迹")
     if not cargo and row["task"] in ("multi", "double"):
         warnings.append("缺少归档货物轮廓")
@@ -502,7 +568,7 @@ def run_detail(run, *, full=True):
         facts[key] = source(run.file(*names))
     if facts["result"] is None:
         facts["result"] = source(run.file("summary.json", batch=True))
-    facts.update(plan=source(plan_path), motion=source(motion_path), timing=source(time_path),
+    facts.update(plan=source(plan_path), assembly=source(assembly_path), motion=source(motion_path), timing=source(time_path),
                  scene=source(scene_path), map=map_meta["source"] if map_meta else None)
     if row["task"] == "double":
         facts["joint_v3_certificate"] = source(run.file("joint_v3_certificate.json") or

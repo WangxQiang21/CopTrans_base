@@ -35,8 +35,10 @@ def solve_mtcg(request, options, budget):
         witness = output.get("witness") or {}
     except (OSError, subprocess.SubprocessError, ValueError, PackageNotFoundError) as error:
         return dict(status="mtcg_error", reason=str(error))
-    response = dict(witness, actual_backend="formation_mtcg_v5",
-                    reason=witness.get("reason", output.get("reason", output["status"])))
+    reason = output.get("reason") or ("MTCG_SECTION_DISCONNECTED" if output.get("connected") is False else output["status"])
+    response = dict(witness, actual_backend="formation_mtcg_v5", reason=witness.get("reason", reason))
+    if not witness:
+        response["search"] = {key: output[key] for key in ("earliest", "furthest", "connected", "rejections") if key in output}
     if response.get("plan"):
         response["audit"] = hybrid_call("certify", request, 18., plan=response["plan"], options=options)
     return response
@@ -44,10 +46,19 @@ def solve_mtcg(request, options, budget):
 
 def solve_transport(request, options, budget, version, *, ackermann_only=False):
     if version in ("v3", "v4"):
-        solver = os.environ.get("COPTRANS_BASELINE_SOLVER")
+        count = len(request["vehicles"])
+        slots = 4 if count == 4 else 3
+        solver = os.environ.get("COPTRANS_FOUR_SOLVER" if slots == 4 else "COPTRANS_BASELINE_SOLVER")
         if not solver:
             return dict(status="native_unavailable", reason="missing pinned transport solver")
-        result = hybrid_call("solve", request, budget, solver=solver, options=options)
+        if count > slots:
+            return dict(status="native_unavailable", reason="baseline supports up to four mounts")
+        legacy_request = dict(request)
+        for key in ("start", "goal"):
+            pose = request[key]
+            legacy_request[key] = dict(pose, heading=pose["heading"][:count] + [0.] * (slots - count),
+                                       constrain_heading=pose["constrain_heading"][:count] + [False] * (slots - count))
+        result = hybrid_call("solve", legacy_request, budget, solver=solver, options=options)
         result["actual_backend"] = {"v3": "formation_pps_v3", "v4": "formation_jmps_v4"}[version]
         return result
     if version == "v5" and not ackermann_only:

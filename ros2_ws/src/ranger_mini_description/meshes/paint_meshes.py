@@ -35,6 +35,7 @@ SHELL_COLORS = {
     "white": "0.94 0.96 0.99",
     "orange": "1.00 0.27 0.018",
     "blue": "0.055 0.24 0.75",
+    "green": "0.12 0.52 0.34",
 }
 # Diffuse RGB, intensity of specular reflection, and shininess.
 MATERIALS = {

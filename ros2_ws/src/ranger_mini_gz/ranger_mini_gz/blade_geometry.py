@@ -121,9 +121,14 @@ def load_pair(raw, sim, transport, resolution):
     poses = ("start", "goal", "key_pose", "second_bend") if "second_bend" in raw else ("start", "goal", "key_pose")
     experiment = {key: vector(raw[key], 3, key) for key in poses}
     experiment["ordered_gates"] = raw["road"].get("ordered_midpoint_gates", [])
+    # The manual workbench receives poses from RViz. These give it valid initial
+    # spawns without passing the legacy transport gates to the shared planner.
+    experiments = {task: dict(start=experiment["start"], goal=experiment["goal"], waypoints=[])
+                   for task in ("single", "formation")}
+    experiments["blade_pair"] = experiment
     scene = Scene(raw["name"], "default", size, primary,
                   map_resolution(size, raw["comparison_resolution"]), (.19, .20, .20),
-                  tuple(raw["camera"]["eye"]), tuple(raw["camera"]["target"]), (), {"blade_pair": experiment},
+                  tuple(raw["camera"]["eye"]), tuple(raw["camera"]["target"]), (), experiments,
                   transport.vehicle_size, transport.vehicle_ids, transport.offsets, transport.formation_id,
                   transport.cargo, None, initial_body_yaw_offsets=(0., 0.),
                   blade_site=make_site(raw, sim / "scenarios"), transport_task=replace(transport, map_resolution=primary))

@@ -1,7 +1,7 @@
 """Validate RViz map poses and apply them to the Gazebo models."""
 
 from itertools import combinations
-from math import cos, sin
+from math import cos, floor, sin
 
 from geometry_msgs.msg import Pose
 from visualization_msgs.msg import Marker, MarkerArray
@@ -14,22 +14,27 @@ from fwis_backends.multi_4wis.formation_collision import (
 from ranger_mini_gz.model_launch import SPAWN_HEIGHT
 from ranger_mini_gz.scene_generator import clearance_summary, model_footprints
 from ranger_mini_gz.scene_geometry import clearance, convex_distance, local_pose, normals, rectangle, transform
+from ranger_mini_gz.transport_task import collision_outline
 
 
 class FormationPlacement:
-    def __init__(self, scene, cells, margin):
+    def __init__(self, scene, cells, margin, *, staging_margin=None):
         from gz.transport13 import Node
 
         self.scene = scene
         self.margin = margin
+        self.exact_map = scene.frozen_key is not None or scene.blade_site is not None or scene.source_map is not None
+        self.staging_margin = margin if staging_margin is None else staging_margin
+        self.cells = cells
         self.transport = Node()
         self.service = f"/world/{scene.name}/set_pose_vector/blocking"
-        model = FormationModel([VehicleOffset(i, *offset) for i, offset in
-                                zip(scene.vehicle_ids, scene.offsets, strict=True)])
-        shapes = dict.fromkeys(scene.vehicle_ids, VehicleShape(*scene.vehicle_size[:2]))
-        cargo = CargoFootprint(*scene.cargo.size[:2], *scene.cargo.offset)
-        self.checker = FormationCollisionChecker(Grid(cells != 0, scene.resolution, 0., 0.),
-                                                  model, shapes, margin, cargo_footprint=cargo)
+        if not self.exact_map:
+            model = FormationModel([VehicleOffset(i, *offset) for i, offset in
+                                    zip(scene.vehicle_ids, scene.offsets, strict=True)])
+            shapes = dict.fromkeys(scene.vehicle_ids, VehicleShape(*scene.vehicle_size[:2]))
+            cargo = CargoFootprint(*scene.cargo.size[:2], *scene.cargo.offset)
+            self.checker = FormationCollisionChecker(Grid(cells != 0, scene.resolution, 0., 0.),
+                                                      model, shapes, margin, cargo_footprint=cargo)
 
     def vehicle_poses(self, reference):
         return {i: local_pose(reference, offset) for i, offset in
@@ -40,6 +45,12 @@ class FormationPlacement:
         for name, gap in gaps.items():
             if gap["distance_m"] <= 0.:
                 return f"{name} 与 {gap['obstacle']} 重叠"
+        if self.exact_map:
+            bodies = list(model_footprints(self.scene, "formation", reference))
+            if self.scene.cargo.outline and self.margin:
+                outline = collision_outline(self.scene.cargo, self.margin)
+                bodies[-1] = ("cargo", transform(outline, reference))
+            return self.occupied_footprint(bodies, self.margin) or self.pair_obstruction(bodies[:-1], self.margin)
         report = self.checker.static_check(FormationPose(*reference),
                                            dict.fromkeys(self.scene.vehicle_ids, reference[2]))
         if not report.success:
@@ -55,12 +66,50 @@ class FormationPlacement:
         if cargo is not None:
             bodies.append(next((name, body) for name, body in model_footprints(self.scene, "formation", cargo)
                                if name == "cargo"))
+        if self.exact_map:
+            return (self.occupied_footprint(bodies, self.staging_margin) or
+                    self.pair_obstruction(bodies, self.staging_margin))
         for name, polygon in bodies:
-            distance, obstacle = clearance(polygon, self.scene.obstacles, self.scene.size)
+            distance, obstacle = clearance(polygon, self.scene.obstacles, self.scene.size, self.scene.map_origin[:2])
             if distance <= self.margin:
                 return f"{name} 离 {obstacle} 太近"
+        return self.pair_obstruction(bodies, self.margin)
+
+    def occupied_footprint(self, bodies, vehicle_margin):
+        """Use the authored footprints against the same occupied cells as the planner."""
+        from shapely import Polygon, box, intersects
+
+        step = self.scene.resolution
+        ox, oy, _ = self.scene.map_origin
+        height, width = self.cells.shape
+        for name, vertices in bodies:
+            footprint = Polygon(vertices)
+            if vehicle_margin and name != "cargo":
+                footprint = footprint.buffer(vehicle_margin, join_style="mitre")
+            left, bottom, right, top = footprint.bounds
+            left, bottom, right, top = left - ox, bottom - oy, right - ox, top - oy
+            if left <= 0. or bottom <= 0. or right >= width * step or top >= height * step:
+                return f"{name} 越出地图边界"
+            x0, y0 = max(0, floor(left / step) - 1), max(0, floor(bottom / step) - 1)
+            x1, y1 = floor(right / step) + 1, floor(top / step) + 1
+            rows, columns = self.cells[y0:y1, x0:x1].nonzero()
+            xs, ys = columns + x0, rows + y0
+            blocked = box(ox + xs * step, oy + ys * step, ox + (xs + 1) * step, oy + (ys + 1) * step)
+            if intersects(footprint, blocked).any():
+                return f"{name} 与规划地图禁行区重叠"
+        return ""
+
+    def pair_obstruction(self, bodies, margin):
+        if self.exact_map:
+            from shapely import Polygon
+
+            polygons = [(name, Polygon(vertices)) for name, vertices in bodies]
+            for (name, a), (other, b) in combinations(polygons, 2):
+                if a.distance(b) <= margin:
+                    return f"{name} 与 {other} 间距不足"
+            return ""
         for (name, a), (other, b) in combinations(bodies, 2):
-            if convex_distance(a, b, normals(a), normals(b)) <= self.margin:
+            if convex_distance(a, b, normals(a), normals(b)) <= margin:
                 return f"{name} 与 {other} 间距不足"
         return ""
 
@@ -99,10 +148,11 @@ def endpoint_markers(start, goal, stamp):
     return MarkerArray(markers=markers)
 
 
-def workbench_markers(start, goal, vehicles, stamp):
+def workbench_markers(start, goal, vehicle_ids, vehicles, stamp):
     output = endpoint_markers(start, goal, stamp)
-    colors = ((.13, .63, .96), (1., .64, .18), (.70, .39, .94))
-    for index, color in enumerate(colors, 1):
+    colors = ((.13, .63, .96), (1., .64, .18), (.70, .39, .94), (.22, .74, .44))
+    for ordinal, index in enumerate(vehicle_ids):
+        color = colors[ordinal % len(colors)]
         value = vehicles.get(index)
         for kind in (Marker.ARROW, Marker.TEXT_VIEW_FACING):
             marker = Marker(ns="operator_vehicles", id=2*index + int(kind == Marker.ARROW), type=kind)

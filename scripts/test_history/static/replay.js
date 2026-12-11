@@ -177,8 +177,8 @@ function phaseAt(model, phase, time) {
 
 // Only the display is sampled. The reference model and archived measures remain separate.
 export function analyticPlan(model) {
-  const frames = [], changes = [];
-  let start = 0, previous = null;
+  const frames = [], changes = [], ackermannStops = [];
+  let start = 0, previous = null, lastAckermannGear = null;
   for (const phase of model.phases) {
     const steps = Math.max(1, Math.ceil(phase.duration/Math.max(.10, model.duration/10000)));
     const entry = phaseAt(model, phase, 0);
@@ -186,7 +186,14 @@ export function analyticPlan(model) {
       if (previous && previous !== phase.mode) {
         for (const id of model.ids) changes.push({t: start, vehicle: id, mode: phase.mode, pose: entry.poses[id]});
       }
+      if (model.ids.length === 1 && phase.mode === "A" && phase.gear[0] === lastAckermannGear) {
+        const id = model.ids[0];
+        ackermannStops.push({t:start, vehicle:id, pose:entry.poses[id]});
+      }
       previous = phase.mode;
+      lastAckermannGear = phase.mode === "A" ? phase.gear[0] : null;
+    } else if (phase.kind === "hold") {
+      lastAckermannGear = null;
     }
     for (let i = 0; i < steps; ++i) {
       const local = phase.duration*i/steps;
@@ -196,7 +203,7 @@ export function analyticPlan(model) {
   }
   const phase = model.phases.at(-1);
   frames.push({t: start, ...phaseAt(model, phase, phase.duration)});
-  return {frames, changes};
+  return {frames, changes, ackermannStops};
 }
 
 function firstAfter(frames, t) {
@@ -238,10 +245,33 @@ function archivedPlanChanges(rows) {
   return marks;
 }
 
+function assemblyPlan(tracks, reference) {
+  const timed = tracks.map(({id,delay,model})=>({id,delay,car:model.ids[0],...analyticPlan(model)}));
+  const end = Math.max(...timed.map(track=>track.delay+track.frames.at(-1).t));
+  const steps = Math.max(1,Math.min(10000,Math.ceil(end/.1)));
+  const frames = [], changes = [];
+  for(const track of timed)
+    changes.push(...track.changes.map(marker=>({...marker,t:track.delay+marker.t,vehicle:track.id})));
+  for(let step=0;step<=steps;step++) {
+    const t=end*step/steps, poses={}, modes={}, odom={};
+    for(const track of timed) {
+      const elapsed=t-track.delay, last=track.frames.at(-1).t;
+      const sample=sampleFrames(track.frames,clamp(elapsed,0,last));
+      poses[track.id]=sample.poses[track.car];
+      modes[track.id]=sample.modes[track.car];
+      odom[track.id]=elapsed<0 || elapsed>=last ? [0,0,0] : sample.odom[track.car];
+    }
+    frames.push({t,poses,modes,odom,cargo:reference});
+  }
+  return {frames,changes};
+}
+
 export function mountReplay(container, vehiclePanel, data, initialRate = 1) {
-  const native = data.plan_model ? analyticPlan(data.plan_model) : null;
+  const native = data.plan_model ? analyticPlan(data.plan_model) :
+                 data.assembly_models?.length ? assemblyPlan(data.assembly_models,data.assembly_reference) : null;
   const predicted = native?.frames ?? data.plan_frames;
   const planChanges = native?.changes ?? archivedPlanChanges(predicted);
+  const ackermannStops = native?.ackermannStops || [];
   const actual = data.actual_frames;
   const hasPlan = !!predicted.length, hasActual = !!actual.length;
   const both = hasPlan && hasActual;
@@ -325,7 +355,8 @@ export function mountReplay(container, vehiclePanel, data, initialRate = 1) {
   const header = el("div", "", "panel-heading");
   header.append(el("h2", "车辆运动回放"), el("p", map ? "归档地图 · 米" : "坐标视图"));
   const legend = el("div", "", "map-legend");
-  for (const [text,style] of [[hasPlan ? "规划轨迹" : "", "planned"],[hasActual ? "实测轨迹" : "", "measured"],["模式切换", "switch"]]) {
+  for (const [text,style] of [[hasPlan ? "规划轨迹" : "", "planned"],[hasActual ? "实测轨迹" : "", "measured"],
+                             ["模式切换", "switch"],[ackermannStops.length ? "计划同向 A→A 停车" : "", "a-stop"]]) {
     if (!text) continue;
     const chip = el("span", "", "legend-chip");
     chip.append(el("i","",style),text);
@@ -344,7 +375,7 @@ export function mountReplay(container, vehiclePanel, data, initialRate = 1) {
     toggle("实测", actualVisible, value => {actualVisible = value; draw();}, !hasActual),
     toggle("尾迹", tails, value => {tails = value; draw();}),
     toggle("编号", names, value => {names = value; draw();}),
-    toggle("切换点", switches, value => {switches = value; draw();}),
+    toggle(ackermannStops.length ? "切换与停车点" : "切换点", switches, value => {switches = value; draw();}),
     ...ids.map(id => toggle("车 " + id, true, value => {if (value) vehicles.add(id); else vehicles.delete(id); draw();}))
   );
   const controls = el("div", "", "player");
@@ -567,6 +598,14 @@ export function mountReplay(container, vehiclePanel, data, initialRate = 1) {
     }
     if (planVisible) switchMarks(planChanges, true);
     if (actualVisible) switchMarks(data.actual_switches,false);
+    if (planVisible && switches) {
+      for (const stop of ackermannStops) {
+        if (!stop.pose || !vehicles.has(stop.vehicle)) continue;
+        const [x,y] = pos(stop.pose);
+        ctx.beginPath(); ctx.arc(x,y,5,0,2*Math.PI);
+        ctx.lineWidth = 2; ctx.strokeStyle = "#813b69"; ctx.stroke();
+      }
+    }
     endpoint(data.conditions.start,"起点","#116356");
     endpoint(data.conditions.goal,"终点","#b04d2f");
     for (const [kind,visible] of [["plan",planVisible],["actual",actualVisible]]) {
@@ -580,7 +619,18 @@ export function mountReplay(container, vehiclePanel, data, initialRate = 1) {
     const span = Math.pow(10,Math.floor(Math.log10(85/scale)));
     ctx.fillStyle = "#2b4856"; ctx.fillRect(14,height-18,span*scale,2);
     ctx.font = "11px system-ui"; ctx.fillText(String(span)+" m",14,height-23);
-    output.textContent = (clock==="plan" && !aligned ? "计划 " : "仿真 ") + now.toFixed(2)+" s";
+    const status = [(clock==="plan" && !aligned ? "计划 " : "仿真 ") + now.toFixed(2)+" s"];
+    if (data.plan_model?.ids?.length === 1) {
+      const motion = scene.plan?.modes?.[active];
+      const phase = {prepare:"准备", hold:"保持", motion:"行驶"}[scene.plan?.kind];
+      if (motion && phase) status.push("计划 " + (phase==="行驶" ? motion : phase+" "+motion));
+      const mode = scene.actual?.modes?.[active], odom = scene.actual?.odom?.[active];
+      if (mode) status.push("实测 "+mode);
+      if (odom && finite(odom[0]) && finite(odom[1])) {
+        status.push("车速 "+Math.hypot(odom[0],odom[1]).toFixed(2)+" m/s");
+      }
+    }
+    output.textContent = status.join(" · ");
     slider.value = now;
     describe(scene);
   }

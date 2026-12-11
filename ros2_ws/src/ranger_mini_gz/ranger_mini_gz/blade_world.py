@@ -220,6 +220,18 @@ def buildings(site, bounds):
     return result, footprints
 
 
+def add_payload(payload, scene, directory):
+    blade = blade_mesh(scene.cargo.outline, scene.cargo.size[2])
+    blade.write(directory, "blade")
+    for collision in (False, True):
+        mesh_entity(payload, "rigid_blade", "assets/blade.obj", collision)
+    for index, offset in zip(scene.vehicle_ids, scene.offsets, strict=True):
+        mount = pose(*offset, z=-scene.cargo.mount_height / 2)
+        dims = (scene.cargo.mount_diameter / 2, scene.cargo.mount_height)
+        shape(payload, f"mount{index}", "cylinder", dims, mount, (.54, .56, .58))
+        shape(payload, f"mount{index}_collision", "cylinder", dims, mount)
+
+
 def add_pair(world, scene, directory, placement, plant=None, body_yaws=None):
     import xacro
     from ament_index_python.packages import get_package_share_directory
@@ -229,10 +241,7 @@ def add_pair(world, scene, directory, placement, plant=None, body_yaws=None):
     item(transport, "pose", pose(placement[0], placement[1], yaw=placement[2]))
     payload = item(transport, "link", name=scene.cargo.name)
     item(payload, "pose", pose(z=scene.cargo.bottom))
-    blade = blade_mesh(scene.cargo.outline, scene.cargo.size[2])
-    blade.write(directory, "blade")
-    for collision in (False, True):
-        mesh_entity(payload, "rigid_blade", "assets/blade.obj", collision)
+    add_payload(payload, scene, directory)
     if plant is not None:
         plugin = item(world, "plugin", filename="gz-sim-python-system-loader-system",
                       name="gz::sim::systems::PythonSystemLoader")
@@ -242,10 +251,6 @@ def add_pair(world, scene, directory, placement, plant=None, body_yaws=None):
     headings = (placement[2], placement[2]) if body_yaws is None else body_yaws
     for index, offset, color, heading in zip(scene.vehicle_ids, scene.offsets, ("white", "orange"),
                                               headings, strict=True):
-        mount = pose(*offset, z=-scene.cargo.mount_height/2)
-        dims = (scene.cargo.mount_diameter/2, scene.cargo.mount_height)
-        shape(payload, f"mount{index}", "cylinder", dims, mount, (.54, .56, .58))
-        shape(payload, f"mount{index}_collision", "cylinder", dims, mount)
         urdf = xacro.process_file(str(description / "urdf/ranger_mini.urdf.xacro"), mappings={
             "shell_color": color, "mesh_uri": "model://ranger_mini_description/meshes/painted"})
         with tempfile.NamedTemporaryFile(suffix=".urdf", mode="w") as temp:
@@ -266,7 +271,8 @@ def add_pair(world, scene, directory, placement, plant=None, body_yaws=None):
             world.append(robot)
 
 
-def write_blade_environment(world, scene, output, placement, plant=None, body_yaws=None):
+def write_blade_environment(world, scene, output, task, placement, plant=None, body_yaws=None,
+                            *, show_payload=True):
     site = scene.blade_site
     assets = output / "assets"
     assets.mkdir(exist_ok=True)
@@ -343,5 +349,11 @@ def write_blade_environment(world, scene, output, placement, plant=None, body_ya
         checks["street_blocks"].update(houses=len(footprints),
                                        footprint_area_m2=sg.union_all(footprints).area)
     install("roadside", verge)
-    add_pair(world, scene, assets, placement, plant, body_yaws)
+    if task == "blade_pair":
+        add_pair(world, scene, assets, placement, plant, body_yaws)
+    elif task == "formation":
+        x, y, yaw = placement
+        z = scene.cargo.bottom if show_payload else -20.
+        payload = static_link(world, scene.cargo.name, pose(x, y, z, yaw))
+        add_payload(payload, scene, assets)
     return checks

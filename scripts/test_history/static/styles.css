@@ -170,6 +170,7 @@ td .nowrap { white-space: nowrap; }
 .legend-chip i.planned { height: 0; border-bottom: 2px dashed #356baf; }
 .legend-chip i.measured { height: 0; border-bottom: 2px solid #24876f; }
 .legend-chip i.switch { height: 8px; width: 8px; background: #a34f17; transform: rotate(45deg); }
+.legend-chip i.a-stop { box-sizing: border-box; height: 10px; width: 10px; border: 2px solid #813b69; border-radius: 50%; background: transparent; }
 .player { display: grid; gap: 9px; padding: 12px 14px; }
 .player-top { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
 .player-top > span { padding: 0 4px; }
@@ -196,12 +197,24 @@ td .nowrap { white-space: nowrap; }
 .compare-controls { display: grid; gap: 9px; }
 .compare-tasks .button[aria-current="page"] { border-color: var(--accent); background: #e6f3ef; color: var(--accent-dark); }
 .compare-control { display: grid; grid-template-columns: minmax(0, 630px) auto; align-items: end; justify-content: start; gap: 8px; }
-.comparison-table { min-width: 1050px; }
-.paper-table { min-width: 1240px; }
-.paper-table td:nth-child(1) { white-space: nowrap; }
-.blade-comparison { min-width: 720px; }
-.blade-comparison td { font-variant-numeric: tabular-nums; }
-.blade-comparison td:first-child { overflow-wrap: anywhere; }
+.evaluation-table th, .evaluation-table td { padding: 9px 10px; }
+.evaluation-table td { white-space: nowrap; }
+.evaluation-table :is(td,th):first-child { position: sticky; left: 0; min-width: 147px; z-index: 1; }
+.evaluation-table td:first-child { background: var(--white); }
+.evaluation-table tr:hover td:first-child { background: #f4f9f9; }
+.evaluation-table td:last-child { white-space: normal; min-width: 85px; }
+.evaluation-table td:nth-child(2) > div + div { margin-top: 4px; }
+.evaluation-table th .meta { display: block; font-weight: 550; margin-top: 2px; }
+.evaluation-rates { padding: 0 17px 12px; color: var(--muted); font-size: .85rem; line-height: 1.65; }
+.evaluation-cars { margin-top: 4px; color: var(--muted); font-size: .8rem; }
+.evaluation-cars summary, .evaluation-summary summary { cursor: pointer; }
+.evaluation-cars div { margin-top: 5px; }
+.evaluation-summary { padding: 12px 17px; border-top: 1px solid var(--line); }
+.evaluation-summary .table-wrap, .evaluation-guide .charts { margin-top: 10px; }
+.evaluation-totals { min-width: 530px; font-variant-numeric: tabular-nums; }
+.evaluation-guide ul { padding-left: 1.4em; color: var(--muted); font-size: .875rem; line-height: 1.7; }
+.evaluation-guide p { font-size: .875rem; color: var(--muted); }
+.details-panel .charts { margin-top: 12px; }
 .paper-replay-layout { display: grid; grid-template-columns: minmax(0, 2fr) minmax(265px, 1fr); gap: 14px; align-items: start; }
 .paper-replay-layout .map-box { height: clamp(280px, 53vh, 670px); }
 .replay-metrics.metrics-grid { grid-template-columns: repeat(3, minmax(0,1fr)); padding-top: 0; }
@@ -215,7 +228,6 @@ td .nowrap { white-space: nowrap; }
 .route-tile .meta { font-variant-numeric: tabular-nums; }
 .comparison-reason { min-width: 215px; white-space: normal; color: #743c1d; }
 .cond-ok { color: var(--accent-dark); font-weight: 650; }
-.comparison-overview { min-width: 530px; }
 td .delta-improved { color: #0b5943; font-weight: 650; }
 td .delta-regressed { color: #982b26; font-weight: 650; }
 @media (max-width: 1080px) {

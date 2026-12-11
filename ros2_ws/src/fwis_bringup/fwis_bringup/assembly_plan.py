@@ -240,9 +240,9 @@ def _schedule(tracks, shape, time_limit=float("inf"), *, executable=None):
                 motion_extensions_s=extensions), reply["rejected"]
 
 
-def _boundary(pose):
-    return dict(reference=pose, heading=[pose[2], 0., 0.], constrain_reference_yaw=True,
-                constrain_heading=[True, False, False])
+def _boundary(pose, constrain_yaw=True):
+    return dict(reference=pose, heading=[pose[2]], constrain_reference_yaw=constrain_yaw,
+                constrain_heading=[constrain_yaw])
 
 
 def plan_assembly(scene, grid, cargo_pose, *, fixed=None, starts=None, profile="standard",
@@ -252,13 +252,14 @@ def plan_assembly(scene, grid, cargo_pose, *, fixed=None, starts=None, profile="
     ids = scene.vehicle_ids
     if starts is None:
         starts = dict(zip(ids, scene.assembly_starts))
-    if tuple(sorted(starts)) != ids or len(scene.offsets) != len(ids) or len(ids) != 3:
-        raise ValueError("assembly requires start poses and offsets for the three scene vehicles")
+    count = len(ids)
+    if set(starts) != set(ids) or len(scene.offsets) != count or count < 2:
+        raise ValueError("assembly requires one start pose and offset per scene vehicle")
     if any(len(pose) != 3 or not all(isfinite(v) for v in pose) for pose in (*starts.values(), cargo_pose)):
         raise ValueError("invalid assembly pose")
-    if fixed is not None and (tuple(sorted(fixed)) != ids or sorted(fixed.values()) != [1, 2, 3]):
+    if fixed is not None and (set(fixed) != set(ids) or sorted(fixed.values()) != list(range(1, count + 1))):
         raise ValueError("specified mounts must assign each vehicle to a different dock")
-    if strategy not in ("full", "lazy"):
+    if strategy not in ("full", "lazy", "hungarian", "spatial_st"):
         raise ValueError("unknown assembly strategy")
     reference = local_pose(cargo_pose, tuple(-value for value in scene.cargo.offset))
     docks = [local_pose(reference, offset) for offset in scene.offsets]
@@ -275,27 +276,30 @@ def plan_assembly(scene, grid, cargo_pose, *, fixed=None, starts=None, profile="
             limits["speed"] = speed
         budget = overrides.get("solve_budget_s", budget)
         duration_cap = overrides.get("task_duration_cap_s", duration_cap)
-    if (not isfinite(margin) or margin < 0 or
+    pair_margin = (overrides or {}).get("vehicle", {}).get("assembly_pair_margin", .08)
+    if (not isfinite(margin) or margin < 0 or not isfinite(pair_margin) or pair_margin < 0 or
             any(not isfinite(v) or v <= 0 for v in (budget, duration_cap, limits["speed"]))):
         raise ValueError("invalid assembly speed, margin, or budget")
     length, width = scene.vehicle_size[:2]
     base_request = dict(grid=encode_grid(grid), limits=limits, allow_reverse=True, task_duration_cap=duration_cap,
                         vehicles=[(0., 0., length + 2 * margin, width + 2 * margin)], cargo=None)
     start_poses = [starts[i] for i in ids]
-    request = dict(base_request, start=_boundary(start_poses[0]), goal=_boundary(docks[0]))
+    constrain_yaw = not (overrides or {}).get("free_dock_heading", False)
+    request = dict(base_request, start=_boundary(start_poses[0]), goal=_boundary(docks[0], constrain_yaw))
     # The outer deadline covers successive batches, reserves and coordination.
     # Each individual path search retains the configured solve budget.
-    search_budget = min(3600., 16. * budget + 20.)
+    search_budget = min(3600., max(16, count * count) * budget + 20.)
     result = native_call(executable, "assembly_search", request, search_budget, strategy=strategy,
+                         assembly_approach=(overrides or {}).get("assembly_approach", False),
                          vehicle_ids=ids, starts=start_poses, docks=docks,
                          fixed=[fixed[i] for i in ids] if fixed is not None else None,
-                         shape=(length + 2 * max(margin, .08), width + 2 * max(margin, .08)),
+                         shape=(length + 2 * max(margin, .08, pair_margin), width + 2 * max(margin, .08, pair_margin)),
                          chassis_length_m=length, solve_budget_s=budget)
     result["reference"] = reference
     result["native_search_wall_s"] = result.get("wall_s")
     if result.get("status") == "passed":
         checks = result["pair_checks"]
-        if len(checks) != 3 or not all(check["passed"] for check in checks):
+        if len(checks) != count * (count - 1) // 2 or not all(check["passed"] for check in checks):
             raise RuntimeError("native assembly search lacks a complete pair certificate")
         for key in ("assignment", "tracks", "delays", "motion_extensions_s"):
             result[key] = {int(i): value for i, value in result[key].items()}
@@ -303,11 +307,13 @@ def plan_assembly(scene, grid, cargo_pose, *, fixed=None, starts=None, profile="
             cost = result["assignment_cost"]
             if key in cost:
                 cost[key] = {int(i): value for i, value in cost[key].items()}
-        result["docks"] = {i: docks[slot - 1] for i, slot in result["assignment"].items()}
+        result["docks"] = {i: (*docks[slot - 1][:2], result["tracks"][i]["goal"][2])
+                           for i, slot in result["assignment"].items()}
         result["offsets"] = {i: scene.offsets[slot - 1] for i, slot in result["assignment"].items()}
         for i, track in result["tracks"].items():
             # Archive the certified route against the authoritative map. Any
             # extra reservations are search-only constraints.
-            track["request"] = dict(base_request, start=_boundary(starts[i]), goal=_boundary(result["docks"][i]))
+            track["request"] = dict(base_request, start=_boundary(starts[i]),
+                                    goal=_boundary(docks[result["assignment"][i] - 1], constrain_yaw))
     result["wall_s"] = monotonic() - started
     return result

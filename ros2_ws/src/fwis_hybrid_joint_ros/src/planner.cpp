@@ -1,4 +1,5 @@
 #include "fwis_hybrid_joint_ros/inputs.hpp"
+#include "fwis_hybrid_joint/assembly_geometry.hpp"
 #include "cargo_footprint_trace.hpp"
 #include <nav_msgs/msg/path.hpp>
 #include <std_msgs/msg/u_int32.hpp>
@@ -12,7 +13,8 @@ class Planner final : public Inputs
 {
 public:
   Planner()
-  : Inputs("hybrid_joint_planner"), operator_confirmation(declare_parameter("operator_confirmation", false))
+  : Inputs("hybrid_joint_planner"), operator_confirmation(declare_parameter("operator_confirmation", false)),
+    assembly_approach(declare_parameter("assembly_approach", false))
   {
     output = create_publisher<Envelope>(model_topic(), durable());
     if (operator_confirmation) {
@@ -72,6 +74,7 @@ private:
   struct Work {Context context;Specs specs;};
   struct Preview {Work request;hj::Plan plan;};
   const bool operator_confirmation;
+  const bool assembly_approach;
   const std::string version = [] {
     const auto value = std::getenv("COPTRANS_TEST_VERSION");
     return value ? std::string(value) : std::string();
@@ -380,6 +383,7 @@ private:
         hj::SolveOptions options;
         options.reference_seed = settings.reference_seed;
         options.reference_seed_yaw = settings.reference_seed_yaw;
+        options.single_passage = !settings.multi && !assembly_approach;
         if (!context.gates.empty()) {
           options.accept_route = [&context](const hj::Plan & plan, hj::Clock::time_point until,
               const hj::Cancel & cancelled) {
@@ -392,6 +396,9 @@ private:
           }
           return solve_transport_process(context, deadline, [this] {return cancel.load();},
             options, baseline_solver);
+        }
+        if (!settings.multi && assembly_approach) {
+          return hj::solve_assembly_approach(context.request, deadline, [this] {return cancel.load();}, options);
         }
         return hj::solve(context.request, deadline, [this] {return cancel.load();}, options);
       });

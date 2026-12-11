@@ -230,7 +230,7 @@ struct PreparedPlan
   Preflight different_mode;
   std::string model_sha256;
   std::function<Reference(double)> model_sample;
-  bool transport_formation{};
+  std::vector<uint32_t> vehicle_ids;
   const Preflight & checked(Mode initial_mode) const noexcept;
 };
 

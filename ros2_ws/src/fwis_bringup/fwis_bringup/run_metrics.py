@@ -6,7 +6,7 @@ from math import degrees, dist, hypot, sqrt
 
 from fwis_control.model import wrap
 from ranger_mini_gz.scene_generator import model_footprints
-from ranger_mini_gz.scene_geometry import clearance, convex_distance, local_pose, normals
+from ranger_mini_gz.scene_geometry import clearance, convex_distance, local_pose, normals, rectangle, transform
 
 from .formation_route import fit_reference
 
@@ -19,7 +19,56 @@ class RunMetrics:
         self.motion_log_period = motion_log_period
         self.last_logged_stamp = -float("inf")
         self.next_motion_stamp = None
+        self.environment_domain = None
+        if scene.frozen_key or scene.blade_site is not None or scene.source_map is not None:
+            from shapely import Polygon, STRtree, box
+
+            obstacles = [o for o in scene.obstacles if o.map_obstacle]
+            self.environment_obstacles = STRtree([Polygon(o.footprint) for o in obstacles])
+            self.obstacle_names = [o.name for o in obstacles]
+            if scene.blade_site is not None:
+                self.environment_domain, self.domain_name = scene.blade_site.road, "road_boundary"
+            elif scene.allowed_domain is not None:
+                self.environment_domain, self.domain_name = scene.allowed_domain, "frozen_domain"
+            else:
+                ox, oy, _ = scene.map_origin
+                w, h = scene.size
+                self.environment_domain, self.domain_name = box(ox, oy, ox + w, oy + h), "map_bounds"
+            self.environment_boundary = self.environment_domain.boundary
+            self.chassis = rectangle(*scene.vehicle_size[:2])
         self.reset()
+
+    def environment_gap(self, footprint):
+        from shapely import Polygon
+
+        body = Polygon(footprint)
+        if not self.environment_domain.covers(body):
+            return 0., self.domain_name
+        border = self.environment_boundary.distance(body)
+        index = self.environment_obstacles.nearest(body)
+        if index is not None:
+            distance = body.distance(self.environment_obstacles.geometries[index])
+            if distance < border:
+                return distance, self.obstacle_names[index]
+        return border, self.domain_name
+
+    def environment_contact(self, poses, assembled):
+        from shapely import Polygon
+
+        boxes = {i: transform(self.chassis, pose) for i, pose in poses.items()}
+        footprints = [(f"robot{i}", body) for i, body in boxes.items()]
+        if assembled:
+            positions = [poses[i] for i in self.scene.vehicle_ids]
+            reference = fit_reference(self.scene.offsets, positions)
+            footprints = list(model_footprints(self.scene, self.task, reference, positions))
+        for name, body in footprints:
+            gap, obstacle = self.environment_gap(body)
+            if gap <= 1e-9:
+                return f"{name}/{obstacle}"
+        for a, b in combinations(boxes, 2):
+            if Polygon(boxes[a]).intersects(Polygon(boxes[b])):
+                return f"robot{a}/robot{b}"
+        return None
 
     def reset(self):
         """Start a fresh measurement round while keeping the same telemetry log."""
@@ -52,7 +101,8 @@ class RunMetrics:
                "cargo_reference": reference if self.formation else None, "clearance": {}}
         footprints = list(model_footprints(self.scene, self.task, reference, positions))
         for name, body in footprints:
-            distance, obstacle = clearance(body, self.scene.obstacles, self.scene.size)
+            distance, obstacle = (self.environment_gap(body) if self.environment_domain is not None else
+                                  clearance(body, self.scene.obstacles, self.scene.size))
             row["clearance"][name] = distance
             if name not in self.minimum_clearance or distance < self.minimum_clearance[name]["m"]:
                 self.minimum_clearance[name] = {"m": distance, "obstacle": obstacle, "stamp_s": stamp}

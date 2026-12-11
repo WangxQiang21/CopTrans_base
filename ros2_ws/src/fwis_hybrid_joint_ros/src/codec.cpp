@@ -14,6 +14,7 @@ namespace
 {
 using J = Json::Value;
 using LimitMember = double hj::Limits::*;
+constexpr size_t legacy_vehicle_slots = 3;
 const std::pair<const char *, LimitMember> limit_fields[] = {
   {"radius", &hj::Limits::radius}, {"speed", &hj::Limits::speed}, {"acceleration", &hj::Limits::acceleration},
   {"jerk", &hj::Limits::jerk}, {"lateral_acceleration", &hj::Limits::lateral_acceleration},
@@ -34,66 +35,86 @@ void require(bool condition, const char * reason)
     throw std::invalid_argument(reason);
   }
 }
-template<class V> J array(const V & data)
+template<class V> J array(const V & data, size_t count)
 {
   J a(Json::arrayValue);
-  for (auto v:data) {
-    a.append(v);
+  for (size_t i = 0; i < count; ++i) {
+    a.append(data[i]);
   }
   return a;
+}
+template<class V> J array(const V & data)
+{
+  return array(data, data.size());
 }
 double number(const J & j)
 {
   require(j.isNumeric() && std::isfinite(j.asDouble()), "invalid numeric model field");
   return j.asDouble();
 }
+template<class T> T scalar(const J & j)
+{
+  if constexpr (std::is_same_v<T, bool>) {
+    require(j.isBool(), "invalid boolean");
+    return j.asBool();
+  } else if constexpr (std::is_same_v<T, int>) {
+    require(j.isInt(), "invalid integer");
+    return j.asInt();
+  } else {
+    return number(j);
+  }
+}
 template<class T, size_t N> std::array<T, N> fixed(const J & j)
 {
   require(j.isArray() && j.size() == N, "invalid vector length");
   std::array<T, N> a{};
-  for (unsigned i = 0; i < N; ++i) {
-    if constexpr (std::is_same_v<T, bool>) {
-      require(j[i].isBool(), "invalid boolean");
-      a[i] = j[i].asBool();
-    } else if constexpr (std::is_same_v<T, int>) {
-      require(j[i].isInt(), "invalid integer");
-      a[i] = j[i].asInt();
-    } else {
-      a[i] = number(j[i]);
-    }
+  for (Json::ArrayIndex i = 0; i < N; ++i) {
+    a[i] = scalar<T>(j[i]);
   }
   return a;
 }
-J boundary(const hj::Boundary & b)
+template<class T, size_t N>
+std::array<T, N> body_fields(const J & j, size_t vehicles, std::array<T, N> fields)
+{
+  require(j.isArray() && vehicles <= N &&
+    (j.size() == vehicles || (vehicles < legacy_vehicle_slots && j.size() == legacy_vehicle_slots)),
+    "invalid vehicle field length");
+  for (Json::ArrayIndex i = 0; i < j.size(); ++i) {
+    const auto value = scalar<T>(j[i]);
+    if (i < vehicles) {fields[i] = value;}
+  }
+  return fields;
+}
+J boundary(const hj::Boundary & b, size_t vehicles)
 {
   J j;
   j["reference"] = array(std::array<double, 3>{b.reference.x, b.reference.y, b.reference.yaw});
-  j["heading"] = array(b.heading);
+  j["heading"] = array(b.heading, vehicles);
   j["reference_yaw_constrained"] = b.constrain_reference_yaw;
-  j["headings_constrained"] = array(b.constrain_heading);
+  j["headings_constrained"] = array(b.constrain_heading, vehicles);
   return j;
 }
-hj::Boundary decode_boundary(const J & j)
+hj::Boundary decode_boundary(const J & j, size_t vehicles)
 {
   hj::Boundary b;
   auto p = fixed<double, 3>(j["reference"]);
   b.reference = {p[0], p[1], p[2]};
-  b.heading = fixed<double, 3>(j["heading"]);
+  b.heading = body_fields(j["heading"], vehicles, b.heading);
   require(j["reference_yaw_constrained"].isBool(), "invalid yaw constraint");
   b.constrain_reference_yaw = j["reference_yaw_constrained"].asBool();
-  b.constrain_heading = fixed<bool, 3>(j["headings_constrained"]);
+  b.constrain_heading = body_fields(j["headings_constrained"], vehicles, b.constrain_heading);
   return b;
 }
-J phase(const hj::Phase & p)
+J phase(const hj::Phase & p, size_t vehicles)
 {
   J j;
   j["kind"] = int(p.kind);
   j["mode"] = int(p.mode);
   j["duration"] = p.duration;
   j["cruise_ramp_fraction"] = p.cruise_ramp_fraction;
-  j["gear"] = array(p.gear);
-  j["heading0"] = array(p.heading0);
-  j["heading1"] = array(p.heading1);
+  j["gear"] = array(p.gear, vehicles);
+  j["heading0"] = array(p.heading0, vehicles);
+  j["heading1"] = array(p.heading1, vehicles);
   j["pieces"] = J(Json::arrayValue);
   for (const auto & piece:p.pieces) {
     J s;
@@ -112,9 +133,11 @@ hj::Phase decode_phase(const J & j, size_t vehicles, unsigned clock_version)
   }
   p.kind = hj::Kind(j["kind"].asInt());
   p.mode = hj::Mode(j["mode"].asInt());
-  p.gear = fixed<int, 3>(j["gear"]);
-  for (size_t i = 0; i < p.gear.size(); ++i) {
-    require(p.gear[i] == 1 || p.gear[i] == -1 || (i >= vehicles && p.gear[i] == 0), "invalid gear");
+  const auto & gears = j["gear"];
+  p.gear = body_fields(gears, vehicles, p.gear);
+  for (Json::ArrayIndex i = 0; i < gears.size(); ++i) {
+    const auto gear = gears[i].asInt();
+    require(gear == 1 || gear == -1 || (i >= vehicles && gear == 0), "invalid gear");
   }
   p.cruise_ramp_fraction = j.isMember("cruise_ramp_fraction") ? number(j["cruise_ramp_fraction"]) : 0.;
   require(p.cruise_ramp_fraction == 0. ||
@@ -124,8 +147,8 @@ hj::Phase decode_phase(const J & j, size_t vehicles, unsigned clock_version)
     "unsupported phase clock");
   p.duration = number(j["duration"]);
   require(p.duration > 0. && p.duration <= 86400., "invalid phase time");
-  p.heading0 = fixed<double, 3>(j["heading0"]);
-  p.heading1 = fixed<double, 3>(j["heading1"]);
+  p.heading0 = body_fields(j["heading0"], vehicles, p.heading0);
+  p.heading1 = body_fields(j["heading1"], vehicles, p.heading1);
   const auto & pieces = j["pieces"];
   require(pieces.isArray() && pieces.size() > 0 && pieces.size() <= 1024, "invalid phase mesh");
   for (const auto & s:pieces) {
@@ -176,6 +199,8 @@ J contract(const Context & c)
 {
   const auto & r = c.request;
   require(bool(r.grid) && !r.grid->hash().empty(), "missing map identity");
+  require(!c.ids.empty() && c.ids.size() == r.vehicles.size() && c.ids.size() <= hj::max_vehicle_count,
+    "invalid vehicles");
   J j;
   j["grid"] = r.grid->hash();
   j["occupancy"] = "nonzero_or_outside_occupied";
@@ -199,8 +224,8 @@ J contract(const Context & c)
     gates = J(Json::arrayValue);
     for (const auto & gate : c.gates) {gates.append(array(gate));}
   }
-  j["start"] = boundary(r.start);
-  j["goal"] = boundary(r.goal);
+  j["start"] = boundary(r.start, c.ids.size());
+  j["goal"] = boundary(r.goal, c.ids.size());
   j["allow_reverse"] = r.allow_reverse;
   if (r.align_terminal_chassis) {j["align_terminal_chassis"] = true;}
   j["task_duration_cap"] = r.task_duration_cap;
@@ -235,7 +260,7 @@ Envelope encode(const Context & c, const hj::Plan & p, int64_t epoch, int64_t pu
   j["publication_steady_ns"] = Json::Int64(publication_steady_ns);
   j["phases"] = J(Json::arrayValue);
   for (const auto & v:p.phases) {
-    j["phases"].append(phase(v));
+    j["phases"].append(phase(v, c.ids.size()));
   }
   Envelope m;
   m.header.frame_id = "map";
@@ -272,9 +297,6 @@ Decoded decode(const Envelope & m, std::shared_ptr<const hj::GridSnapshot> grid,
     grid && v["grid"] == grid->hash() && v["occupancy"] == "nonzero_or_outside_occupied" &&
     v["id"].isUInt() && v["id"].asUInt() == m.plan_id && v["formation_id"] == m.formation_id,
     "request identity mismatch");
-  if (expected) {
-    require(json(v) == json(contract(*expected)), "local request contract mismatch");
-  }
   Decoded out;
   require(
     j["publication_steady_ns"].isInt64() && j["publication_steady_ns"].asInt64() >= 0 &&
@@ -288,7 +310,7 @@ Decoded decode(const Envelope & m, std::shared_ptr<const hj::GridSnapshot> grid,
   r.grid = std::move(grid);
   require(
     v["vehicle_ids"].isArray() && !v["vehicle_ids"].empty() &&
-    v["vehicle_ids"].size() <= hj::Headings{}.size() &&
+    v["vehicle_ids"].size() <= hj::max_vehicle_count &&
     v["vehicles"].isArray() && v["vehicles"].size() == v["vehicle_ids"].size(), "invalid vehicles");
   const bool coupled = v["vehicle_ids"].size() > 1;
   for (unsigned i = 0; i < v["vehicle_ids"].size(); ++i) {
@@ -324,8 +346,18 @@ Decoded decode(const Envelope & m, std::shared_ptr<const hj::GridSnapshot> grid,
       c.gates.push_back(gate);
     }
   }
-  r.start = decode_boundary(v["start"]);
-  r.goal = decode_boundary(v["goal"]);
+  const auto count = v["vehicle_ids"].size();
+  r.start = decode_boundary(v["start"], count);
+  r.goal = decode_boundary(v["goal"], count);
+  if (expected) {
+    // Older envelopes reserved three slots even for a one- or two-car request.
+    auto normalized = v;
+    for (auto endpoint : {"start", "goal"}) {
+      normalized[endpoint]["heading"].resize(count);
+      normalized[endpoint]["headings_constrained"].resize(count);
+    }
+    require(json(normalized) == json(contract(*expected)), "local request contract mismatch");
+  }
   require(v["allow_reverse"].isBool(), "invalid reverse flag");
   r.allow_reverse = v["allow_reverse"].asBool();
   if (v.isMember("align_terminal_chassis")) {

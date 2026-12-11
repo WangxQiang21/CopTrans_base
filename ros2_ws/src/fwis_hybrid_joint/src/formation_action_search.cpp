@@ -487,7 +487,7 @@ void smooth_join(Quintic& left,Quintic& right);
 bool same_boundary(const ActionLabel& a,const ActionLabel& b,std::size_t n) {
   const auto& p=a.edge.move;
   const auto& q=b.edge.move;
-  if(a.gate!=b.gate||p.mode!=q.mode||p.gear!=q.gear||a.edge.pivot!=b.edge.pivot)return false;
+  if(a.gate!=b.gate||p.mode!=q.mode||!same_vehicle_values(p.gear,q.gear,n)||a.edge.pivot!=b.edge.pivot)return false;
   for(std::size_t i=0;i<n;++i){
     const auto& x=a.endpoint.bodies[i];
     const auto& y=b.endpoint.bodies[i];
@@ -662,7 +662,8 @@ void MotionSearch::add(std::size_t parent,int cell,Pose2d to,bool pivot,Mode mod
   }
   ActionLabel proposal{cell,parent,end,std::move(edge),start,0.,0.};
   auto& draft=proposal.edge;
-  draft.joined=drive && from.edge.drive && !draft.spin && draft.move.gear==from.edge.move.gear;
+  const bool same_gear=same_vehicle_values(draft.move.gear,from.edge.move.gear,count);
+  draft.joined=drive && from.edge.drive && !draft.spin && same_gear;
   proposal.gate=advance_route(r_.ordered_reference_gates,from.gate,draft.move,run_.end,run_.cancel);
   if(cell==-1 && proposal.gate<r_.ordered_reference_gates.size())return;
   // Charge a mode change separately from its measured preparation time.
@@ -675,7 +676,7 @@ void MotionSearch::add(std::size_t parent,int cell,Pose2d to,bool pivot,Mode mod
 
   if(parent && !draft.spin && !draft.curved && !from.edge.curved &&
      from.edge.pivot==pivot && from.edge.move.mode==mode &&
-     from.edge.move.gear==draft.move.gear && !from.edge.move.pieces.empty()){
+     same_gear && !from.edge.move.pieces.empty()){
     const auto b=from.block_start;
     if(pivot){
       draft.continuous=(start.yaw-b.yaw)*(to.yaw-start.yaw)>0.;

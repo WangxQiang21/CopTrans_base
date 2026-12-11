@@ -17,12 +17,10 @@ defaults:
   planners:
     single: hybrid_joint
     multi: hybrid_joint
-  interactive_scene_variants:
-    factory_indoor_01: cts_assembly
   controller: nonlinear_feedback
   tracking_implementation: cpp
   architecture_profile: optimized
-  assembly_strategy: lazy
+  assembly_strategy: spatial_st
   experiment: full_route
   speed_profile: standard
   timeout_s: 180

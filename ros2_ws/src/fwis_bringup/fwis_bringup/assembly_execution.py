@@ -16,7 +16,7 @@ from std_msgs.msg import Int32
 
 from fwis_bringup.assembly_plan import _rectangle_gap, plan_assembly, sample_track
 from fwis_control.model import wrap
-from ranger_mini_gz.scene_geometry import local_pose
+from ranger_mini_gz.scene_geometry import convex_distance, local_pose, normals, rectangle, transform
 
 NSEC = 1_000_000_000
 DURABLE = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -49,8 +49,8 @@ def envelope(track, index, plan_id, now, epoch, map_digest, build):
     plan = track["plan"]
     if track["delay_s"] > 0.:
         start = sample_track(track, -1.)["pose"]
-        heads = [start[2], 0., 0.]
-        plan = [dict(kind="hold", mode="A", gear=[1, 1, 1], duration=track["delay_s"],
+        heads = [start[2]]
+        plan = [dict(kind="hold", mode="A", gear=[1], duration=track["delay_s"],
                      heading0=heads, heading1=heads,
                      pieces=[[[x] * 6 for x in start]]), *plan]
     phases = [
@@ -98,8 +98,11 @@ class AssemblyExecution:
         self.retries = 0
         self.last_status = {}
         self.docked_since = None
-        self.min_measured_gap = None
+        self.min_measured_gap = self.min_footprint_gap = None
+        self.chassis_outline = rectangle(*node.scene.vehicle_size[:2])
         self.vehicle_timing = {}
+        self.motion_log = (node.directory / "metrics" / "assembly_motion.jsonl").open("w", buffering=1)
+        self.next_motion_sample = 0.
 
     def begin(self):
         owner = self.node
@@ -118,9 +121,10 @@ class AssemblyExecution:
         self.complete.clear()
         self.last_status.clear()
         self.fault = self.epoch = self.docked_since = None
+        self.next_motion_sample = 0.
         self.last_ui_wall = self.started
         owner.phase = "assembly_planning"
-        owner.ui(owner.phase, detail="分别规划到挂点的路线，再协调三车的速度和通过顺序")
+        owner.ui(owner.phase, detail="分别规划到挂点的路线，再协调车辆速度和通过顺序")
 
     def on_controller(self, index, row):
         if self.epoch is None or row.get("plan_id") != self.plan_id:
@@ -193,7 +197,7 @@ class AssemblyExecution:
         self.arming_wall = monotonic()
         owner.phase = "assembly_admission"
         owner.trace("assembly_models_published", plan_id=self.plan_id, start_ns=self.epoch)
-        owner.ui("assembly_executing", detail="等待三车集结轨迹准入")
+        owner.ui("assembly_executing", detail="等待各车集结轨迹准入")
 
     def recover(self, reason):
         owner = self.node
@@ -233,11 +237,20 @@ class AssemblyExecution:
                         abs(velocity[2]) <= owner.timing.stop_yaw_rate):
                     timing["docked_s"] = elapsed
                     owner.trace("assembly_vehicle_docked", plan_id=self.plan_id,
-                                vehicle_id=index, elapsed_s=elapsed)
+                                vehicle_id=index, elapsed_s=elapsed,
+                                measured_pose=owner.truth[index][1], target_pose=target)
 
     def tick(self, now, wall, stale):
         owner = self.node
         phase = owner.phase
+        if self.epoch is not None and not stale and now >= self.next_motion_sample:
+            self.next_motion_sample = now + 1. / owner.config.get("replay_hz", 10.)
+            self.motion_log.write(json.dumps(
+                dict(time_s=now - self.epoch / NSEC, plan_id=self.plan_id, phase=phase,
+                     poses={i: owner.truth[i][1] for i in owner.spawns},
+                     mode_feedback={i: owner.modes[i][2] for i in owner.spawns if i in owner.modes},
+                     docked_ids=sorted(i for i, timing in self.vehicle_timing.items() if "docked_s" in timing)),
+                allow_nan=False) + "\n")
         if phase == "assembly_planning":
             if not self.future.done():
                 return
@@ -274,13 +287,21 @@ class AssemblyExecution:
                 self.permit(True)
                 owner.phase = "assembly_executing"
                 owner.trace("assembly_permit_enabled", plan_id=self.plan_id, start_ns=self.epoch)
-                owner.ui(owner.phase, detail="三车按已认证的速度和通过顺序驶向挂点")
+                owner.ui(owner.phase, detail="各车按已认证的速度和通过顺序驶向挂点")
             return
         if phase == "assembly_executing":
             half_length, half_width = (size / 2 for size in owner.scene.vehicle_size[:2])
             measured = [owner.truth[index][1] for index in owner.spawns]
-            gap = min(_rectangle_gap(a, b, half_length, half_width) for a, b in combinations(measured, 2))
+            pairs = [(a, b, _rectangle_gap(a, b, half_length, half_width))
+                     for a, b in combinations(measured, 2)]
+            gap = min(bound for _, _, bound in pairs)
             self.min_measured_gap = gap if self.min_measured_gap is None else min(gap, self.min_measured_gap)
+            for a, b, bound in pairs:
+                if self.min_footprint_gap is None or bound < self.min_footprint_gap:
+                    first, second = transform(self.chassis_outline, a), transform(self.chassis_outline, b)
+                    distance = convex_distance(first, second, normals(first), normals(second))
+                    self.min_footprint_gap = (distance if self.min_footprint_gap is None
+                                              else min(distance, self.min_footprint_gap))
             if gap < .04:
                 self.recover("assembly_vehicle_clearance_guard")
                 return
@@ -292,11 +313,11 @@ class AssemblyExecution:
                 waiting = [f"robot{i} {delay - elapsed:.1f} s" for i, delay in self.run["delays"].items()
                            if delay > 0. and delay > elapsed]
                 detail = (f"集结已执行 {max(0., elapsed):.1f} / {self.run['duration_s']:.1f} s，"
-                          f"已停稳 {len(self.complete)}/3")
+                          f"已停稳 {len(self.complete)}/{len(owner.spawns)}")
                 owner.ui(phase, detail=detail + (" · 避碰等待 " + "、".join(waiting) if waiting else ""))
             if self.complete == owner.spawns.keys():
                 owner.phase = "docking"
-                owner.ui("docking", detail="核对挂点位置和三车停稳反馈")
+                owner.ui("docking", detail="核对挂点位置和各车停稳反馈")
                 self.docking_started = wall
                 return
             for index, track in self.run["tracks"].items():
@@ -334,3 +355,4 @@ class AssemblyExecution:
 
     def close(self):
         self.pool.shutdown(wait=False, cancel_futures=True)
+        self.motion_log.close()

@@ -32,6 +32,22 @@ def run(r, xs, **options):
 
 
 class SectionTest(unittest.TestCase):
+    def test_fleet_vectors_use_the_request_count(self):
+        r = request()
+        r["vehicles"] = [[0., y, .4, .3] for y in [-1.2, -.6, 0., .6, 1.2]]
+        for boundary in (r["start"], r["goal"]):
+            boundary["heading"] = [0.] * len(r["vehicles"])
+            boundary["constrain_heading"] = [True] * len(r["vehicles"])
+        r["start"]["heading"][-1] = .2
+        witness = run(r, [-4, 0, 4], probe=True, joint_portals=True)["witness"]
+        self.assertEqual(witness["status"], "CERTIFIED_WITNESS")
+        for phase in witness["plan"]:
+            for field in ("gear", "heading0", "heading1"):
+                self.assertEqual(len(phase[field]), len(r["vehicles"]))
+        spin = next(p for p in witness["plan"] if p["kind"]=="motion" and p["mode"]=="S")
+        self.assertAlmostEqual(spin["heading0"][-1], .2)
+        self.assertAlmostEqual(spin["heading1"][-1], 0.)
+
     def test_obstacle_between_prefilter_samples(self):
         r = request(blocked=True)
         for prefilter in [False, True]:

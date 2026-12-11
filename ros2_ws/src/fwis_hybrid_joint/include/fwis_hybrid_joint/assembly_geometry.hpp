@@ -4,13 +4,13 @@
 
 namespace fwis_hybrid_joint {
 
-using AssemblyDistanceMatrix = std::array<std::array<double, 3>, 3>;
+using AssemblyDistanceMatrix = std::vector<std::vector<double>>;
 
 // Obstacle-aware ordering hint, indexed by vehicle and dock respectively.
 // Disconnected pairs have infinite estimates. The certifier owns feasibility.
 std::optional<AssemblyDistanceMatrix> coarse_dock_distances(
-  const GridSnapshot&, const std::array<Pose2d, 3>& starts,
-  const std::array<Pose2d, 3>& docks, double half_width,
+  const GridSnapshot&, const std::vector<Pose2d>& starts,
+  const std::vector<Pose2d>& docks, double half_width,
   Clock::time_point deadline = Clock::time_point::max(), const Cancel& cancel = {});
 
 // Reserve every closed map cell intersecting the parked OBB footprint.
@@ -24,12 +24,24 @@ std::shared_ptr<const GridSnapshot> parking_reservation_grid(
 struct AssemblyGuideResult {
   std::optional<Plan> plan;
   std::vector<Audit> audits;
+  std::optional<Plan> coarse_plan;
+  std::optional<Plan> dock_alignment_plan;
 };
 
 // Clearance-guided straight segments and stationary chassis turns, certified
-// continuously against the supplied single-vehicle request.
+// continuously against the supplied single-vehicle request. Smooth recovery
+// retains the first certified guide for group scheduling.
 AssemblyGuideResult guide_assembly_approach(
   const Request&, Clock::time_point deadline, const Cancel& cancel = {},
-  std::optional<std::array<double, 2>> shape = std::nullopt);
+  std::optional<std::array<double, 2>> shape = std::nullopt, bool refine = true,
+  bool align_at_dock = false);
+
+Result solve_assembly_approach(const Request&, Clock::time_point deadline,
+                               const Cancel& cancel = {}, const SolveOptions& options = {});
+
+std::optional<Plan> single_vehicle_aisle_guide(const Request&, Clock::time_point deadline, const Cancel&,
+                                              std::string& reason, bool passage_quality = false);
+double single_passage_cost(const Plan&);
+bool prefer_single_passage(const Plan& candidate,const Plan& incumbent);
 
 }  // namespace fwis_hybrid_joint

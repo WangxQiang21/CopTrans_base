@@ -219,7 +219,7 @@ def cargo_model(world, scene):
 
 
 def write_world(scene, path, task, *, placement=None, blade_plant=None, blade_body_yaws=None,
-                blade_real_time_factor=1.):
+                blade_real_time_factor=1., show_payload=True):
     sdf = ET.Element("sdf", version="1.9")
     world = item(sdf, "world", name=scene.name)
     physics = item(world, "physics", name="default", type="ignored")
@@ -237,21 +237,31 @@ def write_world(scene, path, task, *, placement=None, blade_plant=None, blade_bo
     item(light, "cast_shadows", "true")
     item(light, "diffuse", (.84, .83, .78, 1))
     item(light, "specular", (.35, .35, .35, 1))
-    item(light, "direction", (-.24, .12, -.96) if task == "blade_pair" else (-.5, .29, -.82))
-    if task == "blade_pair":
+    item(light, "direction", (-.24, .12, -.96) if scene.blade_site is not None else (-.5, .29, -.82))
+    if scene.frozen_key:
+        from ranger_mini_gz.v41_scene import write_frozen_world_content
+        item(light, "visualize", "false")
+        checks = write_frozen_world_content(world, scene, path.parent, task, placement, show_payload)
+        ET.indent(sdf, space="  ")
+        ET.ElementTree(sdf).write(path, encoding="utf-8", xml_declaration=True)
+        return checks
+    if scene.blade_site is not None:
         from ranger_mini_gz.blade_world import write_blade_environment
         item(light, "visualize", "false")
-        checks = write_blade_environment(world, scene, path.parent, placement, blade_plant, blade_body_yaws)
+        checks = write_blade_environment(world, scene, path.parent, task, placement, blade_plant,
+                                         blade_body_yaws, show_payload=show_payload)
         ET.indent(sdf, space="  ")
         ET.ElementTree(sdf).write(path, encoding="utf-8", xml_declaration=True)
         return checks
     w, h = scene.size
-    ground = static_link(world, "ground", pose(w / 2, h / 2, -.075))
+    ox, oy, _ = scene.map_origin
+    ground = static_link(world, "ground", pose(ox + w / 2, oy + h / 2, -.075))
     shape(ground, "surface_collision", "box", (w, h, .15))
     shape(ground, "surface_visual", "box", (w, h, .15), color=scene.ground_color)
     for obstacle in scene.obstacles:
         obstacle_model(world, obstacle)
-    floor_markings(world, scene)
+    if "formation" in scene.experiments:
+        floor_markings(world, scene)
     if task == "formation":
         cargo_model(world, scene)
     ET.indent(sdf, space="  ")
@@ -275,6 +285,14 @@ def write_gui_config(scene, template, path, *, eye=None, target=None, hfov=None)
         item(root.find("plugin[@filename='MinimalScene']"), "horizontal_fov", (math.degrees(hfov),))
     for plugin in root.findall("plugin[@filename='EntityTree']"):
         root.remove(plugin)
+    if scene.name == "f_v5_1_trunk_transport":
+        # The Gazebo camera service changes only the view of the running world.
+        camera_tracking = item(root, "plugin", filename="CameraTracking", name="Camera tracking")
+        settings = item(camera_tracking, "gz-gui")
+        item(settings, "property", "floating", type="string", key="state")
+        item(settings, "property", "false", type="bool", key="showTitleBar")
+        item(settings, "property", "5", type="double", key="width")
+        item(settings, "property", "5", type="double", key="height")
     ET.indent(root, space="  ")
     path.write_text('<?xml version="1.0"?>\n' +
                     "".join(ET.tostring(element, encoding="unicode") for element in root))

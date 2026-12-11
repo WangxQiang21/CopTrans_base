@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -eu
+prefix=${COPTRANS_FOUR_PREFIX:?Missing four-mount baseline install}
+export LD_LIBRARY_PATH="$prefix/lib:${COPTRANS_BASELINE_PREFIX:?}/fwis_planning_core/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec "$prefix/lib/fwis_hybrid_joint/hybrid_joint_case"

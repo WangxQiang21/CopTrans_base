@@ -5,7 +5,11 @@ const STATUSES = {
   incomplete:"数据不足", running:"未结束", unrun:"未运行",
 };
 const KINDS = {closed_loop:"闭环联调",offline:"离线规划",unknown:"类型未记录"};
-const TASKS = {single:"单车",double:"双车",multi:"三车",formation:"三车"};
+const TASKS = {single:"单车",double:"双车",multi:"多车",formation:"多车"};
+function vehicleLabel(row) {
+  return ({1:"单车",2:"双车",3:"三车",4:"四车"})[row.vehicle_count] ||
+         (row.vehicle_count ? row.vehicle_count+" 辆车" : TASKS[row.task] || "车辆未记录");
+}
 const TRANSPORT_CONTROL = {baseline:"B0 原控制器",sec:"B1 SEC",sccc:"SCCC"};
 const METRICS = [
   ["planner_s","规划墙钟","s"],["assembly_s","集结规划","s"],
@@ -17,9 +21,7 @@ const METRICS = [
   ["start_skew_s","启动偏差","s"],["switches","模式切换","次"],
   ["first_certified_s","首条认证轨迹","s"],["prepare_s","轮端准备时长","s"],
 ];
-const METRIC_TABLE = METRICS.slice(0,10);
-const HIGHER_IS_BETTER = new Set(["body_gap_m","center_gap_m","clearance_m"]);
-const COLORS = ["#207b70","#497ab2","#b56131","#78549b"];
+const HIGHER_IS_BETTER = new Set(["body_gap_m","center_gap_m","clearance_m","clearance_lower_m"]);
 const view = document.querySelector("#view");
 const notice = document.querySelector("#notice");
 const refresh = document.querySelector("#refresh");
@@ -72,9 +74,9 @@ function dateLabel(value) {
 function small(text) {return element("small",text,"meta");}
 function sha(commit) {return commit?.slice(0,9) || "未记录";}
 function nameOf(row) {return row.case_id || row.scenario || row.experiment_id;}
-function detailsLink(row, label = nameOf(row)) {
+function detailsLink(row, label = nameOf(row), paper) {
   const link = element("a",label);
-  link.href = "#run/" + row.id;
+  link.href = "#run/" + row.id + (paper ? "?"+new URLSearchParams({paper}) : "");
   return link;
 }
 function tagOptions(field, label = value => value) {
@@ -207,7 +209,7 @@ function historyView() {
       commit.title = display(row.commit,"");
       return [
         [detailsLink(row,dateLabel(row.started_at)),small(row.experiment_id)],
-        [detailsLink(row),small((TASKS[row.task] || "车辆未记录") + " · " + (KINDS[row.kind] || KINDS.unknown))],
+        [detailsLink(row),small(vehicleLabel(row) + " · " + (KINDS[row.kind] || KINDS.unknown))],
         [display(row.branch,"分支未记录"),small(commit),small(display(row.planner,"规划器未记录"))],
         [display(row.title,"未填写"),row.summary ? element("small",row.summary,"ellipsize") : null],
         [element("span",number(row.metrics.planner_s,"s"),"mono"),small("车间距 "+number(row.metrics.spacing_m,"m"))],
@@ -223,15 +225,22 @@ function historyView() {
   }
 }
 
-function paperCases(task = "multi") { return index.cases.filter(item => (item.task || "multi") === task); }
-
-function versionName(batch) { return (batch.branch || "分支未记录")+" · "+sha(batch.commit); }
-function versionLabel(batch) {
-  const task = batch.task === "double" ? "双车叶片" : "三车 CTS";
-  return [KINDS[batch.kind] || KINDS.unknown,task,TRANSPORT_CONTROL[batch.transport_control],versionName(batch),
-          dateLabel(batch.started_at),batch.total+"/"+paperCases(batch.task).length+" 用例"].filter(Boolean).join(" · ");
+function paperCases(task = "multi", suite = "legacy") {
+  return index.cases.filter(item => (item.task || "multi") === task && (item.suite || "legacy") === suite);
 }
-function ctsBatches() { return index.batches.filter(batch => batch.task !== "double"); }
+
+function versionName(batch) {
+  return [batch.branch || "分支未记录",sha(batch.commit),
+    batch.build_sha256 ? "构建 "+batch.build_sha256.slice(0,9) : null].filter(Boolean).join(" · ");
+}
+function versionLabel(batch) {
+  const task = batch.suite === "v41" ? "V4.1 CTS" : batch.task === "double" ? "双车叶片" : "三车 CTS";
+  return [KINDS[batch.kind] || KINDS.unknown,task,TRANSPORT_CONTROL[batch.transport_control],versionName(batch),
+          dateLabel(batch.started_at),batch.total+"/"+paperCases(batch.task,batch.suite).length+" 用例"].filter(Boolean).join(" · ");
+}
+function ctsBatches(suite = "legacy") {
+  return index.batches.filter(batch => batch.task !== "double" && (batch.suite || "legacy") === suite);
+}
 function batchOptions() {return ctsBatches().map(batch => [batch.id,versionLabel(batch)]);}
 function batchFacts(batch) {
   return factList([
@@ -245,31 +254,44 @@ function batchFacts(batch) {
 function paperView(version, batchId, bladeId) {
   const replays = element("a","查看三车用例回放","button");
   replays.hidden = true;
-  const paired = pairedBladeStudy(bladeId);
-  const study = bladeId === "history" ? null : paired;
-  const bladeToggle = paired ? element("a",study ? "最近双车联调" : "双车对照","button") : null;
-  if (bladeToggle) {
-    const query = new URLSearchParams({blade:study ? "history" : ""});
-    if (batchId || paperChoice) query.set("batch",batchId || paperChoice);
-    bladeToggle.href = "#paper?"+query;
-  }
+  const bladeBatches = index.batches.filter(batch => batch.task === "double");
+  const bladeBatch = bladeBatches.find(batch => batch.id === bladeId);
+  const study = bladeId === "history" || bladeBatch ? null : pairedBladeStudy(bladeId);
   const total = paperCases().length;
-  const headingNode = heading(index.cases.length+" 个论文用例",
-    "三车 CTS "+total+" 例 · 双车叶片 "+paperCases("double").length+" 例",
-    element("div",[bladeToggle,replays],"subnav"));
+  const newSuite = element("a","V4.1 新场景","button");
+  newSuite.href = "#paper?suite=v41";
+  const headingNode = heading((total+paperCases("double").length)+" 个论文用例",
+    "三车 CTS "+total+" 例 · 双车叶片 "+paperCases("double").length+" 例",element("div",[newSuite,replays],"fields"));
   const body = element("div","","section-stack");
-  const blade = element("div",study ? element("p","正在加载双车对照…","loading") : bladePaperTable(),"section-stack");
+  const blade = element("div",element("p","正在读取双车归档…","loading"),"section-stack");
+  const hasStudy = Boolean(pairedBladeStudy());
+  const bladePicker = select([
+    ...(hasStudy ? [["study","配对版本对照"]] : []),["history","各用例最近联调"],
+    ...bladeBatches.map(batch => [batch.id,versionLabel(batch)]),
+  ],bladeBatch?.id || (study ? "study" : "history"));
+  bladePicker.addEventListener("change",() => {
+    const query = new URLSearchParams({blade:bladePicker.value});
+    if (paperChoice) query.set("batch",paperChoice);
+    location.hash = "#paper?"+query;
+  });
+  const bladeSection = element("section",[
+    element("div",field("双车叶片测试批次 / 版本",bladePicker),"batch-picker"),blade,
+  ],"section-stack");
   if (study) loadBladeStudy(study,blade,version);
+  else loadBladeHistory(bladeBatch,blade,version);
   const options = batchOptions();
   if (!options.length) {
-    view.replaceChildren(headingNode,element("div",[blade,paperTable({})],"section-stack"));
+    view.replaceChildren(headingNode,element("div",[evaluationGuide(),bladeSection,
+      empty("暂无三车论文用例批次。")],"section-stack"));
     return;
   }
   const requested = batchId || paperChoice;
-  paperChoice = options.some(([id]) => id===requested) ? requested : options[0][0];
+  const latest = ctsBatches().filter(batch => batch.total === total);
+  paperChoice = options.some(([id]) => id===requested) ? requested :
+    (latest.find(batch => batch.branch && batch.branch !== "hybrid-joint-v3") || latest[0])?.id || options[0][0];
   const selection = select(options,paperChoice);
   const picker = element("div",[field("三车测试批次 / 版本",selection)],"batch-picker");
-  view.replaceChildren(headingNode,element("div",[blade,picker,body],"section-stack"));
+  view.replaceChildren(headingNode,element("div",[evaluationGuide(),picker,body,bladeSection],"section-stack"));
   let selectionVersion = 0;
   const apply = async () => {
     const id = selection.value;
@@ -280,42 +302,48 @@ function paperView(version, batchId, bladeId) {
     try {
       const batch = await get("/api/batch/"+id);
       if (version !== routeVersion || selectionVersion !== local) return;
-      if (!study) blade.replaceChildren(bladePaperTable(batch));
-      if (batch.kind === "offline") {
+      if (batch.kind !== "unknown") {
         replays.href = "#paper-replays?batch=" + id;
         replays.hidden = false;
       }
-      const data = Object.values(batch.rows);
-      const counts = {};
-      for (const row of data) counts[row.status]=(counts[row.status]||0)+1;
-      const rated = (counts.passed||0)+(counts.failed||0)+(counts.timed_out||0)+(counts.cancelled||0);
       const source = element("details",[element("summary","批次元信息"),batchFacts(batch)],"panel details-panel");
-      const summary = element("section",[element("h2","三车用例汇总"),element("p",
-        ["已归档 "+data.length+" / "+total,"通过 "+(counts.passed||0),"失败 "+(counts.failed||0),
-         "超时 "+(counts.timed_out||0),"取消 "+(counts.cancelled||0),"未运行 "+(total-data.length),
-         "数据不足 "+((counts.incomplete||0)+(counts.running||0)),
-         "成功率 "+(rated ? ((counts.passed||0)/rated*100).toFixed(1)+"%（"+rated+" 个已判定）" : "N/A")].join(" · "),"intro"),
-        batchStats(data)],"panel panel-pad");
-      const components = [
-        summary,source,paperTable(batch.rows),
-        element("div",[
-          chart("规划墙钟","planner_s","s",[{name:KINDS[batch.kind],rows:batch.rows,color:COLORS[0]}]),
-          chart("最大车间距误差","spacing_m","m",[{name:"闭环实测",rows:batch.rows,color:COLORS[1]}]),
-          chart("最小车体间距与环境净空","clearance_m","m",[
-            {name:"环境净空",rows:batch.rows,color:COLORS[0]},
-            {name:"车体间距",rows:batch.rows,color:COLORS[1],key:"body_gap_m"},
-          ]),
-        ],"charts"),
-      ];
-      if (batch.kind==="offline") components.unshift(element("p","离线规划批次 · 实测执行时长、车间距和跟踪指标均不适用。","warning"));
-      else if (!batch.explicit) components.unshift(element("p","历史记录没有批次号，本视图按同一构建的用例分别取最近记录。","help"));
-      body.replaceChildren(...components);
+      body.replaceChildren(...[...evaluationTables("multi",batch),evaluationCharts("multi",[batch]),source].filter(Boolean));
     } catch (error) {
       if (version===routeVersion && selectionVersion===local) body.replaceChildren(empty(error.message));
     }
   };
   selection.addEventListener("change",apply);
   apply();
+}
+
+function v41PaperView(version, batchId) {
+  const batches = ctsBatches("v41");
+  const options = batches.map(batch => [batch.id,versionLabel(batch)]);
+  const back = element("a","旧论文用例","button");
+  back.href = "#paper";
+  const compare = element("a","版本对比","button");
+  compare.href = "#compare?task=v41&kind=closed_loop";
+  const header = heading("V4.1 新论文用例",
+    "A、D、C 加障版与 F 山区 · 每张地图三条长路线",element("div",[back,compare],"fields"));
+  if (!options.length) {
+    view.replaceChildren(header,empty("暂无 V4.1 用例批次。"));
+    return;
+  }
+  const selected = batches.find(batch => batch.id === batchId) || batches[0];
+  const picker = select(options,selected.id);
+  picker.addEventListener("change",() => {
+    location.hash = "#paper?"+new URLSearchParams({suite:"v41",batch:picker.value});
+  });
+  const body = element("div",element("p","正在读取该批次…","loading"),"section-stack");
+  view.replaceChildren(header,element("div",[element("div",field("V4.1 测试批次",picker),"batch-picker"),
+    evaluationGuide(),body],"section-stack"));
+  get("/api/batch/"+selected.id).then(batch => {
+    if (version !== routeVersion) return;
+    const facts = element("details",[element("summary","批次元信息"),batchFacts(batch)],"panel details-panel");
+    body.replaceChildren(...[...evaluationTables("multi",batch),evaluationCharts("multi",[batch]),facts].filter(Boolean));
+  }).catch(error => {
+    if (version === routeVersion) body.replaceChildren(empty(error.message));
+  });
 }
 
 function pairedBladeStudy(id) {
@@ -326,84 +354,53 @@ function pairedBladeStudy(id) {
     const phase = studies.get(batch.comparison_id)[batch.kind];
     if (phase && !phase[batch.comparison_role]) phase[batch.comparison_role] = batch;
   }
-  return studies.get(id) || [...studies.values()].find(study => study.offline["joint-v3"] && study.offline.latest);
+  if (studies.has(id)) return studies.get(id);
+  const paired = kind => [...studies.values()].map(study => study[kind])
+    .find(stage => stage["joint-v3"] && stage.latest);
+  const offline = paired("offline"), closedLoop = paired("closed_loop");
+  return offline || closedLoop ? {offline,closed_loop:closedLoop} : null;
 }
 
 async function loadBladeStudy(study, container, version) {
   try {
-    const stages = await Promise.all(Object.entries(study).map(async ([kind,stage]) => [kind,
-      ...await Promise.all([stage["joint-v3"],stage.latest].map(batch => batch ? get("/api/batch/"+batch.id) : null))]));
+    const stages = await Promise.all(Object.values(study).filter(Boolean).map(stage =>
+      Promise.all([stage["joint-v3"],stage.latest].filter(Boolean).map(batch => get("/api/batch/"+batch.id)))));
     if (version !== routeVersion) return;
-    const blocks = stages.filter(([,base,current]) => base || current).map(([kind,base,current]) =>
-      bladeComparisonTable(kind,base,current));
-    container.replaceChildren(...blocks);
+    container.replaceChildren(...stages.flatMap(([base,current]) => evaluationTables("double",base,current)));
   } catch (error) {
-    if (version === routeVersion) container.replaceChildren(bladePaperTable(),empty("读取双车对照失败 · "+error.message));
+    if (version === routeVersion) container.replaceChildren(empty("读取双车对照失败 · "+error.message));
   }
 }
 
-function bladeComparisonTable(type, base, current, [baseLabel,targetLabel] = ["joint-v3","当前版"]) {
-  const offline = type === "offline";
-  const metrics = offline ? [["planner_s","规划墙钟","s"],["plan_s","计划运输","s"]] :
-    [["execution_s","实测运输（仿真秒）","s"],["clearance_m","最小净距","m"],["mount_m","最大挂点误差","m"]];
-  const rows = paperCases("double").map(item => {
-    const before = base?.rows[item.id], after = current?.rows[item.id];
-    const match = checkedConditions(before,after);
-    const bothPassed = match.ok && before?.status === "passed" && after?.status === "passed";
-    const playable = row => row && (row.status === "passed" || row.kind === "closed_loop");
-    return [
-      [item.id,small(item.area)],
-      [status(before?.status || "unrun")," → ",status(after?.status || "unrun")],
-      ...metrics.map(([key,,unit]) => delta(before?.metrics[key],after?.metrics[key],key,unit,bothPassed)),
-      [display(before?.metrics.mode_sequence)," → ",display(after?.metrics.mode_sequence)],
-      match.ok ? element("span","条件匹配","cond-ok") : small(match.labels.join("、")),
-      [before ? detailsLink(before,playable(before) ? baseLabel : baseLabel+"记录") : "—",
-       small(after ? detailsLink(after,playable(after) ? targetLabel : targetLabel+"记录") : "—")],
-    ];
-  });
-  const action = current ? element("a",targetLabel+" 回放","button") : null;
-  if (action) action.href = "#paper-replays?batch="+current.id;
-  const title = "双车叶片 · " + (offline ? "离线规划" : "Gazebo + RViz 闭环");
-  const context = baseLabel+" "+sha(base?.commit)+" → "+targetLabel+" "+sha(current?.commit)+" · " +
-    dateLabel(current?.started_at || base?.started_at);
-  return element("section",[
-    element("div",[element("div",[element("h2",title),element("p",context)]),action],"panel-heading"),
-    table(["收窄版用例","结果",...metrics.map(([,label]) => label),"计划模式","输入核对","回放"],rows,"blade-comparison"),
-  ],"panel");
-}
-
-function bladePaperTable(batch) {
-  const cases = paperCases("double");
-  if (!cases.length) return null;
-  const root = Object.values(batch?.rows || {})[0]?.root;
-  const rows = cases.map(item => {
-    const runs = index.runs.filter(row => row.case_id === item.id && row.task === "double");
-    const sameBatch = runs.filter(row => batch?.archive_batch_id && row.batch_id === batch.archive_batch_id &&
-      batch.build_sha256 && row.build_sha256 === batch.build_sha256 && row.root === root);
-    const selected = sameBatch.find(row => row.kind === "closed_loop" && row.joint_gui) ||
-      sameBatch.find(row => row.kind === "offline");
-    const run = selected || runs.find(row => row.kind === "closed_loop" && row.joint_gui);
-    const label = selected ? (selected.kind === "offline" ? "同批规划" : "同批联调") : "历史联调";
-    return [
-      [run ? detailsLink(run,item.id) : item.id,small(item.area)],status(run?.status || "unrun"),
-      number(run?.metrics.planner_s,"s"),number(run?.metrics.execution_s,"s"),display(run?.metrics.mode_sequence),
-      run ? [label,small(dateLabel(run.started_at))] : "—",
-    ];
-  });
-  return element("section",[element("div",[element("h2","双车叶片"),element("p","Gazebo + RViz · 收窄版")],"panel-heading"),
-    table(["用例 / 回放","结果","规划墙钟","仿真实际运输","运动模式","记录来源"],rows)],"panel");
+async function loadBladeHistory(batch, container, version) {
+  try {
+    let data;
+    if (batch) {
+      data = await get("/api/batch/"+batch.id);
+    } else {
+      const rows = paperCases("double").map(item => index.runs.find(row =>
+        row.case_id === item.id && row.task === "double" && row.kind === "closed_loop" && row.joint_gui));
+      const details = await Promise.all(rows.filter(Boolean).map(row => get("/api/metrics/"+row.id)));
+      data = {kind:"closed_loop", label:"各用例最近联调", rows:Object.fromEntries(details.map(row => [row.case_id,row]))};
+    }
+    if (version === routeVersion) container.replaceChildren(...evaluationTables("double",data));
+  } catch (error) {
+    if (version === routeVersion) container.replaceChildren(empty(error.message));
+  }
 }
 
 function paperReplayView(version, batchId, caseId) {
-  const batch = index.batches.find(item => item.id === batchId && (item.kind === "offline" || item.task === "double"));
+  const batch = index.batches.find(item => item.id === batchId);
   const back = element("a","用例指标","button");
   const blade = batch?.task === "double";
-  back.href = blade ? "#paper?blade="+encodeURIComponent(batch.comparison_id || "") : batch ? "#paper?batch="+batch.id : "#paper";
+  back.href = blade ? "#paper?blade="+batch.id : batch ? "#paper?"+new URLSearchParams({
+    batch:batch.id,suite:batch.suite || "legacy",
+  }) : "#paper";
   if (!batch) {
     view.replaceChildren(heading("用例回放","",back),empty("当前目录找不到该归档批次。"));
     return;
   }
-  const cases = paperCases(batch.task).filter(item => batch.members[item.id]);
+  const cases = paperCases(batch.task,batch.suite).filter(item => batch.members[item.id]);
   const title = heading(cases.length+" 个用例回放",
     [batch.title || batch.label,batch.kind === "offline" ? "离线运输轨迹" : "Gazebo 闭环实测轨迹",
       dateLabel(batch.started_at)].join(" · "),back);
@@ -435,11 +432,12 @@ function paperReplayView(version, batchId, caseId) {
       if (version !== routeVersion || selectionVersion !== selected) return;
       const info = element("div",[kind(data.kind),status(data.status),detailsLink(data,"实验记录")],"head-meta");
       head.append(info);
+      const transport = data.evaluation.transport;
       const stats = element("div",[
-        metric("计划运输",number(data.metrics.plan_s,"s")),
-        metric("模式序列",display(data.metrics.mode_sequence)),
-        data.kind === "closed_loop" ? metric("实测运输",number(data.metrics.execution_s,"s")) :
-          metric("Prepare",number(data.metrics.prepare_s,"s")),
+        metric("计划运输",measured(transport.plan_s,"s")),
+        metric("模式序列",display(transport.mode_sequence,"未测")),
+        data.kind === "closed_loop" ? metric("实测运输",measured(transport.execution_s,"s")) :
+          metric("Prepare",measured(transport.prepare_s,"s")),
       ],"metrics-grid panel-pad replay-metrics");
       const summary = element("section",[head,stats],"panel");
       player.replaceChildren(summary);
@@ -472,7 +470,7 @@ function paperReplayView(version, batchId, caseId) {
       requests.set(item.id,request);
       request.then(data => {
         if (version !== routeVersion) return;
-        duration.textContent = number(data.metrics[data.kind === "closed_loop" ? "execution_s" : "plan_s"],"s",1);
+        duration.textContent = measured(data.evaluation.transport[data.kind === "closed_loop" ? "execution_s" : "plan_s"],"s",1);
         if (data.map && data.plan_model) return drawRoutePreview(canvas,data);
         duration.textContent = "预览未归档";
       }).catch(() => {duration.textContent = "预览读取失败";});
@@ -482,72 +480,17 @@ function paperReplayView(version, batchId, caseId) {
   pick(cases.find(item => item.id === caseId) || cases[0]);
 }
 
-function paperTable(rows) {
-  const cells = paperCases().map(c => {
-    const row = rows[c.id];
-    return [
-      row ? detailsLink(row,c.id) : c.id, [c.area,small(c.direction)], status(row?.status || "unrun"),
-      ...METRIC_TABLE.map(([key,,unit]) => element("span", number(row?.metrics[key],unit),"mono")),
-      [display(row?.metrics.mode_sequence),small("切换 "+number(row?.metrics.switches,"次"))],
-      row?.status !== "passed" ? display(row?.reason,"—") : "—",
-    ];
-  });
-  return element("section",[element("div",element("h2","三车 CTS 用例矩阵"),"panel-heading"),
-    table(["用例 / 回放","地图 / 方向","结果",...METRIC_TABLE.map(([,label,unit]) => label+" ("+unit+")"),
-           "模式序列","失败原因"],cells,"paper-table")],"panel");
-}
-
-function batchStats(rows) {
-  const avg = list => list.reduce((a,b) => a+b,0)/list.length;
-  const middle = list => {
-    const ordered = [...list].sort((a,b) => a-b), mid = ordered.length>>1;
-    return ordered.length%2 ? ordered[mid] : (ordered[mid-1]+ordered[mid])/2;
-  };
-  const definitions = [
-    ["planner_s","规划均值 / 中位 / 最大","s",list => [avg(list),middle(list),Math.max(...list)]],
-    ["plan_s","计划执行均值","s",list => [avg(list)]],
-    ["spacing_m","车间距误差最大 / 均值","m",list => [Math.max(...list),avg(list)]],
-    ["mount_m","最大挂点误差","m",list => [Math.max(...list)]],
-    ["body_gap_m","最小车体间距","m",list => [Math.min(...list)]],
-    ["clearance_m","最小环境净空","m",list => [Math.min(...list)]],
-    ["terminal_m","终点位置误差均值 / 最大","m",list => [avg(list),Math.max(...list)]],
-    ["terminal_deg","终点航向误差均值 / 最大","°",list => [avg(list),Math.max(...list)]],
-  ];
-  return element("div",definitions.map(([key,label,unit,agg]) => {
-    const values = rows.map(row => row.metrics[key]).filter(Number.isFinite);
-    const card = metric(label,values.length ? agg(values).map(value => number(value,unit)).join(" / ") : "N/A");
-    card.append(small(values.length+" / "+paperCases().length+" 个有效值"));
-    return card;
-  }),"metrics-grid");
-}
-
-function chart(title, metricKey, unit, series) {
-  const cases = paperCases();
-  const max = Math.max(1e-9,...series.flatMap(s => cases.map(c => s.rows[c.id]?.metrics[s.key || metricKey]).filter(Number.isFinite)));
-  const legend = element("div",series.map(s => {
-    const marker = element("i"); marker.style.setProperty("--swatch",s.color);
-    return element("span",[marker,s.name || "当前批次"],"legend-chip");
-  }),"chart-legend");
-  const rows = cases.map(c => element("div",[
-    element("span",c.id,"mono"),
-    element("div",series.map(s => {
-      const value = s.rows[c.id]?.metrics[s.key || metricKey];
-      const bar = element("div","","chart-bar"+(Number.isFinite(value) ? "" : " missing"));
-      if (Number.isFinite(value)) bar.style.width = Math.max(0,value/max*100)+"%";
-      bar.style.setProperty("--swatch",s.color);
-      return element("div",[element("div",bar,"chart-track"),element("span",number(value,unit),"chart-number mono")],"chart-line");
-    }),"chart-values"),
-  ],"chart-row"));
-  return element("section",[element("h3",title+" ("+unit+")"),legend,element("div",rows,"chart-rows")],"panel chart");
-}
-
 function compareView(version, requested, task, kind) {
   const blade = task === "double";
-  const stage = kind === "closed_loop" ? "closed_loop" : "offline";
-  const taskLinks = element("nav",[["三车 CTS","#compare",!blade],["双车叶片","#compare?task=double",blade]]
-    .map(([label,href,active]) => {
+  const suite = task === "v41" || index.batches.find(batch => batch.id === requested[0])?.suite === "v41"
+    ? "v41" : "legacy";
+  const requestedKind = index.batches.find(batch => batch.id === requested[0])?.kind;
+  const stage = (kind || requestedKind) === "closed_loop" ? "closed_loop" : "offline";
+  const taskLinks = element("nav",[["三车 CTS","multi",!blade && suite === "legacy"],
+    ["双车叶片","double",blade],["V4.1 CTS","v41",!blade && suite === "v41"]]
+    .map(([label,type,active]) => {
       const link = element("a",label,"button");
-      link.href = href;
+      link.href = "#compare?"+new URLSearchParams({task:type,kind:stage});
       if (active) link.setAttribute("aria-current","page");
       return link;
     }),"subnav compare-tasks");
@@ -556,20 +499,20 @@ function compareView(version, requested, task, kind) {
   single.href = "#compare-runs";
   const head = heading("版本对比","选择相同用例的历史版本，核对条件后计算差值。",single);
   const controls = element("section",taskLinks,"panel panel-pad section-stack");
-  if (blade) {
-    const stageSelect = select([["offline","离线规划"],["closed_loop","Gazebo + RViz 闭环"]],stage);
-    stageSelect.addEventListener("change",() => location.hash = "#compare?task=double&kind="+stageSelect.value);
-    controls.append(element("div",field("测试类型",stageSelect),"batch-picker"));
-  }
+  const stageSelect = select([["offline","离线规划"],["closed_loop","Gazebo + RViz 闭环"]],stage);
+  stageSelect.addEventListener("change",() =>
+    location.hash = "#compare?"+new URLSearchParams({task:blade ? "double" : suite === "v41" ? "v41" : "multi",kind:stageSelect.value}));
+  controls.append(element("div",field("测试类型",stageSelect),"batch-picker"));
   const body = element("div","","section-stack");
-  view.replaceChildren(head,element("div",[controls,body],"section-stack"));
-  const pick = blade ? index.batches.filter(batch => batch.task === "double" && batch.kind === stage) : ctsBatches();
+  view.replaceChildren(head,element("div",[controls,evaluationGuide(),body],"section-stack"));
+  const pick = (blade ? index.batches.filter(batch => batch.task === "double") : ctsBatches(suite))
+    .filter(batch => batch.kind === stage);
   const options = pick.map(batch => [batch.id,versionLabel(batch)]);
   if (pick.length<2) {
     body.replaceChildren(empty("至少需要两个可识别的论文批次或版本。"));
     return;
   }
-  const selectionKey = blade ? "double/"+stage : "multi";
+  const selectionKey = (blade ? "double" : suite === "v41" ? "v41" : "multi")+"/"+stage;
   const available = new Set(pick.map(batch => batch.id));
   let compareChoices = (compareSelections.get(selectionKey) || []).filter(id => available.has(id));
   if (requested.length) {
@@ -583,8 +526,11 @@ function compareView(version, requested, task, kind) {
   let compareVersion = 0;
   if (compareChoices.length<2) {
     const pair = blade && pairedBladeStudy()?.[stage];
-    compareChoices = pair?.["joint-v3"] && pair.latest ? [pair["joint-v3"].id,pair.latest.id] :
-      [pick[0].id,(pick.find(b => b.kind===pick[0].kind && b.id!==pick[0].id) || pick[1]).id];
+    const full = pick.filter(batch => batch.total === paperCases(blade ? "double" : "multi",suite).length);
+    const knownV3 = new Set(index.batches.filter(batch => batch.branch === "hybrid-joint-v3").map(batch => batch.commit));
+    const baseline = full.find(batch => batch.commit && knownV3.has(batch.commit)) || full[1] || pick[1];
+    const current = full.find(batch => batch.commit !== baseline.commit) || pick.find(batch => batch.id !== baseline.id);
+    compareChoices = pair?.["joint-v3"] && pair.latest ? [pair["joint-v3"].id,pair.latest.id] : [baseline.id,current.id];
   }
   compareSelections.set(selectionKey,compareChoices);
   const add = button("添加版本",() => {
@@ -620,17 +566,10 @@ function compareView(version, requested, task, kind) {
       const badges = batches.map((batch,i) => element("details",[
         element("summary",(i?"对比 "+i:"基线")+"批次详情 · "+versionName(batch)),batchFacts(batch),
       ],"panel details-panel"));
-      if (blade) {
-        body.replaceChildren(...batches.slice(1).map((batch,i) =>
-          bladeComparisonTable(stage,base,batch,["基线","对比 "+(i+1)])),...badges);
-        return;
-      }
-      const rawSeries = batches.map((b,i) => ({name:(i ? "对比 "+i : "基线")+" · "+sha(b.commit),rows:b.rows,color:COLORS[i]}));
-      const comparisons = batches.slice(1).map((batch,i) => compareTable(base,batch,i+1));
-      body.replaceChildren(compareOverview(batches),...badges,...comparisons,element("div",[
-        chart("规划墙钟（原始测量）","planner_s","s",rawSeries),
-        chart("车间距误差（原始测量）","spacing_m","m",rawSeries),
-      ],"charts"));
+      const selectedTask = blade ? "double" : "multi";
+      const comparisons = batches.slice(1).flatMap(batch => evaluationTables(selectedTask,base,batch));
+      history.replaceState(null,"","#compare?"+new URLSearchParams({task:selectedTask,kind:stage,batches:compareChoices.join(",")}));
+      body.replaceChildren(...[...comparisons,evaluationCharts(selectedTask,batches),...badges].filter(Boolean));
     } catch (error) {
       if (version===routeVersion && compareVersion===local) body.replaceChildren(empty(error.message));
     }
@@ -646,13 +585,15 @@ function same(a,b) {
     Object.keys(a).length===Object.keys(b).length && Object.keys(a).every(key => same(a[key],b[key]));
   return typeof a==="number" && typeof b==="number" ? Math.abs(a-b)<=1e-9 : a===b;
 }
-function checkedConditions(a,b) {
+function checkedConditions(a,b,stage = "conditions") {
   if (!a || !b) return {ok:false, labels:["用例未覆盖"]};
-  const labels = [], x = a.conditions, y = b.conditions;
+  const labels = [], x = a[stage] || {}, y = b[stage] || {};
   let different = false;
-  for (const [key,label] of [...CHECKS,["request_settings","请求限制"],["assembly","集结输入"]]) {
+  const required = x.kind==="single_planning" || y.kind==="single_planning" ?
+    [...CHECKS,["grid_resolution_m","栅格分辨率"],["grid_origin","地图原点"]] : CHECKS;
+  for (const [key,label] of [...required,["request_settings","请求限制"],["assembly","集结输入"]]) {
     if (x[key] == null || y[key] == null) {
-      if (CHECKS.some(([required]) => required===key)) labels.push(label+"缺失");
+      if (required.some(([field]) => field===key)) labels.push(label+"缺失");
     } else if (!same(x[key],y[key])) {
       labels.push(label);
       different = true;
@@ -677,55 +618,210 @@ function delta(x,y,key,unit,ok) {
   return [values,element("small",(improved ? "改善 " : "回退 ")+
     (change>0?"+":"")+number(change,unit)+extra,improved ? "delta-improved" : "delta-regressed")];
 }
-function compareOverview(batches) {
-  const [base,...targets] = batches;
-  const cases = paperCases();
-  const matched = cases.filter(({id}) => targets.every(b => checkedConditions(base.rows[id],b.rows[id]).ok));
-  const median = values => {
-    const ordered = [...values].sort((a,b)=>a-b), mid = ordered.length >> 1;
-    return ordered.length % 2 ? ordered[mid] : (ordered[mid-1]+ordered[mid])/2;
-  };
-  const sum = values => values.reduce((total,value) => total+value,0);
-  const definitions = [
-    ["planner_s","规划墙钟中位数","s",median],
-    ["plan_s","计划执行累计","s",sum],
-    ["switches","模式切换合计","次",sum],
-    ["first_certified_s","首条认证轨迹中位数","s",median],
-    ["prepare_s","轮端准备累计","s",sum],
-  ];
-  const rows = definitions.map(([key,label,unit,aggregate]) => {
-    const comparable = matched.filter(({id}) => batches.every(b => Number.isFinite(b.rows[id]?.metrics[key])));
-    const values = comparable.length ? batches.map(b => aggregate(comparable.map(({id})=>b.rows[id].metrics[key]))) : batches.map(()=>null);
-    return [[label,small(comparable.length+" / "+cases.length+" 同条件有效用例")],number(values[0],unit),
-      ...values.slice(1).map(value => delta(values[0],value,key,unit,true))];
-  });
-  return element("section",[element("div",[element("h2","优化与回退"),
-    element("p","同条件 "+matched.length+" / "+cases.length+" · 相对首列基线")],"panel-heading"),
-    table(["指标",...batches.map(versionName)],rows,"comparison-overview")],"panel");
+const STAGE_FIELDS = [
+  ["planner_s","规划耗时","s"],["plan_s","计划执行时间","s"],["execution_s","实际执行时间","s"],
+  ["path_m","计划路径长度","m"],["switches","计划模式切换","次"],
+  ["body_gap_m","最小车间净距","m"],["prepare_s","计划 Prepare","s"],
+];
+const TRANSPORT_FIELDS = [
+  ["spacing_m","最大队形误差","m"],["clearance_m","实测环境净距","m"],
+  ["clearance_lower_m","认证净距下界","m"],["first_certified_s","首条认证","s"],
+];
+const ACTUAL_FIELDS = new Set(["execution_s","body_gap_m","spacing_m","clearance_m"]);
+
+function measured(value, unit, digits) {
+  return Number.isFinite(value) ? number(value,unit,digits) : "未测";
 }
-function compareTable(base,target,i) {
-  let covered = 0;
-  const cases = paperCases();
-  const rows = cases.map(c => {
-    const x=base.rows[c.id], y=target.rows[c.id], match=checkedConditions(x,y);
-    if (match.ok) covered++;
+
+function evaluationGuide() {
+  return element("details",[
+    element("summary","指标口径与联调测量"),
+    element("ul",[
+      "规划耗时按墙钟计，计划执行时间按轨迹时间轴计，实际执行时间按 Gazebo 仿真时钟计。",
+      "集结计划以最后一辆车的排程结束为准，实际执行以所有车辆停稳挂接为准；路径长度和切换次数汇总各车。",
+      "运输路径取货物中心，计划执行包括 Prepare 和 Hold。队形误差取所有车对中，实测中心距与预设中心距之差的最大绝对值。",
+      "最小车间净距按实测车体轮廓计。旧集结记录标注 SAT 下界。环境净距和车间净距分别显示。",
+      "成功率以通过、失败、超时的已判定用例为分母，取消、未结束、未测和未运行另计。实际执行时间仅统计完成的阶段。",
+    ].map(line => element("li",line))),
+    element("p",["补测时启动 Gazebo + RViz 联调。全部论文用例使用 ",element("code","bash test --all"),"。"]),
+  ],"panel details-panel evaluation-guide");
+}
+
+function stageStatus(row, stage, key) {
+  if (!row) return status("unrun");
+  const record = row.evaluation?.[stage];
+  if (record?.applicable === false) return small("不适用");
+  return record?.[key] ? status(record[key]) : small("未测");
+}
+
+function stageRates(batch, cases, stage, key) {
+  const counts = {};
+  for (const {id} of cases) {
+    const row = batch.rows[id];
+    const state = row ? row.evaluation?.[stage]?.[key] || "missing" : "unrun";
+    counts[state] = (counts[state] || 0) + 1;
+  }
+  const passed = counts.passed || 0;
+  const total = passed + (counts.failed || 0) + (counts.timed_out || 0);
+  const coverage = [
+    ["failed","失败"],["timed_out","超时"],["cancelled","取消"],["running","未结束"],
+    ["missing","未测"],["unrun","未运行"],
+  ].filter(([state]) => counts[state]).map(([state,label]) => label+" "+counts[state]);
+  const rate = total ? (100*passed/total).toFixed(1)+"%（"+passed+"/"+total+"）" : "未测";
+  return [rate,...coverage].join(" · ");
+}
+
+function evaluationBasis(entry, key) {
+  return key === "body_gap_m" ? entry?.body_gap_basis : key === "clearance_m" ? entry?.clearance_basis : null;
+}
+
+function evaluationResult(before, after, key, unit, match) {
+  if (!Number.isFinite(before?.[key]) || !Number.isFinite(after?.[key])) return "missing";
+  const evidence = ACTUAL_FIELDS.has(key) ? "execution_status" : "plan_status";
+  if (!match.ok || before[evidence] !== "passed" || after[evidence] !== "passed" ||
+      evaluationBasis(before,key) !== evaluationBasis(after,key)) return "excluded";
+  const difference = after[key] - before[key];
+  if (Math.abs(difference) < (unit==="次" ? 1 : unit==="m" ? .0005 : .005)) return "same";
+  return (difference < 0) !== HIGHER_IS_BETTER.has(key) ? "improved" : "regressed";
+}
+
+function evaluationCell(before, after, key, unit, result, paired) {
+  const digits = unit === "m" ? (key==="spacing_m" ? 6 : key==="path_m" ? 3 : 4) : unit==="次" ? 0 : 2;
+  const value = entry => measured(entry?.[key],"",digits);
+  const contents = [element("span",paired ? value(before)+" → "+value(after) : value(before),"tabular")];
+  const basisLabel = [...new Set([evaluationBasis(before,key),evaluationBasis(after,key)].filter(Boolean))].join(" / ");
+  if (basisLabel) contents.push(small(basisLabel));
+  if (result === "same") contents.push(small("持平"));
+  if (result === "improved" || result === "regressed") {
+    const difference = after[key] - before[key];
+    contents.push(element("small",(result==="improved" ? "改善 " : "回退 ") +
+      (difference > 0 ? "+" : "") + measured(difference,unit,digits),"delta-"+result));
+  }
+  if (key === "switches" && (before?.mode_sequence != null || after?.mode_sequence != null)) {
+    const modes = entry => entry?.mode_sequence === "" ? "静止" : display(entry?.mode_sequence,"未测");
+    contents.push(small(paired ? modes(before)+" → "+modes(after) : modes(before)));
+  }
+  return contents;
+}
+
+function assemblyCars(before, after) {
+  const sides = [before,after].filter(row => Object.keys(row?.evaluation?.assembly?.vehicles || {}).length);
+  if (!sides.length) return null;
+  return element("details",[
+    element("summary","各车明细"),
+    ...sides.map(row => element("div",[
+      small(sha(row.commit)),
+      ...Object.entries(row.evaluation.assembly.vehicles).map(([id,car]) => small(
+        ["V"+id,measured(car.path_m,"m"),"计划 "+measured(car.plan_s,"s"),
+         "挂接 "+measured(car.execution_s,"s"),"切换 "+measured(car.switches,"次")].join(" · "))),
+    ])),
+  ],"evaluation-cars");
+}
+
+function evaluationTables(task, base, target) {
+  const stages = task === "double" ? ["transport"] : ["assembly","transport"];
+  return stages.map(stage => evaluationTable(task,stage,base,target));
+}
+
+function evaluationTable(task, stage, base, target) {
+  const paired = Boolean(target);
+  const cases = paperCases(task,base.suite);
+  const assembly = stage === "assembly";
+  let fields = STAGE_FIELDS.map(([key,label,unit]) => [key,key==="path_m" && !assembly ? "货物中心路程" : label,unit]);
+  if (!assembly) {
+    fields = fields.concat(TRANSPORT_FIELDS.filter(([key]) => key !== "clearance_lower_m" || task === "double"));
+  }
+  const batchLine = batch => batch.id ? versionName(batch) : batch.label;
+  const gui = [base,target].filter(Boolean).every(batch => Object.values(batch.rows).every(row => row.joint_gui === true));
+  const descriptor = [base.kind === "closed_loop" && gui ? "Gazebo + RViz 闭环归档" : KINDS[base.kind],
+    batchLine(base) + (paired ? " → "+batchLine(target) : "")].join(" · ");
+  const rates = [base,target].filter(Boolean).map((batch,i) => element("p",
+    [(paired ? (i ? "对比版" : "基线") : null),"规划成功率 "+stageRates(batch,cases,stage,"plan_status"),
+     "执行成功率 "+stageRates(batch,cases,stage,"execution_status")].filter(Boolean).join(" · ")));
+  const counts = fields.map(() => ({improved:0,regressed:0,same:0,missing:0,excluded:0}));
+  const values = fields.map(() => []);
+  let matched = 0;
+  const rows = cases.map(item => {
+    const x = base.rows[item.id], y = target?.rows[item.id];
+    const before = x?.evaluation?.[stage], after = y?.evaluation?.[stage];
+    const match = paired ? checkedConditions(x,y,assembly ? "assembly_conditions" : "conditions") : null;
+    if (match?.ok) matched++;
+    const state = key => [small(key === "plan_status" ? "规划" : "执行"),stageStatus(x,stage,key),
+      paired ? " → " : null,paired ? stageStatus(y,stage,key) : null];
+    const cells = fields.map(([key,,unit],i) => {
+      const result = match ? evaluationResult(before,after,key,unit,match) : null;
+      if (result) {
+        counts[i][result]++;
+        if (result !== "missing" && result !== "excluded") values[i].push([before[key],after[key]]);
+      }
+      return evaluationCell(before,after,key,unit,result,paired);
+    });
     return [
-      c.id,[x?detailsLink(x,"基线"):"基线未运行",small(y?detailsLink(y,"对比"):"对比未运行")],
-      [status(x?.status || "unrun")," → ",status(y?.status || "unrun")],
-      match.ok ? element("span","条件匹配","cond-ok") :
-        element("span",(match.different ? "测试条件不同，不宜直接比较" : "条件不足，未计算差值") + " · " + match.labels.join("、"),"comparison-reason"),
-      [display(x?.metrics.mode_sequence)," → ",display(y?.metrics.mode_sequence)],
-      ...[["planner_s","s"],["first_certified_s","s"],["plan_s","s"],["prepare_s","s"],
-        ["switches","次"],["spacing_m","m"],["clearance_m","m"],["rmse_m","m"]]
-        .map(([key,unit]) => delta(x?.metrics[key],y?.metrics[key],key,unit,match.ok)),
+      [element("strong",item.id),small(item.direction || item.area),
+       x ? detailsLink(x,paired ? "基线记录" : "回放与归档") : null,
+       y ? small(detailsLink(y,"对比记录")) : null,
+       x && !base.id ? small(versionName(x)) : null,
+       assembly ? assemblyCars(x,y) : null],
+      [element("div",state("plan_status")),element("div",state("execution_status"))],
+      ...cells,
+      ...(match ? [match.ok ? element("span","条件匹配","cond-ok") : small(match.labels.join("、"))] : []),
     ];
   });
+  const summary = paired ? element("details",[
+    element("summary","改善、回退与缺失统计"),
+    table(["指标","同条件均值","改善","回退","持平","未测","未比较"],
+      fields.map(([,label,unit],i) => {
+        const averages = values[i].length ? [0,1].map(side =>
+          measured(values[i].reduce((sum,pair) => sum+pair[side],0)/values[i].length,unit,unit==="m" ? 4 : 2)).join(" → ") : "未测";
+        return [label,averages,...Object.values(counts[i]).map(String)];
+      }),"evaluation-totals"),
+    element("p","未比较包括输入、指标口径或阶段结果无法配对的用例。","help"),
+  ],"evaluation-summary") : null;
+  const title = (base.suite === "v41" ? "V4.1 CTS" : task === "double" ? "双车叶片" : "三车 CTS")
+    + (assembly ? " · 集结评价" : " · 运输评价");
+  const replay = (target || base).id ? element("a","查看批次回放","button") : null;
+  if (replay) replay.href = "#paper-replays?batch="+(target || base).id;
   return element("section",[
-    element("div",[element("h2","对比 "+i+" · "+sha(base.commit)+" → "+sha(target.commit)),
-                   element("p","条件匹配 "+covered+" / "+cases.length+" · 差值以基线为分母")],"panel-heading"),
-    table(["用例","原始记录","状态变化","条件核对","运动模式","规划墙钟","首条认证","计划执行","轮端准备",
-      "模式切换","车间距误差","最小净空","位置 RMSE"],rows,"comparison-table"),
+    element("div",[element("div",[element("h2",title),element("p",descriptor)]),replay],"panel-heading"),
+    element("div",[...rates,paired ? small("可核对的同条件用例 "+matched+" / "+cases.length) : null,
+      task==="double" ? element("p","双车以挂接状态启动，集结不适用。") : null],"evaluation-rates"),
+    table(["论文用例 / 回放","阶段结果",...fields.map(([key,label,unit]) =>
+      [label,small(key==="execution_s" ? "仿真 s" : unit)]),...(paired ? ["条件核对"] : [])],
+      rows,"evaluation-table"),
+    summary,
   ],"panel");
+}
+
+function evaluationCharts(task, batches) {
+  const cases = paperCases(task,batches[0]?.suite);
+  const colors = ["#207b70","#497ab2","#b56131","#78549b"];
+  const charts = [["planner_s","运输规划耗时","s"],["execution_s","运输实际执行时间","仿真 s"],
+    ["spacing_m","最大队形误差","m"],["clearance_m","实测环境净距","m"]].map(([key,label,unit]) => {
+    const value = (batch,id) => batch.rows[id]?.evaluation.transport[key];
+    const maximum = Math.max(0,...batches.flatMap(batch => cases.map(({id}) => value(batch,id)).filter(Number.isFinite)));
+    if (!batches.some(batch => cases.some(({id}) => Number.isFinite(value(batch,id))))) return null;
+    const legend = element("div",batches.map((batch,i) => {
+      const swatch = element("i");
+      swatch.style.setProperty("--swatch",colors[i]);
+      return element("span",[swatch,sha(batch.commit)],"legend-chip");
+    }),"chart-legend");
+    return element("section",[
+      element("h3",label+" ("+unit+")"),legend,
+      element("div",cases.map(({id}) => element("div",[
+        element("span",id,"mono"),
+        element("div",batches.map((batch,i) => {
+          const sample = value(batch,id);
+          const bar = element("div","","chart-bar"+(Number.isFinite(sample) ? "" : " missing"));
+          bar.style.setProperty("--swatch",colors[i]);
+          bar.style.width = maximum && Number.isFinite(sample) ? 100*sample/maximum+"%" : "0%";
+          return element("div",[element("div",bar,"chart-track"),
+            element("span",measured(sample,"",unit==="m" ? 5 : 2),"chart-number mono")],"chart-line");
+        }),"chart-values"),
+      ],"chart-row")),"chart-rows"),
+    ],"panel chart");
+  }).filter(Boolean);
+  return charts.length ? element("details",[element("summary","运输指标图表"),
+    element("div",charts,"charts")],"panel details-panel") : null;
 }
 
 function compareRunsView(version, requested) {
@@ -796,11 +892,13 @@ function compareRunsView(version, requested) {
   }
 }
 
-async function detailView(id,version) {
+async function detailView(id,version,params) {
   const row = index.runs.find(item => item.id===id);
   const paperBlade = row?.task === "double" && paperCases("double").some(item => item.id === row.case_id);
-  const back = element("a",paperBlade ? "论文用例" : "返回开发历史","button");
-  back.href = paperBlade ? "#paper" : "#history";
+  const back = element("a",params?.has("paper") || paperBlade || row?.paper_section ? "论文用例" : "返回开发历史","button");
+  back.href = params?.has("paper") ? "#paper?"+new URLSearchParams(params.get("paper")) :
+              row?.paper_section ? "#paper?"+new URLSearchParams({batch:row.paper_batch,section:row.paper_section}) :
+              paperBlade ? "#paper" : "#history";
   if (!row) {view.replaceChildren(heading("实验记录","",back),empty("当前目录找不到这条记录。")); return;}
   view.replaceChildren(heading(nameOf(row),row.experiment_id,back),element("p","正在读取地图、参考轨迹和实测样本…","loading"));
   try {
@@ -820,7 +918,7 @@ async function detailView(id,version) {
     const values = element("section",[element("h2","归档指标"),element("div",METRICS.map(
       ([key,label,unit]) => metric(label,number(data.metrics[key],unit))),"metrics-grid")],"panel panel-pad");
     const facts = element("details",[element("summary","版本、场景和数据来源"),factList([
-      ["场景",display(data.scenario)+" / "+display(data.variant)],["车辆",TASKS[data.task] || data.task],
+      ["场景",display(data.scenario)+" / "+display(data.variant)],["车辆",vehicleLabel(data)],
       ["分支",display(data.branch,"未记录")],["Commit",display(data.commit,"未记录")],
       ["开始",data.started_at],["结束",data.finished_at],["规划器",data.planner],["控制器",data.controller],
       ["运输控制",display(TRANSPORT_CONTROL[data.transport_control],"未记录")],
@@ -829,7 +927,15 @@ async function detailView(id,version) {
       ["采样间隔",number(data.actual_period_s,"s",3)],
     ]),factList([["归档目录",data.path],...Object.entries(data.sources)],"source-list")],"panel details-panel");
     const notes = noteForm(data);
-    const metadata = element("div",[carArea,values],"section-stack");
+    const cars = Object.entries(data.evaluation?.assembly?.vehicles || {});
+    const timing = cars.length ? element("section",[
+      element("h2","集结发车与挂接"),
+      element("p","各时刻从共用的集结起始时刻算起。首次运动包含原地转向，首次平移取里程计线速度首次达到 0.05 m/s 的时刻。","help"),
+      table(["车辆","计划放行 (s)","首次运动 (s)","首次平移 (s)","实际挂接 (s)"],
+        cars.map(([id,car])=>["V"+id,...[car.release_s,car.first_motion_s,car.first_translation_s,car.execution_s]
+          .map(value=>measured(value,"",2))])),
+    ],"panel panel-pad") : null;
+    const metadata = element("div",[carArea,timing,values],"section-stack");
     const sensors = data.kind==="offline" ?
       element("p","离线规划结果，无闭环执行数据。","warning") :
       data.actual_count ? null : element("p","该记录没有可用的实测运动。","warning");
@@ -874,6 +980,200 @@ function noteForm(data) {
     data.kind==="offline" && data.task==="multi" ? small("此备注随同一离线批次一起保存。") : null,form],"panel details-panel");
 }
 
+async function thesisView(version, params) {
+  const sections = {single:"3.3.2　单车通行", assembly:"3.4.3　多车集结", planning:"3.6　协同运输规划", control:"第 4 章　协同控制"};
+  const aliases = {v3:"PPS · v3",v4:"JMPS · v4",v5:"MTCG · v5",lazy:"原集结调度",spatial_st:"空间优先＋时序调度",
+                   baseline:"B0",sec:"SEC",sccc:"SCCC"};
+  const states = {passed:"通过",failed:"失败",timed_out:"超时",launch_failed:"启动失败",cancelled:"已取消",
+                  pending:"待运行",unsupported:"版本不支持",not_run:"未运行"};
+  const section = Object.hasOwn(sections,params.get("section")) ? params.get("section") : "planning";
+  const change = (key,value) => {params.set(key,value);location.hash = "#paper?"+params;};
+  try {
+    const data = await get("/api/thesis?"+new URLSearchParams({batch:params.get("batch")||""}));
+    if (version !== routeVersion) return;
+    if (section==="single") Object.assign(aliases,{v5:"单车规划 · v5"},data.single_labels);
+    const previous = element("a","历史论文批次","button");
+    previous.href = "#paper?suite=legacy";
+    const title = heading("论文实验","固定地图、车辆起点和货物位姿",previous);
+    const sectionRows = data.sections[section];
+    if (!sectionRows) { view.replaceChildren(title,empty("当前归档目录还没有论文实验。"));return; }
+    const offline = data.offline_baseline?.sections?.[section];
+    const rows = offline?.length ? sectionRows.filter(row=>offline.some(old=>old.case===row.case &&
+      old.variant===row.variant)) : sectionRows;
+    const singleVersion = rows.find(row=>row.variant==="v5" && !row.baseline)?.variant ??
+      rows.find(row=>!row.baseline)?.variant;
+    const displayed = section==="single" ? [...rows].sort((a,b)=>a.case.localeCompare(b.case) ||
+      Number(b.variant===singleVersion)-Number(a.variant===singleVersion)) : rows;
+    const choose = select(data.batches.map(id => [id,id]),data.batch);
+    choose.onchange=()=>change("batch",choose.value);
+    const tabs = Object.entries(sections).map(([id,name])=>{
+      const link=element("a",name,"button");const next=new URLSearchParams(params);next.set("section",id);
+      link.href="#paper?"+next;if(id===section)link.setAttribute("aria-current","page");return link;
+    });
+    const counted = section==="single" ? rows.filter(row=>row.variant===singleVersion) : rows;
+    const status = counted.reduce((t,r)=>(t[r.status]=(t[r.status]||0)+1,t),{});
+    const summary = element("div",[
+      kpi("已通过",status.passed||0,counted.length+" 项实验"),kpi("已失败",(status.failed||0)+(status.timed_out||0)+(status.launch_failed||0),"含超时和启动失败"),
+      kpi("待运行",status.pending||0,"当前批次"),kpi("未执行／取消",(status.unsupported||0)+(status.not_run||0)+(status.cancelled||0),"详见各行结果")
+    ],"kpis");
+    const num = (v,n=2)=>Number.isFinite(v)?v.toFixed(n):"未测";
+    const modes = row => Array.isArray(row.motion_labels) ? row.motion_labels.join(" → ") :
+      /^[AOS]+$/.test(row.mode_sequence) ? [...row.mode_sequence].join(" → ") : row.mode_sequence || "未测";
+    const reverse = (t,m) => element("div",[num(t),Number.isFinite(m)?small(num(m)+" m"):null]);
+    const shown = displayed.map(r=>{
+      const run = index.runs.find(item=>r.archive ? item.experiment_id===r.archive :
+        item.paper_batch===data.batch && item.paper_section===section && item.case_id===r.case && item.paper_variant===r.variant);
+      const method = (aliases[r.variant]||r.variant)+(r.four_mount_port?"（四挂点适配）":"");
+      const result = [r.case,method,states[r.status]||r.status,num(r.planning_s),num(r.planned_s)];
+      if (section==="single") {
+        const measured = {closed_loop:"Gazebo + RViz",offline:"离线规划",archived:"历史归档"};
+        result[1]=element("div",[method,measured[r.measurement]?small(measured[r.measurement]):null]);
+        result[2]=element("span",result[2],"tabular");
+        result[2].style.whiteSpace="nowrap";
+        const execution=element("div",[num(r.actual_s),Number.isFinite(r.metrics?.rmse_m)?
+          small("位置 RMSE "+num(r.metrics.rmse_m,3)+" m"):null]);
+        result.push(execution,num(r.path_m,2),element("div",[num(r.forward_ackermann_m),
+          Number.isFinite(r.forward_share_pct)?small(num(r.forward_share_pct,1)+"%"):null]),num(r.oblique_m),num(r.switches,0),num(r.prepare_s),modes(r),
+          reverse(r.reverse_ackermann_s,r.reverse_ackermann_m),
+          reverse(r.actual_reverse_ackermann_s,r.actual_reverse_ackermann_m),num(r.actual_longitudinal_reverse_m));
+      }
+      if (section==="control") result.push(num(r.metrics?.planner_s));
+      if (section==="planning") result.push(num(r.switches,0),num(r.reverse_ackermann_s));
+      if (section==="assembly") {
+        const ids=Object.keys(r.assignment||{}).sort((a,b)=>Number(a)-Number(b));
+        const perCar=(values,digits,defaultValue)=>values && ids.length ?
+          ids.map(id=>num(values[id]??defaultValue,digits)).join(" / "):"未测";
+        result.push(perCar(r.delays,2),perCar(r.extensions,2,0),perCar(r.assignment,0),num(r.spatial_conflict_pairs,0));
+      }
+      if (section==="control") result.push(num(r.actual_s),num(r.metrics?.rmse_m,3));
+      if (section==="control") result.push(num(r.max_pairwise_spacing_error_m,3),num(r.max_mount_error_m,3));
+      result.push(run ? element("span",[r.status==="passed"?"":(r.reason||"")+" ",
+        detailsLink(run,r.status==="passed"?"回放":"记录",section==="single"?params.toString():null)]) : r.reason||"");
+      return result;
+    });
+    const headers=["用例","算法","结果",section==="control"?"参考轨迹规划 (s)":"规划耗时 (s)","计划执行 (s)"];
+    if(section==="single") {
+      headers.push("实际执行 (s)","路径 (m)","前进 A (m)","O 平移 (m)","切换 (次)","Prepare (s)","计划运动模式","计划 A 倒车 (s)","实测 A 倒车 (s)","实测纵向后退 (m)");
+    }
+    if(section==="control")headers.push("联调接收及认证 (s)");
+    if(section==="planning")headers.push("切换次数","倒车 A (s)");
+    if(section==="assembly")headers.push("推迟发车 (s)","行驶中让行增加 (s)","各车挂点","扫掠可能相交的车对数");
+    if(section==="control")headers.push("实际执行 (s)","位置 RMSE (m)");
+    if(section==="control")headers.push("车间距最大偏差 (m)","最大挂点误差 (m)");
+    headers.push("原因或回放");
+    const explanations = {single:"规划耗时取计算机墙钟，实际执行取仿真时钟。前进 A 占比按车体中心平移里程计算，原地 S 的里程为零。切换统计相邻运动段的 A/O/S 变化。实测纵向后退累计 A 和 O 中里程计纵向速度低于 −0.02 m/s 的距离。A 倒车另列。",
+      assembly:"每组两种调度共用起点、挂点、速度和碰撞约束。按车号依次列出发车等待、通过减速增加的行驶时间和所选挂点。扫掠可能相交的路径按行驶时序逐对认证。",
+      planning:"离线、预挂接。三个规划器使用相同输入和完整车货包络认证。",
+      control:"同一用例的三个控制器在 Gazebo 与 RViz 中执行同一条第 3.6 节轨迹。联调时单独计量接收及认证耗时，实际执行时间取仿真时钟。"};
+    if(data.selection?.selected) {
+      const winner=data.selection.selected, total=new Set(data.sections.planning.map(row=>row.case)).size;
+      explanations.control+=" 本批次选用 "+(aliases[winner]||winner)+"，规划通过 "+data.selection.passed[winner]+"/"+total+" 例。";
+    }
+    const variants=[...new Set(rows.map(row=>row.variant))];
+    const coverage=variants.map(v=>{
+      const trials=rows.filter(row=>row.variant===v);
+      const passed=trials.filter(row=>row.status==="passed").length;
+      return (aliases[v]||v)+"　"+passed+"/"+trials.length+" 通过";
+    });
+    const panel=element("section",[element("h2",sections[section]),element("p",explanations[section],"muted"),
+                                  variants.length>1?element("p",coverage.join("　　")):null],"panel");
+    const comparisons={single:variants.filter(v=>v!==singleVersion).map(v=>[singleVersion,v]),
+      assembly:[["spatial_st","lazy"]],
+      planning:[["v5","v4"],["v5","v3"],["v4","v3"]],
+      control:[["sccc","baseline"],["sec","baseline"],["sccc","sec"]]};
+    if(offline?.length) {
+      const fmt = (a,b,digits=2) => Number.isFinite(a) && Number.isFinite(b) ?
+        num(a,digits)+" → "+num(b,digits) : "未测";
+      const columns=["用例","算法","结果（旧 → 新）","规划耗时 (s)","计划执行 (s)"];
+      if(section==="planning")columns.push("模式切换 (次)");
+      const values=offline.map(old=>{
+        const current=rows.find(row=>row.case===old.case && row.variant===old.variant);
+        const outcome=row=>states[row?.status]||row?.status||"未测";
+        const cells=[old.case,aliases[old.variant]||old.variant,outcome(old)+" → "+outcome(current),
+          fmt(old.planning_s,current?.planning_s),fmt(old.planned_s,current?.planned_s)];
+        if(section==="planning")cells.push(fmt(old.switches,current?.switches,0));
+        return cells;
+      });
+      panel.append(element("h3","同输入离线回归"),
+        element("p","基线 "+data.offline_baseline.build.slice(0,12)+" → 当前 "+data.build.slice(0,12),"muted"),
+        table(columns,values));
+    } else if(comparisons[section]?.length){
+      const choices=comparisons[section];
+      const [newer,old]=choices.find(pair=>pair.join("_vs_")===params.get("pair"))||choices[0];
+      const selector=select(choices.map(pair=>[pair.join("_vs_"),pair.map(v=>aliases[v]||v).join(" 对比 ")]),
+        [newer,old].join("_vs_"));
+      selector.onchange=()=>change("pair",selector.value);
+      const fields=section==="control"?[["实际执行 (s)","actual_s"],["跟踪位置 RMSE (m)","rmse_m"],
+        ["最大挂点误差 (m)","max_mount_error_m"],["车间距最大偏差 (m)","max_pairwise_spacing_error_m"]]:
+        [["规划耗时 (s)","planning_s"],["计划执行时间 (s)","planned_s"]];
+      if(section==="planning")fields.push(["模式切换次数","switches"],["倒车 A (s)","reverse_ackermann_s"]);
+      const singleActual = new Set(["actual_s","actual_reverse_ackermann_s","actual_reverse_ackermann_m","actual_longitudinal_reverse_m"]);
+      if(section==="single")fields.push(["实际执行 (s)","actual_s"],["计划路径 (m)","path_m"],["前进 A 占比 (%)","forward_share_pct"],["O 平移 (m)","oblique_m"],
+        ["计划模式切换 (次)","switches"],["同向 A→A 停车 (次)","same_gear_a_stops"],
+        ["同向 A→A 准备 (s)","same_gear_a_prepare_s"],["计划 Prepare (s)","prepare_s"],
+        ["计划 A 倒车 (s)","reverse_ackermann_s"],["计划 A 倒车 (m)","reverse_ackermann_m"],
+        ["实测 A 倒车 (s)","actual_reverse_ackermann_s"],["实测 A 倒车 (m)","actual_reverse_ackermann_m"],
+        ["计划纵向后退 (m)","longitudinal_reverse_m"],["实测纵向后退 (m)","actual_longitudinal_reverse_m"]);
+      const pairs = rows.filter(r=>r.variant===newer).map(current=>{
+        const base=rows.find(r=>r.case===current.case && r.variant===old);
+        const match=section==="single"?checkedConditions(current,base):{ok:true,labels:[]};
+        const comparableExecution=match.ok && base?.measurement==="closed_loop" &&
+          current.measurement==="closed_loop" && same(base.execution_conditions,current.execution_conditions);
+        return {current,base,match,comparableExecution};
+      });
+      const changes=fields.map(([label,key])=>{
+        let up=0,down=0,same=0,missing=0;
+        const regressions=[];
+        for(const {current,base,match,comparableExecution} of pairs){
+          const comparable=match.ok && (section!=="single" || !singleActual.has(key) || comparableExecution);
+          const before=base?.[key]??base?.metrics?.[key], after=current[key]??current.metrics?.[key];
+          if(!comparable || base?.status!=="passed" || current.status!=="passed" || !Number.isFinite(before) || !Number.isFinite(after)){missing++;continue;}
+          const delta=after-before, digits=key==="switches"?0:key.endsWith("_m")?3:2;
+          if(Math.abs(delta)<.5*10**(-digits))same++;else if(key==="forward_share_pct" ? delta>0 : delta<0)up++;
+          else {down++;regressions.push(current.case+" "+(delta>0?"+":"")+num(delta,digits));}
+        }
+        return [label,String(up),String(down),String(same),String(missing),regressions.join("，")||"—"];
+      });
+      panel.append(element("h3","同用例比较"),choices.length>1?field("比较算法",selector):element("p",(aliases[newer]||newer)+" 对比 "+(aliases[old]||old)),
+        table(["指标","改善","回退","持平","未能对比","回退用例和差值"],changes));
+      if(section==="single") {
+        const values = pairs.map(({current,base,match,comparableExecution})=>{
+          const comparison = match.ok ? (comparableExecution ? "规划与实测条件一致" :
+            base?.measurement==="closed_loop" && current.measurement==="closed_loop" ?
+              "规划条件一致，执行配置有差异" : "规划条件一致") : match.labels.join("、");
+          return [current.case,comparison,
+            ...[["forward_share_pct",1],["oblique_m",2],["switches",0],["same_gear_a_stops",0],["same_gear_a_prepare_s",2],["longitudinal_reverse_m",2],["actual_longitudinal_reverse_m",2],["planned_s",2],["actual_s",2]].map(([key,digits])=>{
+              if(!match.ok || (singleActual.has(key) && !comparableExecution) ||
+                 current.status!=="passed" || base?.status!=="passed" || !Number.isFinite(current[key]) ||
+                 !Number.isFinite(base[key]))return "—";
+              return num(base[key],digits)+" → "+num(current[key],digits);
+            })];
+        });
+        panel.append(table(["用例","条件核对","前进 A (%)","O 平移 (m)","切换 (次)","同向 A→A 停车 (次)","相应准备 (s)","计划纵向后退 (m)","实测纵向后退 (m)","计划执行 (s)","实际执行 (s)"],values));
+      }
+    }
+    if(section==="assembly" && data.field_runs?.length){
+      const fieldRows=data.field_runs.map(r=>{
+        const ordered=Object.entries(r.timings).sort(([a],[b])=>Number(a)-Number(b)).map(([,t])=>t);
+        const times=key=>ordered.map(t=>num(t[key])).join(" / ");
+        const replay=(archive,label)=>{
+          const run=index.runs.find(item=>item.experiment_id===archive);
+          return run?detailsLink(run,label):archive;
+        };
+        return [r.case,aliases[r.strategy]||r.strategy,states[r.status]||r.status,times("scheduled_release_s"),
+          times("first_motion_s"),times("first_translation_s"),times("docked_s"),
+          [replay(r.archive,"本次实测"),small(replay(r.source_run,"原现场记录"))]];
+      });
+      panel.append(element("h3","现场用例的实际发车与挂接"),
+        element("p","按车号列出 Gazebo 读数。复测匹配本批次构建、地图、起终点、车位和集结配置。原现场记录保留当时的地图。","help"),
+        table(["用例","调度","结果","计划放行 (s)","首次运动 (s)","首次平移 (s)","实际挂接 (s)","回放"],fieldRows));
+    }
+    if(comparisons[section]?.length)panel.append(element("h3","逐用例结果与回放"));
+    panel.append(table(headers,shown));
+    view.replaceChildren(title,element("div",[choose,...tabs],"fields"),summary,panel);
+  } catch(error) {if(version===routeVersion)view.replaceChildren(empty(error.message));}
+}
+
 async function render() {
   if (!index) return;
   const version = ++routeVersion;
@@ -886,8 +1186,16 @@ async function render() {
     if (anchor.dataset.page===page) anchor.setAttribute("aria-current","page");
     else anchor.removeAttribute("aria-current");
   }
-  if (key.startsWith("run/")) await detailView(key.slice(4),version);
-  else if (key==="paper") paperView(version,params.get("batch"),params.get("blade"));
+  if (key.startsWith("run/")) await detailView(key.slice(4),version,params);
+  else if (key==="paper") {
+    const batch = params.get("batch");
+    if (!params.get("suite") && !params.get("blade") && (!batch || !index.batches.some(item=>item.id===batch))) {
+      await thesisView(version,params);return;
+    }
+    const v41 = params.get("suite") === "v41" || index.batches.find(item => item.id === batch)?.suite === "v41";
+    if (v41) v41PaperView(version,batch);
+    else paperView(version,batch,params.get("blade"));
+  }
   else if (key==="paper-replays") paperReplayView(version,params.get("batch"),params.get("case"));
   else if (key==="compare") compareView(version,ids("batches"),params.get("task"),params.get("kind"));
   else if (key==="compare-runs") compareRunsView(version,ids("runs"));

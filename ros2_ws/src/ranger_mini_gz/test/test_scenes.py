@@ -1,3 +1,4 @@
+from hashlib import sha256
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
@@ -5,7 +6,7 @@ import numpy as np
 import pytest
 
 from ranger_mini_gz.scene_generator import (
-    QUALIFICATION_SCENARIOS, SCENARIOS, clearance_summary, generate_scene, installed_paths, load_scene, read_map, scene_audit,
+    clearance_summary, generate_scene, installed_paths, load_scene, read_map, write_map,
 )
 from ranger_mini_gz.scene_geometry import Obstacle, interpolate, rasterize
 
@@ -21,8 +22,8 @@ def test_transport_task_resolves_four_mounts_and_binds_by_id(tmp_path):
     config.mkdir()
     (config / "transport_tasks.yaml").write_text("""
 custom:
-  map: port_01
-  variant: default
+  map: factory_indoor_01
+  variant: paper_cts
   formation:
     vehicle_ids: [8, 3, 12, 2]
     rectangle_spacing_m: [2.4, 1.2]
@@ -40,54 +41,14 @@ custom:
     request = transport_request(task, (5., 5., 0.), (10., 5., 0.), offsets=mounts)
     assert request.offsets == tuple(reversed(task.offsets))
     assert request.starts[0] == (3.8, 4.4, 0.)
-    with pytest.raises(ValueError, match="at most 3 vehicles"):
-        request.native(None, {}, .05, 300.)
+    grid = (dict(resolution=.1, origin=(0., 0., 0.)), np.zeros((12, 16), dtype=np.int8))
+    native = request.native(grid, {}, .05, 300.)
+    assert [row[:2] for row in native["vehicles"]] == list(request.offsets)
+    assert native["start"]["heading"] == [pose[2] for pose in request.starts]
+    assert native["goal"]["constrain_heading"] == [not task.goal_heading_free] * 4
     mounts[2] = mounts[8]
     with pytest.raises(ValueError, match="each task mount exactly once"):
         transport_request(task, request.start, request.goal, offsets=mounts)
-
-
-def test_tight_blade_mountain_uses_one_width_along_its_entire_road():
-    scene = load_scene("blade_mountain_hard", paths=paths())
-    site = scene.blade_site
-    assert site.road.equals(site.centreline.buffer(1.45, cap_style="flat", quad_segs=64))
-    audit = scene_audit(scene)
-    for endpoint in ("start", "goal", "key_pose"):
-        assert audit[endpoint]["inside_road"]
-    assert audit["street_witness"]["conservative_lower_bound_m"] > 0.
-
-
-def test_upper_inside_street_house_aligns_with_both_kerbs():
-    import shapely as sg
-    from ranger_mini_gz.blade_world import buildings
-
-    scene = load_scene("blade_right_angle_hard", paths=paths())
-    site = scene.blade_site
-    _, footprints = buildings(site, sg.box(0, 0, *scene.size))
-    house = next(p for p in footprints if p.covers(sg.Point(37, 43)))
-    _, _, east, north = house.bounds
-    assert east == pytest.approx(40.925 - .352)
-    assert north == pytest.approx(46.925 - .352)
-    assert house.distance(site.road) == pytest.approx(.352)
-
-
-def test_tight_roundabout_uses_tangent_entrances_and_narrower_cross_sections():
-    import shapely as sg
-
-    scene = load_scene("blade_roundabout_hard", paths=paths())
-    road = scene.blade_site.road
-    assert road.is_valid and len(road.interiors) == 1
-    assert road.intersection(sg.LineString([(12, 32), (12, 48)])).length == pytest.approx(5.60)
-    assert road.intersection(sg.LineString([(40, 40), (57, 57)])).length == pytest.approx(5.45, abs=.001)
-
-    # The four approach end caps retain their right angles. The roadway
-    # between them has only the small angle changes used to sample the arcs.
-    points = np.asarray(road.exterior.coords[:-1])
-    edges = np.roll(points, -1, axis=0) - points
-    yaws = np.arctan2(edges[:, 1], edges[:, 0])
-    turns = (yaws - np.roll(yaws, 1) + np.pi) % (2*np.pi) - np.pi
-    interior = np.max(np.abs(points - [40, 40]), axis=1) < 35.99
-    assert np.max(np.abs(turns[interior])) < .01
 
 
 def parse_collision(model):
@@ -108,10 +69,9 @@ def parse_collision(model):
     return Obstacle.load(row)
 
 
-@pytest.mark.parametrize("name", (*SCENARIOS, *QUALIFICATION_SCENARIOS))
-def test_sdf_collision_raster_and_visual_only_objects(name, tmp_path):
+def test_factory_sdf_collision_raster_and_visual_only_objects(tmp_path):
     locations = paths()
-    scene = load_scene(name, paths=locations)
+    scene = load_scene("factory_indoor_01", "paper_cts", paths=locations)
     manifest = generate_scene(scene, tmp_path, "formation", locations[0] / "config/ranger.gui.config",
                               audit=False)
     world = ET.parse(tmp_path / "world.sdf")
@@ -142,8 +102,8 @@ def test_sdf_collision_raster_and_visual_only_objects(name, tmp_path):
 
 def test_grid_origin_and_pgm_row_order(tmp_path):
     locations = paths()
-    scene = load_scene("factory_indoor_01", paths=locations)
-    generate_scene(scene, tmp_path, "single", locations[0] / "config/ranger.gui.config", audit=False)
+    scene = load_scene("factory_indoor_01", "paper_cts", paths=locations)
+    generate_scene(scene, tmp_path, "formation", locations[0] / "config/ranger.gui.config", audit=False)
     metadata, grid = read_map(tmp_path / "map.yaml")
     row, column = int(8.85 / .05), int(8.55 / .05)  # CNC 01, in the north row.
     assert metadata["origin"] == [0, 0, 0]
@@ -153,10 +113,10 @@ def test_grid_origin_and_pgm_row_order(tmp_path):
     assert pixels[row * grid.shape[1] + column] == 254
 
 
-def test_default_factory_west_limit_is_single_car_only():
+def test_dense_factory_preserves_the_west_passage_clearance():
     locations = paths()
-    scene = load_scene("factory_indoor_01", paths=locations)
-    assert scene.variant == "west_single_lane"
+    scene = load_scene("factory_indoor_01", "paper_cts", paths=locations)
+    assert scene.variant == "paper_cts"
     obstacles = {obstacle.name: obstacle for obstacle in scene.obstacles}
     barrier = obstacles["west_single_lane_barrier"]
     opening = barrier.bounds[0][0] - obstacles["boundary_west"].bounds[1][0]
@@ -167,75 +127,105 @@ def test_default_factory_west_limit_is_single_car_only():
     route = clearance_summary(scene, "single", ((pose, None) for pose in interpolate(straight)))
     assert route["robot1"]["distance_m"] == pytest.approx(.30)
 
-    legacy = load_scene(scene.name, "default", paths=locations)
-    assert barrier.name not in {obstacle.name for obstacle in legacy.obstacles}
-
-
-@pytest.mark.parametrize("variant,width,minimum", [
-    ("wide", 3.60, .25), ("default", 3.20, .25), ("critical", 3.00, .05),
-    ("too_narrow", 2.60, 0.00),
+@pytest.mark.parametrize(("name", "geometry", "planning", "physical"), [
+    ("f_v5_1_trunk_transport",
+     "5236db097c2d73b96922d207475d5506c4a1613dadef02918a3a9213425442be",
+     "ffa3daa35202eb18d4069abea32dbacfa5b377ac5cfc61285478f0c64e4bae5b",
+     "f7b10012c28ef096d42e28d687709c9c54c3b62c14706c219802d3131c4a752f"),
+    ("v4_a_jacket_hard",
+     "02ac989814898c5d0e504a0e7db5f523415319ef4f6db57f7b5e27954a182776",
+     "22733b24848e902b75541a5f21ca833e006deaf8eb6772ff2eb6cf38ff0f4154",
+     "432586be4c70fdc0397dfb819ddb86b808c5528d4f76f83c2da57d36c086cbb5"),
+    ("v4_d_rocket_hard",
+     "92da9aac3dc235dcb55cc6e0fdc8cdb08be75898297e30095e4bc8e83dff1c17",
+     "f6133c0c09c6ecfe0942448067460d3b49218e73565a009f813368f548d03de6",
+     "7b903918509b62f96551babd9ffc38163679a91d453c055e58edfd1c5144fde7"),
+    ("v4_c_launcher_hard",
+     "04152b03567b6b4fec11946e695358902e6aaaf898fd163649c80553897f4655",
+     "1861d0e3f973c8a2574bd79f66bca31250b0d5afd69c231f6106262b1a644e9f",
+     "0b31e7338c8032066b2ab5f0cf499fe3f8ad40e26cdc9a2261a28ab7b7f57a50"),
 ])
-def test_pinch_width_and_sampled_wedge_clearance(variant, width, minimum):
-    scene = load_scene("factory_indoor_01", variant, paths=paths())
-    report = scene_audit(scene)["reference_route"]
-    assert scene.pinch_width == pytest.approx(width)
-    assert report["formation"]["cargo"]["distance_m"] == pytest.approx(minimum)
-    assert report["single"]["robot1"]["distance_m"] > .7
-    if variant != "too_narrow":
-        assert all(report["formation"][f"robot{i}"]["distance_m"] > 0 for i in (1, 2, 3))
-    else:
-        assert report["formation"]["cargo"]["obstacle"] == "cabinet_pinchoff"
+def test_retained_frozen_geometry_and_grids_remain_identical(name, geometry, planning, physical, tmp_path):
+    scene = load_scene(name, paths=paths())
+    assert scene.frozen_geometry_sha256 == geometry
+    for stem, expected, raw in (("map", planning, False), ("map_physical", physical, True)):
+        write_map(scene, tmp_path, stem, scene.resolution, physical=raw)
+        assert sha256((tmp_path / f"{stem}.pgm").read_bytes()).hexdigest() == expected
 
 
-def test_dual_blade_sweep_and_mounts_use_continuous_geometry():
-    pytest.importorskip("shapely", minversion="2.1")
-    from ranger_mini_gz.blade_certify import BladeCertifier
+@pytest.mark.parametrize(("name", "digest"), [
+    ("single_map04", "2fea924069231f0a1b3b826ce660b8b213c04e2665922f4e47ed26fe4f08dba8"),
+    ("single_map05", "0856ad0af795b09e17e01e41bbf7c0f819170f53c93c6df718ed8342749ba718"),
+    ("single_map07", "c9c424ec15670ee3fbb61d3efdb2f7106493f64276378a827c96caf44e5a8021"),
+    ("single_map08", "e4d8551f6ae9eb7a06c561cbf2334aaa5fe06dfddefad4f9bd8b4e3e10aa5565"),
+    ("single_map09", "49092b2eaabdf9abed44a2159e41ad4cfa78adcf7d5c84e3966c79728eec0d06"),
+    ("single_map15", "6624c67f7f64db2f636fecf0aaeba8d8e61e773f411116c7bd02afe9cf547d0f"),
+])
+def test_restored_single_car_rasters_match_history_and_simulator_collision(name, digest, tmp_path):
+    locations = paths()
+    raw = locations[0] / "scenarios" / "single_history" / f"{name}.pgm"
+    assert sha256(raw.read_bytes()).hexdigest() == digest
+    scene = load_scene(name, paths=locations)
+    assert list(scene.spawn_poses("single")) == [1]
+    assert set(scene.experiments) == {"single"}
+    generate_scene(scene, tmp_path, "single", locations[0] / "config/ranger.gui.config", audit=False)
+    spec, source = read_map(raw.with_suffix(".yaml"))
+    scales = {"04": .5, "05": .7, "07": .8, "08": 1.3, "09": 1., "15": .8}
+    scale = scales[name[-2:]]
+    previous = 1.2 if name.endswith("08") else 1.
+    assert scene.resolution == pytest.approx(spec["resolution"] * scale)
+    original_center = np.asarray(spec["origin"][:2]) + np.asarray(source.shape[::-1]) * spec["resolution"] / 2
+    for key in ("start", "goal"):
+        pose = scene.experiments["single"][key]
+        pick = spec[key]
+        assert np.allclose((np.asarray(pose[:2])-original_center)/scale,
+                           (np.asarray(pick[:2])-original_center)/previous)
+        assert pose[2] == pick[2]
+    metadata, published = read_map(tmp_path / "map.yaml")
+    assert np.array_equal(published, source)
+    assert metadata["resolution"] == scene.resolution
+    assert tuple(metadata["origin"]) == scene.map_origin
 
-    scene = load_scene("blade_right_angle_01", paths=paths())
-    experiment = scene.experiments["blade_pair"]
-    waypoints = [experiment[p] if isinstance(p, str) else p
-                 for p in scene.blade_site.config["geometric_reference"]]
-    trajectory = np.array(tuple(interpolate(waypoints)))
-    headings = np.repeat(trajectory[:, 2:], 2, axis=1)
-    checker = BladeCertifier(scene)
-    reference = checker.certify(trajectory, headings)
-    assert reference["passed"]
-    assert reference["swept_grid_clearance_lower_bound_m"] > .35
-
-    endpoints = [0, len(trajectory) - 1]
-    assert checker.check_poses(trajectory[endpoints], headings[endpoints]).all()
-    shortcut = checker.certify(trajectory[endpoints], headings[endpoints])
-    assert shortcut["reason"] == "swept_clearance_not_certified"
-
-    centers = checker.mount_centers(trajectory)
-    centers[len(centers) // 2, 1, 1] += .025
-    measured = checker.certify(trajectory, headings, vehicle_centers=centers, mount_tolerance_m=.005)
-    assert measured["reason"] == "mount_alignment"
-    assert measured["max_mount_error_m"] == pytest.approx(.025)
-
-    occupied = scene.blade_site.occupied(scene.size, scene.resolution)
-    x, y, _ = trajectory[0]
-    occupied[int(y / scene.resolution), int(x / scene.resolution)] = True
-    raster_check = BladeCertifier(scene, occupied).certify(trajectory, headings)
-    assert raster_check["reason"] == "grid_sample_clearance"
-    assert raster_check["first_failure"]["body"] == "blade"
+    models = ET.parse(tmp_path / "world.sdf").findall("world/model")
+    collisions = [parse_collision(model) for model in models if model.get("name") != "ground"]
+    assert {item.name for item in collisions} == {item.name for item in scene.obstacles}
+    reconstructed = np.zeros(source.shape, dtype=bool)
+    for obstacle in collisions:
+        indices = (np.array(obstacle.bounds) - scene.map_origin[:2]) / scene.resolution
+        corners = np.rint(indices).astype(int)
+        assert np.allclose(indices, corners, rtol=0., atol=1e-5)
+        (x0, y0), (x1, y1) = corners
+        reconstructed[y0:y1, x0:x1] = True
+    assert np.array_equal(reconstructed, source > 0)
 
 
-def test_tighter_blade_scenes_keep_endpoints_and_use_the_shared_rviz_layout(tmp_path):
-    pytest.importorskip("shapely", minversion="2.1")
+def test_f_v51_hidden_payload_keeps_the_shared_road_and_two_vehicle_rviz_layout(tmp_path):
     from ament_index_python.packages import get_package_share_directory
     from ranger_mini_gz.rviz_layout import rviz_config
-    from ranger_mini_gz.scene_generator import BLADE_HARD_SCENES, BLADE_SCENES, read_yaml
+    from ranger_mini_gz.scene_generator import read_yaml
 
-    for original, tightened in zip(BLADE_SCENES, BLADE_HARD_SCENES):
-        baseline, narrow = (load_scene(name, paths=paths()) for name in (original, tightened))
-        assert narrow.cargo.outline == baseline.cargo.outline
-        assert narrow.offsets == baseline.offsets
-        for pose in ("start", "goal"):
-            assert narrow.experiments["blade_pair"][pose] == baseline.experiments["blade_pair"][pose]
+    locations = paths()
+    scene = load_scene("f_v5_1_trunk_transport", paths=locations)
+    metadata = generate_scene(scene, tmp_path, "formation", locations[0] / "config/ranger.gui.config",
+                              audit=False, show_payload=False)
+    assert set(metadata["spawn_poses"]) == {"robot1", "robot2"}
+    assert not metadata["cargo"]["initially_visible"]
+    assert metadata["cargo"]["outline_xy_m"] == list(map(list, scene.cargo.outline))
+
+    formation = ET.parse(tmp_path / "world.sdf")
+    single = ET.parse(tmp_path / "world_single.sdf")
+    formation_models, single_models = ({model.attrib["name"]: model for model in world.findall("world/model")}
+                                       for world in (formation, single))
+    assert set(formation_models) - set(single_models) == {scene.cargo.name}
+    assert all(obstacle.name in single_models for obstacle in scene.obstacles)
+    assert not any(name.startswith("robot") for name in formation_models)
+    cargo = formation_models[scene.cargo.name]
+    assert float(cargo.findtext("pose").split()[2]) < 0
+    assert cargo.find("link/visual/geometry/mesh/uri") is not None
 
     description = Path(get_package_share_directory("ranger_mini_description"))
-    filename = rviz_config(description, tmp_path, narrow, "blade_pair", tracking_dashboard=True, experiment_id="test")
+    filename = rviz_config(description, tmp_path, scene, "formation", tracking_dashboard=True,
+                           interactive=True, experiment_id="test", workbench=True)
     layout = read_yaml(filename)
     assert any(panel["Class"] == "fwis_rviz_plugins/PlanningPanel" for panel in layout["Panels"])
     displays = layout["Visualization Manager"]["Displays"]

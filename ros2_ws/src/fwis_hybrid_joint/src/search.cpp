@@ -1,4 +1,5 @@
 #include "fwis_hybrid_joint/model.hpp"
+#include "fwis_hybrid_joint/assembly_geometry.hpp"
 #include "fwis_hybrid_joint/route.hpp"
 #include "nlp_api.h"
 #include "clock.hpp"
@@ -315,7 +316,7 @@ HJProblem problem(const Request& r,const Seed& seed,const SolveOptions& options,
   double psi=p.start[2];
   for(int k=0;k<p.count;++k){
     auto& ph=p.phase[k];ph.mode=static_cast<int>(seed.seq[k]);ph.spans=1;
-    std::fill_n(ph.gear,3,1);
+    std::fill_n(ph.gear,p.bodies,1);
     auto fraction=[&](int index){
       if(seed.curved_oblique && moving==2 && index==1)return seed.switch_station;
       return index/double(std::max(1,moving));
@@ -441,7 +442,8 @@ std::vector<HJSeparation> separators(const Request& r,const HJProblem& graph,con
   for(int k=0;k<graph.count&&!run.stop();++k){
     const auto& a=graph.phase[k];if(a.mode==2 || (witness && witness->phase!=k))continue;
     Phase phase;phase.mode=static_cast<Mode>(a.mode);phase.duration=1;
-    std::copy_n(a.h0,3,phase.heading0.begin());std::copy_n(a.gear,3,phase.gear.begin());
+    std::copy_n(a.h0,graph.bodies,phase.heading0.begin());
+    std::copy_n(a.gear,graph.bodies,phase.gear.begin());
     for(int j=0;j<a.spans;++j) {
       Piece q;std::copy_n(a.coefficient[j][0],6,q.x.begin());std::copy_n(a.coefficient[j][1],6,q.y.begin());
       std::copy_n(a.coefficient[j][2],6,q.yaw.begin());phase.pieces.push_back(q);
@@ -578,13 +580,13 @@ Phase wheel_preparation(const Request& r,const Sample& first,const Gears& gear,d
 
 Plan expand(const Request& r,const HJProblem& p) {
   Plan plan;
-  std::array<std::array<double,4>,3> prior{};
-  Mode prev=Mode::A;Gears gear{1,1,1};
+  VehicleSlots<std::array<double,4>> prior{};
+  Mode prev=Mode::A;auto gear=uniform_vehicle_slots(1);
   for(int k=0;k<p.count;++k) {
     const auto& a=p.phase[k];
     Phase ph; ph.mode=static_cast<Mode>(a.mode);ph.duration=std::max(a.tau,r.limits.min_motion_duration);ph.cruise_ramp_fraction=a.cruise_ramp_fraction;
-    std::copy_n(a.h0,3,ph.heading0.begin());std::copy_n(a.h1,3,ph.heading1.begin());
-    std::copy_n(a.gear,3,ph.gear.begin());
+    std::copy_n(a.h0,p.bodies,ph.heading0.begin());std::copy_n(a.h1,p.bodies,ph.heading1.begin());
+    std::copy_n(a.gear,p.bodies,ph.gear.begin());
     for(int j=0;j<a.spans;++j){Piece piece;
       std::copy_n(a.coefficient[j][0],6,piece.x.begin());std::copy_n(a.coefficient[j][1],6,piece.y.begin());
       std::copy_n(a.coefficient[j][2],6,piece.yaw.begin());ph.pieces.push_back(piece);}
@@ -675,16 +677,7 @@ std::optional<Plan> retime_mixed_channel(const Request& r,const HJProblem& graph
 // A pointwise determinant excludes only an exact endpoint. With a heading
 // tolerance the inactive tangent proof must hold over the whole neighborhood.
 struct MountRank {bool exact{}, whole_neighborhood{};};
-MountRank rank_at_boundary(const Request& r,const Boundary& b){
-  if(r.vehicles.size()!=3 || !b.constrain_reference_yaw ||
-     std::any_of(b.constrain_heading.begin(),b.constrain_heading.end(),[](bool v){return !v;}))return {};
-  std::array<std::array<double,3>,3> row{};double radii2=0.;
-  for(std::size_t i=0;i<3;++i){
-    auto f=r.vehicles[i];double c=std::cos(b.reference.yaw),s=std::sin(b.reference.yaw);
-    double rx=c*f[0]-s*f[1],ry=s*f[0]+c*f[1];double h=b.heading[i];
-    row[i]={-std::sin(h),std::cos(h),std::sin(h)*ry+std::cos(h)*rx};
-    radii2+=rx*rx+ry*ry;
-  }
+MountRank rank_of_triple(const std::array<std::array<double,3>,3>& row, double radii2) {
   double det=0., cofactors2=0.;
   for(int i=0;i<3;++i)for(int j=0;j<3;++j){
     const double c=row[(i+1)%3][(j+1)%3]*row[(i+2)%3][(j+2)%3]
@@ -693,8 +686,40 @@ MountRank rank_at_boundary(const Request& r,const Boundary& b){
     cofactors2+=c*c;
   }
   // 1/||inverse(M)||_F lower-bounds the smallest singular value.
-  double perturb=(pi/180.)*std::sqrt(3+4*radii2);
+  const double perturb=(pi/180.)*std::sqrt(3+4*radii2);
   return {std::abs(det)>1e-6,std::abs(det)>std::sqrt(cofactors2)*perturb+1e-10};
+}
+MountRank rank_at_boundary(const Request& r,const Boundary& b){
+  if (!b.constrain_reference_yaw) return {};
+  const auto n=r.vehicles.size();
+  const double c=std::cos(b.reference.yaw),s=std::sin(b.reference.yaw);
+  VehicleSlots<std::array<double,3>> rows{};
+  Headings radius_squared{};
+  std::vector<std::size_t> constrained;
+  for (std::size_t i=0; i<n; ++i) {
+    if (!b.constrain_heading[i]) continue;
+    const auto& f=r.vehicles[i];
+    const double rx=c*f[0]-s*f[1],ry=s*f[0]+c*f[1],h=b.heading[i];
+    rows[i]={-std::sin(h),std::cos(h),std::sin(h)*ry+std::cos(h)*rx};
+    radius_squared[i]=rx*rx+ry*ry;
+    constrained.push_back(i);
+  }
+  MountRank result;
+  // The reference twist has three components. Any independent triple of
+  // chassis constraints excludes a nonzero tangent at that boundary.
+  for (std::size_t i=0; i<constrained.size(); ++i) {
+    for (std::size_t j=i+1; j<constrained.size(); ++j) {
+      for (std::size_t k=j+1; k<constrained.size(); ++k) {
+        const auto a=constrained[i], b=constrained[j], c=constrained[k];
+        const auto rank=rank_of_triple({rows[a],rows[b],rows[c]},
+            radius_squared[a]+radius_squared[b]+radius_squared[c]);
+        result.exact|=rank.exact;
+        result.whole_neighborhood|=rank.whole_neighborhood;
+        if (result.exact && result.whole_neighborhood) return result;
+      }
+    }
+  }
+  return result;
 }
 std::string name(const Sequence& seq){std::string s;for(auto m:seq)s+="AOS"[static_cast<int>(m)];return s;}
 
@@ -705,15 +730,17 @@ void append_motion(const Request& r, Plan& plan, Phase motion) {
                               [](const Phase& p){return p.kind==Kind::Motion;});
   const auto first=evaluate_phase(r,motion,0.);
   const auto previous=last==plan.phases.rend()?Sample{}:evaluate_phase(r,*last,last->duration);
-  const auto previous_gear=last==plan.phases.rend()?Gears{1,1,1}:last->gear;
+  const auto previous_gear=last==plan.phases.rend()?uniform_vehicle_slots(1):last->gear;
   double range=0.;
   for(std::size_t i=0;i<r.vehicles.size();++i){
     const auto from=wheels(previous.mode,previous.bodies[i],r.limits);
     const auto to=wheels(first.mode,first.bodies[i],r.limits);
     for(std::size_t w=0;w<from.size();++w) range=std::max(range,std::abs(to[w]-from[w]));
   }
-  // Adjacent same-gear A phases intentionally stop at this certified junction.
-  if(last!=plan.phases.rend() || first.mode!=Mode::A || motion.gear!=previous_gear || range>1e-7)
+  // Separate rest-to-rest motions need a handoff. Rolling A joins are encoded
+  // as interior polynomial spans of one motion, with a shared clock.
+  if(last!=plan.phases.rend() || first.mode!=Mode::A ||
+     !same_vehicle_values(motion.gear,previous_gear,r.vehicles.size()) || range>1e-7)
     plan.phases.push_back(wheel_preparation(r,first,motion.gear,range));
   plan.phases.push_back(std::move(motion));
 }
@@ -861,7 +888,7 @@ std::optional<Plan> depart_and_resume(const Request& r,const Route& route,const 
         const double target=targets[i];
         Plan prefix;
         append_motion(r,prefix,move);
-        Headings heads{target,target,target};
+        const auto heads=uniform_vehicle_slots(target);
         const bool spin=std::abs(delta(start_heading,target))>1e-9;
         if(spin)
           append_motion(r,prefix,stationary_spin(r,evaluate_phase(r,move,move.duration),heads));
@@ -869,7 +896,7 @@ std::optional<Plan> depart_and_resume(const Request& r,const Route& route,const 
         const auto prefix_duration=duration(prefix);
         if(prefix_duration>=r.task_duration_cap)continue;
         Request entry=r;
-        entry.goal={exit,heads,true,{true,true,true}};
+        entry.goal={exit,heads};
         auto audit_start=Clock::now();
         if(!certify(entry,prefix,run.end,run.cancel).executable)continue;
         double audit_s=std::chrono::duration<double>(Clock::now()-audit_start).count();
@@ -929,7 +956,7 @@ std::optional<Plan> approach_from_channel(const Request& r,const Route& route,co
                         target.y-separation*reach*std::sin(heading),target.yaw};
       const auto tail=straight_motion(r,entry,target,1);
       Request last=r;
-      last.start={entry,tail.heading0,true,{true,true,true}};
+      last.start={entry,tail.heading0};
       Plan approach{{tail}};
       auto audit_start=Clock::now();
       if(!certify(last,approach,run.end,run.cancel).executable)continue;
@@ -1360,7 +1387,7 @@ Result solve_route(const Request& r,Clock::time_point deadline,const Cancel& can
   bool tried_local_stage=false;
   const bool large_cargo_turn=r.goal.constrain_reference_yaw &&
     std::abs(delta(r.start.reference.yaw,r.goal.reference.yaw))>=pi/4.;
-  std::array<double,3> heading_offsets;
+  Headings heading_offsets;
   std::transform(r.start.heading.begin(),r.start.heading.begin()+n,heading_offsets.begin(),
     [&](double h){return delta(r.start.heading.front(),h);});
   const auto [lo,hi]=std::minmax_element(heading_offsets.begin(),heading_offsets.begin()+n);
@@ -1847,7 +1874,7 @@ void align_terminal(const Request& r,const Run& run,Result& result) {
     }
   }
   auto candidate=*result.plan;
-  append_motion(r,candidate,stationary_spin(r,end,Headings{yaw,yaw,yaw}));
+  append_motion(r,candidate,stationary_spin(r,end,uniform_vehicle_slots(yaw)));
   const auto proof=run.check(r,candidate);
   if(proof.executable){
     result.plan=std::move(candidate);
@@ -1859,7 +1886,36 @@ void align_terminal(const Request& r,const Run& run,Result& result) {
 } // namespace
 
 Result solve(const Request& r,Clock::time_point deadline,const Cancel& cancel,const SolveOptions& opts){
-  auto result=search_detail::solve_route(r,deadline,cancel,opts,search_detail::SolvePass::Full);
+  const auto begin=Clock::now();
+  const bool single=r.vehicles.size()==1 && !r.cargo && r.grid && opts.initial_sequence.empty() &&
+    opts.reference_seed.empty() && opts.enable_edits;
+  // Keep the immediate continuous connection for easy single-car requests.
+  // Use the remaining shared wall-clock budget to resolve narrow aisles.
+  const bool passage=single && opts.single_passage && r.ordered_reference_gates.empty();
+  const auto available=std::max(Clock::duration::zero(),deadline-begin);
+  auto reserve=std::min(available/2,std::chrono::duration_cast<Clock::duration>(std::chrono::seconds(3)));
+  if(passage)reserve=available-std::min(available/4,
+      std::chrono::duration_cast<Clock::duration>(std::chrono::milliseconds(160)));
+  auto result=search_detail::solve_route(r,single?deadline-reserve:deadline,cancel,opts,search_detail::SolvePass::Full);
+  const bool needs_quality=result.plan && opts.single_passage &&
+    single_passage_cost(*result.plan)>duration(*result.plan)+1e-7;
+  if(single && (!result.plan || needs_quality) && result.status!="INVALID_REQUEST" &&
+     Clock::now()<deadline && !(cancel && cancel())){
+    std::string reason;
+    auto plan=single_vehicle_aisle_guide(r,deadline,cancel,reason,passage);
+    if(plan && (!result.plan || prefer_single_passage(*plan,*result.plan)) &&
+       route_satisfied(r.ordered_reference_gates,*plan,deadline,cancel) &&
+       (!opts.accept_route || opts.accept_route(*plan,deadline,cancel))){
+      const double elapsed=std::chrono::duration<double>(Clock::now()-begin).count();
+      if(!result.plan)result.first_certified_s=elapsed;
+      result.plan=std::move(plan);
+      result.status="CERTIFIED_POLICY_COMPLIANT";
+      result.reason=passage?"CERTIFIED_FORWARD_PASSAGE":"CERTIFIED_AISLE_GUIDE";
+      result.first_policy_compliant_s=elapsed;
+    } else if(!reason.empty())result.trace.push_back("SINGLE_BODY_GUIDE:"+reason);
+  }
+  if(passage && result.plan && !opts.accept_route && Clock::now()<deadline)
+    search_detail::refine_passage_junctions(r,*result.plan,{deadline,cancel});
   if(result.terminal_alignment=="not_requested")
     search_detail::align_terminal(r,search_detail::Run{deadline,cancel},result);
   if(cancel && cancel()){

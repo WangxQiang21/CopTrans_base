@@ -54,6 +54,8 @@ def setup(context):
         workbench = bool(config.get("workbench"))
         experiment = {key: config[key] for key in ("start", "goal", "waypoints")}
         scene = replace(scene, experiments={**scene.experiments, task: experiment})
+        if config.get("assembly_starts"):
+            scene = replace(scene, assembly_starts=tuple(map(tuple, config["assembly_starts"])))
     else:
         scene = load_scene(args["scenario"], args["variant"], args["resolution"] or None, paths)
     actions = []
@@ -67,7 +69,7 @@ def setup(context):
     template = paths[0] / "config" / "ranger.gui.config"
     spawns = (dict(zip(scene.vehicle_ids, scene.assembly_starts, strict=True)) if assembly and scene.assembly_starts else
               scene.spawn_poses(task))
-    generate_scene(scene, directory, task, template, audit=False, spawn_poses=spawns)
+    generate_scene(scene, directory, task, template, audit=False, spawn_poses=spawns, show_payload=not assembly)
     body_settings = None
     if body_twist:
         plant_source = paths[0] / "config" / "body_twist.yaml"
@@ -106,7 +108,7 @@ def setup(context):
         robot = f"robot{index}"
         models, bridge, remap = model_actions(
             description, scene.name, robot, placement,
-            ("white", "orange", "blue")[index - 1], "map", ground_truth=True,
+            ("white", "orange", "blue", "green")[index - 1], "map", ground_truth=True,
             body_settings=body_settings,
             managed_switching="true" if body_twist else "false")
         actions.extend(models)

@@ -2,6 +2,7 @@
 #include "transport_sync.hpp"
 #include <fwis_v3_msgs/msg/hybrid_execution_permit.hpp>
 #include <algorithm>
+#include <cmath>
 #include <future>
 #include <atomic>
 namespace hybrid_ros
@@ -13,15 +14,23 @@ public:
   Coordinator()
   : Inputs("hybrid_joint_executor"),
     release_margin_ns(std::llround(declare_parameter("release_margin_s", .20)*1e9)),
-    transport_control(declare_parameter("transport_control", std::string("baseline")))
+    certificate_budget_s(declare_parameter("receiver_certificate_budget_s", .40)),
+    transport_control(declare_parameter("transport_control", std::string("baseline"))),
+    trackers(settings.ids.size()), early_admissions(settings.ids.size())
   {
     if(release_margin_ns <= 0 || release_margin_ns >= std::llround(settings.lead*1e9)) {
       throw std::invalid_argument("release margin must fit strictly inside the configured future start window");
+    }
+    if (!std::isfinite(certificate_budget_s) || certificate_budget_s <= 0.) {
+      throw std::invalid_argument("receiver certificate budget must be finite and positive");
     }
     permits = create_publisher<Permit>(permit_topic, 1);
     if (transport_control != "baseline") {
       if (!settings.multi || (transport_control != "sec" && transport_control != "sccc")) {
         throw std::invalid_argument("SEC and SCCC require native formation transport");
+      }
+      if (settings.ids.size() > sccc::max_vehicles) {
+        throw std::invalid_argument("too many vehicles for synchronized transport");
       }
       phase_pub = create_publisher<ControlPhase>("/hybrid_joint/control_phase", 1);
       sync_policy.coupling = transport_control == "sccc";
@@ -57,6 +66,7 @@ public:
 
 private:
   const int64_t release_margin_ns;
+  const double certificate_budget_s;
   const std::string transport_control;
   sccc::Policy sync_policy;
   std::optional<TransportSync> sync;
@@ -98,10 +108,13 @@ private:
   std::optional<Context> expected;
   std::optional<Envelope> early;
   std::optional<Permit> key;
-  std::array<bool, hj::Headings{}.size()> accepted{}, complete{};
-  std::array<std::string, hj::Headings{}.size()> early_admissions;
-  std::array<hj::Clock::time_point, hj::Headings{}.size()> fresh{};
-  std::array<double, hj::Headings{}.size()> source_stamp{};
+  struct TrackerState {
+    bool accepted{}, complete{};
+    hj::Clock::time_point fresh{};
+    double source_stamp{};
+  };
+  std::vector<TrackerState> trackers;
+  std::vector<std::string> early_admissions;
   bool enabled{}, ended{}, awaiting_clock{};
   hj::Clock::time_point began;
   int64_t last_ros{}, publication_steady_ns{}, publication_ros_ns{}, receipt_ros_ns{};
@@ -122,9 +135,11 @@ private:
       j["transport_control"] = transport_control;
       j["tracker_age_s"] = Json::Value(Json::arrayValue);
       const auto stamp = now().seconds();
-      for (size_t i=0; i<feedback.size(); ++i) {
-        if (accepted[i]) j["accepted_ids"].append(settings.ids[i]);
-        j["tracker_age_s"].append(source_stamp[i]>0 ? Json::Value(stamp-source_stamp[i]) : Json::Value{});
+      for (size_t i = 0; i < trackers.size(); ++i) {
+        const auto & tracker = trackers[i];
+        if (tracker.accepted) j["accepted_ids"].append(settings.ids[i]);
+        j["tracker_age_s"].append(tracker.source_stamp > 0 ?
+          Json::Value(stamp - tracker.source_stamp) : Json::Value{});
       }
     }
     if (key && phase == "AUTHORIZED") {
@@ -160,7 +175,7 @@ private:
     stop("request_or_map_replaced");
     key.reset();
     expected.reset();
-    early_admissions = {};
+    std::fill(early_admissions.begin(), early_admissions.end(), std::string{});
     sync.reset();
   }
   void failure(uint32_t id, const std::string & reason) override {
@@ -208,8 +223,11 @@ private:
       awaiting_clock = publication_ros_ns > receipt_ros_ns + 100000000;
       if (awaiting_clock) diagnostic("WAIT_CLOCK", "publication_clock_ahead");
       // Recompute the safety proof using the locally observed map, request and limits.
-      auto deadline = hj::Clock::now() + std::chrono::milliseconds(
-        static_cast<int64_t>(std::clamp((ns(m.header.stamp) - now().nanoseconds()) * 1e-6 - release_margin_ns*1e-6, 0., 400.)));
+      const double remaining_s = (epoch - now().nanoseconds() - release_margin_ns) * 1e-9;
+      const auto proof_window = std::chrono::duration<double>(
+        std::clamp(remaining_s, 0., certificate_budget_s));
+      const auto deadline = hj::Clock::now() +
+        std::chrono::duration_cast<hj::Clock::duration>(proof_window);
       collect_proofs();
       if (proofs.size() >= 2) throw std::runtime_error("previous_certificate_cancellation_pending");
       auto cancelled = std::make_shared<std::atomic_bool>(false);
@@ -234,7 +252,7 @@ private:
           return hj::certify(context.request, *plan, deadline, cancel);
         });
       proofs.push_back({m.model_sha256, std::move(cancelled), std::move(proof)});
-      for (size_t i = 0; i < feedback.size(); ++i) {
+      for (size_t i = 0; i < early_admissions.size(); ++i) {
         if (!early_admissions[i].empty()) {
           status(i, early_admissions[i]);
         }
@@ -253,10 +271,7 @@ private:
     proven = false;
     enabled = false;
     ended = false;
-    accepted = {};
-    complete = {};
-    fresh = {};
-    source_stamp = {};
+    std::fill(trackers.begin(), trackers.end(), TrackerState{});
     began = hj::Clock::now();
     last_ros = now().nanoseconds();
   }
@@ -278,6 +293,7 @@ private:
         return;
       }
       if (row["model_sha256"] != key->model_sha256) {stop("tracker_model_mismatch");return;}
+      auto & tracker = trackers[i];
       auto phase = row["phase"].asString();
       if (phase == "STOPPED" || phase == "REJECTED" || phase == "STALE_TRAJECTORY") {
         stop("tracker_" + phase);
@@ -286,18 +302,18 @@ private:
       if (row["kind"] == "admission") {
         if ((row["result"] != "PASS" && row["result"] != "WARN") ||
           (phase != "WAIT_START" && phase != "TRACKING")) {stop("preflight_rejected");return;}
-        accepted[i] = true;
+        tracker.accepted = true;
       }
       if (row["kind"]=="execution" && phase=="WAIT_START" &&
           row["preflight_accepted"].isBool() && row["preflight_accepted"].asBool()) {
         // The enclosing ID, hash and epoch have already matched this request.
         // Only an active tracker with completed native preflight sets this bit.
-        accepted[i] = true;
+        tracker.accepted = true;
       }
-      if (phase == "COMPLETE") {complete[i] = true;}
+      if (phase == "COMPLETE") {tracker.complete = true;}
       if (sync) {sync->observe(i, row["sccc_state"]);}
-      fresh[i] = hj::Clock::now();
-      source_stamp[i] = row["stamp"].asDouble();
+      tracker.fresh = hj::Clock::now();
+      tracker.source_stamp = row["stamp"].asDouble();
     } catch (const std::exception &) {stop("malformed_tracker_feedback");}
   }
   void tick()
@@ -324,9 +340,10 @@ private:
       }
       awaiting_clock = false;
     }
-    for (size_t i = 0; i < feedback.size(); ++i) {
-      if (accepted[i] && !complete[i] &&
-        (wall - fresh[i] > std::chrono::milliseconds(200) || stamp * 1e-9 - source_stamp[i] > .2))
+    for (const auto & tracker : trackers) {
+      if (tracker.accepted && !tracker.complete &&
+        (wall - tracker.fresh > std::chrono::milliseconds(200) ||
+         stamp * 1e-9 - tracker.source_stamp > .2))
       {
         // While stationary before authorization, wait for a fresh sample.
         // After authorization any stale member immediately stops the whole group.
@@ -336,13 +353,15 @@ private:
     }
     if (!enabled) {
       if (!proven) return;
-      if (!std::all_of(accepted.begin(), accepted.begin() + feedback.size(), [](bool v) {return v;})) {
+      if (!std::all_of(trackers.begin(), trackers.end(),
+          [](const auto & tracker) {return tracker.accepted;})) {
         return;
       }
       enabled = true;
       diagnostic("AUTHORIZED", "");
     }
-    if (std::all_of(complete.begin(), complete.begin() + feedback.size(), [](bool v) {return v;})) {
+    if (std::all_of(trackers.begin(), trackers.end(),
+        [](const auto & tracker) {return tracker.complete;})) {
       ended = true;
       publish(false);
       diagnostic("COMPLETE", "");

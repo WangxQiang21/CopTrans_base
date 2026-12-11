@@ -1,5 +1,6 @@
 """Build the existing Ranger RViz layout for each supported formation."""
 
+from copy import deepcopy
 from pathlib import Path
 import tempfile
 
@@ -12,15 +13,25 @@ def rviz_config(description, directory, scene, task, *, tracking_dashboard=False
     vehicles = scene.spawn_poses(task)
     count = len(vehicles)
     blade = task == "blade_pair"
-    model_template = 3 if blade else count
+    model_template = 1 if count == 1 else 3
     data = yaml.safe_load((description / "rviz" / f"ranger_{model_template}.rviz").read_text())
     manager = data["Visualization Manager"]
     manager["Global Options"]["Fixed Frame"] = "map"
     manager["Displays"] = [display for display in manager["Displays"]
                            if display["Class"] != "rviz_default_plugins/Grid"]
-    if blade:
-        manager["Displays"] = [display for display in manager["Displays"]
-                               if display.get("TF Prefix") in (None, *(f"robot{i}" for i in vehicles))]
+    models = {display["TF Prefix"]: display for display in manager["Displays"]
+              if display["Class"] == "rviz_default_plugins/RobotModel"}
+    manager["Displays"] = [display for display in manager["Displays"]
+                           if display["Class"] != "rviz_default_plugins/RobotModel"]
+    for i in vehicles:
+        prefix = f"robot{i}"
+        model = models.get(prefix)
+        if model is None:
+            model = deepcopy(next(iter(models.values())))
+            model["Name"] = f"Ranger Mini {i}"
+            model["TF Prefix"] = prefix
+            model["Description Topic"]["Value"] = f"/{prefix}/robot_description"
+        manager["Displays"].append(model)
     qos = {"Durability Policy": "Transient Local", "Reliability Policy": "Reliable",
            "History Policy": "Keep Last", "Depth": 1}
     manager["Displays"].insert(0, {
@@ -37,7 +48,7 @@ def rviz_config(description, directory, scene, task, *, tracking_dashboard=False
                 "Class": "rviz_default_plugins/MarkerArray", "Name": "货物包络轨迹",
                 "Enabled": True, "Topic": {"Value": "/formation/cargo_footprint_trace", **qos},
             })
-        colors = ("36; 127; 176", "198; 103; 33", "103; 74; 153")
+        colors = ("36; 127; 176", "198; 103; 33", "103; 74; 153", "55; 144; 83")
         paths = [(f"Vehicle {index} plan", f"/formation/path/vehicle_{index}", color)
                  for index, color in zip(scene.vehicle_ids, colors)]
         if assembly:
@@ -79,17 +90,17 @@ def rviz_config(description, directory, scene, task, *, tracking_dashboard=False
                 "Enabled": True, "Reference Frame": f"robot{index}/base_link",
                 "Length": .43, "Radius": .014,
             })
-        dashboard = {
-            "Class": "fwis_rviz_plugins/TrackingHUD", "Name": "Tracking dashboard",
-            "Enabled": True, "Show Cargo Marker": False, "Experiment ID": experiment_id,
-        }
-        if blade:
-            dashboard["Vehicle Count"] = count
-        manager["Displays"].append(dashboard)
+        if count <= 3:
+            manager["Displays"].append({
+                "Class": "fwis_rviz_plugins/TrackingHUD", "Name": "Tracking dashboard",
+                "Enabled": True, "Show Cargo Marker": False, "Experiment ID": experiment_id,
+                "Vehicle Count": count,
+            })
     w, h = scene.size
+    ox, oy, _ = scene.map_origin
     x, y, _yaw = scene.experiments[task]["start"]
     manager["Views"] = {
-        "Current": {"Class": "rviz_default_plugins/TopDownOrtho", "X": w / 2, "Y": h / 2,
+        "Current": {"Class": "rviz_default_plugins/TopDownOrtho", "X": ox + w / 2, "Y": oy + h / 2,
                     "Scale": min(650 / w, 590 / h)},
         "Saved": [{"Class": "rviz_default_plugins/Orbit", "Name": "Loading bay",
                    "Target Frame": "<Fixed Frame>", "Yaw": 3.45, "Pitch": .62, "Distance": 5.3,

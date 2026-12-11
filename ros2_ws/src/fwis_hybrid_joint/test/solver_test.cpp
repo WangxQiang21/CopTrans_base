@@ -25,6 +25,42 @@ hj::Request request(bool formation=false){
   return r;
 }
 auto deadline(){return hj::Clock::now()+std::chrono::seconds(8);}
+TEST(SinglePassage, RunsThroughASameGearJoinButStopsAtAReversal) {
+  namespace search=hj::search_detail;
+  const hj::Cancel cancel;
+  for(auto [first,second]:{std::pair{1,1},std::pair{-1,-1},std::pair{1,-1}}){
+    auto r=request();
+    r.allow_reverse=true;
+    r.start.reference={-2.*first,0.,0.};
+    const hj::Pose2d seam{0.,0.,0.};
+    r.goal.reference={second*1.5,0.,0.};
+    hj::Plan plan;
+    search::append_motion(r,plan,search::straight_motion(r,r.start.reference,seam,first));
+    search::append_motion(r,plan,search::straight_motion(r,seam,r.goal.reference,second));
+    ASSERT_TRUE(hj::certify(r,plan,deadline()).executable);
+    const double before=hj::duration(plan);
+    search::refine_passage_junctions(r,plan,{deadline(),cancel});
+    ASSERT_TRUE(hj::certify(r,plan,deadline()).executable);
+    int motions=0;
+    for(const auto& p:plan.phases)if(p.kind==hj::Kind::Motion)++motions;
+    EXPECT_LE(hj::duration(plan),before+1e-7);
+    if(first==second){
+      ASSERT_EQ(motions,1);
+      const auto& cruise=plan.phases.back();
+      double lo=0.,hi=cruise.duration;
+      for(int i=0;i<40;++i){
+        const double mid=(lo+hi)/2.;
+        if(first*(hj::evaluate_phase(r,cruise,mid).reference.x-seam.x)<0.)lo=mid;else hi=mid;
+      }
+      EXPECT_GT(first*hj::evaluate_phase(r,cruise,hi).bodies[0].vx,.1);
+    }else{
+      EXPECT_EQ(motions,2);
+      ASSERT_GE(plan.phases.size(),3u);
+      EXPECT_EQ(plan.phases[plan.phases.size()-2].kind,hj::Kind::Prepare);
+      EXPECT_EQ(plan.phases.back().gear[0],-1);
+    }
+  }
+}
 TEST(MtcgCruise, RedistributesMovingTimeWithOneCertifiedAckermannPhase) {
   auto r=request(true);
   r.start.reference={-5.,0.,0.};
@@ -121,7 +157,7 @@ TEST(NativeSolver, SolvesAndCertifiesTwoMountsWithAnExactCargoOutline) {
   EXPECT_TRUE(audit.executable)<<audit.reason;
   for(const auto& phase:result.plan->phases)if(phase.kind==hj::Kind::Motion){
     EXPECT_EQ(phase.mode,hj::Mode::A);
-    EXPECT_EQ(phase.gear,(hj::Gears{1,-1,1}));
+    EXPECT_TRUE(hj::same_vehicle_values(phase.gear,hj::Gears{1,-1},r.vehicles.size()));
   }
   const auto sample=hj::evaluate(r,*result.plan,hj::duration(*result.plan)/2.);
   EXPECT_NEAR(sample.bodies[1].pose.x-sample.bodies[0].pose.x,1.70,1e-10);
@@ -142,7 +178,8 @@ TEST(NativeSolver,ForwardOnlyObliqueHonorsEveryVehicleGear){
     r.start.heading.fill(0.);r.goal.heading.fill(0.);
     auto forward=hj::solve(r,deadline(),{},fixed);
     ASSERT_TRUE(forward.plan)<<forward.reason;
-    for(const auto& phase:forward.plan->phases)EXPECT_EQ(phase.gear,(hj::Gears{1,1,1}));
+    for(const auto& phase:forward.plan->phases)
+      EXPECT_TRUE(hj::same_vehicle_values(phase.gear,hj::uniform_vehicle_slots(1),r.vehicles.size()));
   }
 }
 TEST(NativeSolver,CancellationAndStationaryGoal){
@@ -196,7 +233,8 @@ TEST(NativeSolver,RecoversForwardAckermannAtTheLowSpeedCurvatureWitness){
   auto result=hj::solve(r,deadline(),{},options);ASSERT_TRUE(result.plan)<<result.reason;
   ASSERT_TRUE(hj::certify(r,*result.plan,deadline()).executable);
   for(const auto& phase:result.plan->phases)if(phase.kind==hj::Kind::Motion){
-    EXPECT_EQ(phase.mode,hj::Mode::A);EXPECT_EQ(phase.gear,(hj::Gears{1,1,1}));
+    EXPECT_EQ(phase.mode,hj::Mode::A);
+    EXPECT_TRUE(hj::same_vehicle_values(phase.gear,hj::uniform_vehicle_slots(1),r.vehicles.size()));
   }
   EXPECT_GE(result.first_policy_compliant_s,result.first_certified_s);
 }

@@ -16,6 +16,7 @@ namespace
 {
 constexpr std::size_t fleet_size = 3;
 constexpr double period = .04, epoch = 1., pi = 3.141592653589793;
+using YawDeltas = std::array<double, sccc::max_vehicles>;
 
 void check(bool pass, const char * question)
 {
@@ -28,8 +29,9 @@ struct Piece
 {
   sccc::Segment time;
   sccc::Fleet initial;
+  std::size_t count;
   double distance, lateral, curvature;
-  sccc::Vector spin;
+  YawDeltas spin;
 
   sccc::Reference sample(double phase) const
   {
@@ -39,7 +41,7 @@ struct Piece
     const double u = std::clamp((phase - time.start) / duration, 0., 1.);
     const double p = u*u*u*(10.+u*(-15.+6.*u));
     const double dp = 30.*u*u*(1.-u)*(1.-u)/duration;
-    for (std::size_t i = 0; i < fleet_size; ++i) {
+    for (std::size_t i = 0; i < count; ++i) {
       auto & pose = result.pose[i];
       auto & twist = result.twist[i];
       if (time.mode == Mode::S) {
@@ -64,15 +66,22 @@ struct Piece
 
 struct Fixture
 {
+  explicit Fixture(std::size_t vehicles = fleet_size) : count(vehicles) {}
+
+  const std::size_t count;
   std::vector<Piece> pieces;
   void add(Mode mode, double duration, double distance = 0., double lateral = 0.,
-    double curvature = 0., sccc::Vector spin = {})
+    double curvature = 0., YawDeltas spin = {})
   {
     const auto end = pieces.empty() ? 0. : pieces.back().time.end;
-    const sccc::Fleet initial = pieces.empty() ? sccc::Fleet{{{0., -1., 0.}, {0., 0., 0.}, {0., 1., 0.}}} :
-      pieces.back().sample(end).pose;
-    const bool stationary = distance == 0. && lateral == 0. && spin == sccc::Vector{};
-    pieces.push_back({{end, end + duration, mode, stationary}, initial, distance, lateral, curvature, spin});
+    sccc::Fleet initial{};
+    if (pieces.empty()) {
+      for (std::size_t i = 0; i < count; ++i) {initial[i][1] = double(i) - 1.;}
+    } else {
+      initial = pieces.back().sample(end).pose;
+    }
+    const bool stationary = distance == 0. && lateral == 0. && spin == YawDeltas{};
+    pieces.push_back({{end, end + duration, mode, stationary}, initial, count, distance, lateral, curvature, spin});
   }
 
   ctrl::PreparedPlan prepared(std::size_t i) const
@@ -138,12 +147,17 @@ void replay(const char * label, const Fixture & fixture, int variant, double lat
   const auto sample = [&fixture](std::size_t j, double t) {return fixture.pieces[j].sample(t);};
   sccc::Policy policy;
   policy.coupling = variant == 2;
-  sccc::Coordinator coordinator(schedule, fleet_size, epoch, policy);
-  std::array<ctrl::PreparedPlan, fleet_size> plans{fixture.prepared(0), fixture.prepared(1), fixture.prepared(2)};
+  const auto count = fixture.count;
+  sccc::Coordinator coordinator(schedule, count, epoch, policy);
+  std::vector<ctrl::PreparedPlan> plans;
+  plans.reserve(count);
   ctrl::Configuration config;
-  std::array<ctrl::Execution, fleet_size> engines{{{config, false}, {config, false}, {config, false}}};
-  std::array<Plant, fleet_size> plant{};
-  for (std::size_t i = 0; i < fleet_size; ++i) {
+  std::vector<ctrl::Execution> engines;
+  engines.reserve(count);
+  std::vector<Plant> plant(count);
+  for (std::size_t i = 0; i < count; ++i) {
+    plans.push_back(fixture.prepared(i));
+    engines.emplace_back(config, false);
     plant[i].pose = plans[i].model_sample(0.).pose;
     check(engines[i].admit(plans[i], plant[i].mode, .6, .5).valid, "fixture admission");
   }
@@ -154,10 +168,11 @@ void replay(const char * label, const Fixture & fixture, int variant, double lat
   double now = .6;
   for (int k = 0; now <= epoch + 2.*schedule.back().end + 3.; ++k, now = .6 + k*period) {
     sccc::Observations obs{};
-    for (std::size_t i = 0; i < fleet_size; ++i) {
+    for (std::size_t i = 0; i < count; ++i) {
       auto & car = plant[i];
-      const auto response = i == 2 && latency >= .24 ? .10 : i == 1 ? .43 : .64;
-      car.step(now, response, i == 1 ? .94 : 1., i == 2 ? latency : .04);
+      const bool delayed = i + 1 == count;
+      const auto response = delayed && latency >= .24 ? .10 : i == 1 ? .43 : .64;
+      car.step(now, response, i == 1 ? .94 : 1., delayed ? latency : .04);
       const auto mode = static_cast<int>(car.mode);
       obs[i] = {{car.pose.x,car.pose.y,car.pose.yaw}, {car.twist.vx,car.twist.vy,car.twist.wz},
         now, now, car.acknowledgement, mode, car.target ? static_cast<int>(*car.target) : -1,
@@ -175,7 +190,7 @@ void replay(const char * label, const Fixture & fixture, int variant, double lat
     }
     sccc::Reference reference;
     bool all_complete = true;
-    for (std::size_t i = 0; i < fleet_size; ++i) {
+    for (std::size_t i = 0; i < count; ++i) {
       auto local = frame;
       if (local) {local->correction_world[0] = frame->correction_world[i];}
       auto & car = plant[i];
@@ -195,7 +210,7 @@ void replay(const char * label, const Fixture & fixture, int variant, double lat
       const auto ref = plans[i].model_sample(variant ? frame->phase_at(now) : std::max(0., now - epoch));
       reference.pose[i] = {ref.pose.x,ref.pose.y,ref.pose.yaw};
     }
-    const auto deviation = sccc::errors(reference, obs, fleet_size, 0.);
+    const auto deviation = sccc::errors(reference, obs, count, 0.);
     peak_distance = std::max(peak_distance, deviation.distance);
     peak_relative = std::max(peak_relative, deviation.relative);
     max_cycle_us = std::max(max_cycle_us,
@@ -298,6 +313,12 @@ int main()
     late.add(Mode::O, 4., .32, .24);
     late.add(Mode::O, .54);  // Same-mode preparation still requires a fresh acknowledgement.
     late.add(Mode::O, 4., .24, .32);
+    Fixture four(4);
+    four.add(Mode::A, 15., 1.50, 0., .25);
+    four.add(Mode::O, .56);
+    four.add(Mode::O, 4., .32, .24);
+    four.add(Mode::S, .56);
+    four.add(Mode::S, 5., 0., 0., 0., {pi/6.,pi/6.,pi/6.,pi/6.});
     std::cout << "fixture,variant,status,sim_s,peak_spacing_mm,peak_relative_mm,min_alpha,max_replay_step_us,fault\n";
     for (int variant = 0; variant < 3; ++variant) {
       replay("T1", straight, variant, .04, true);
@@ -306,8 +327,10 @@ int main()
       replay("T4", spin, variant, .12, true);
       replay("T5", mixed, variant, .16, true);
       replay("T6_late", late, variant, .28, true);
+      replay("four_cars", four, variant, .12, true);
     }
     replay("T6_timeout", late, 1, .36, false);
+    replay("fourth_car_timeout", four, 1, .36, false);
   } catch (const std::exception & error) {
     std::cerr << error.what() << '\n';
     return 1;

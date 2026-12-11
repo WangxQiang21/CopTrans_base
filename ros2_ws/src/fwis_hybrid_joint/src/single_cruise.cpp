@@ -23,13 +23,13 @@ struct Connection {
   double length() const { return radius * (first + last) + line; }
 
   // The spatial tangent, including on a reversing branch, points along travel.
-  bool sample(Pose2d pose, const CollisionKernel& map, Route* points) const {
+  bool sample(Pose2d pose, const CollisionKernel& map, Route* points, double spacing=.18) const {
     if (gear < 0) pose.yaw += pi;
     for (int leg = 0; leg < 3; ++leg) {
       const double distance = leg == 1 ? line : radius * (leg == 0 ? first : last);
       if (distance < 1e-9) continue;
       const double curvature = (leg == 0 ? left : leg == 2 ? right : 0) / radius;
-      const int steps = std::max(1, int(std::ceil(distance / .18)));
+      const int steps = std::max(1, int(std::ceil(distance / spacing)));
       const double ds = distance / steps, turn = curvature * ds;
       const double chord = curvature ? 2. * std::sin(.5*turn) / curvature : ds;
       for (int i = 0; i < steps; ++i) {
@@ -129,10 +129,11 @@ double route_length(const Route& route) {
 }
 
 // Approximate the geometric guide with a clamped C4 quintic B-spline. The
-// endpoint controls impose the exact signed tangents and boundary curvature.
-// A common clock spans all bends with unchanged gear.
+// Ackermann endpoint controls impose the signed tangents and boundary curvature.
+// Oblique motion keeps the chassis heading fixed and leaves the wheel tangent
+// free at each stopped endpoint. Both modes use one clock for all the bends.
 Phase cruise_phase(const Route& route,double entry,double exit,int gear,double length,double spacing,double entry_curvature,double exit_curvature,
-                   const Limits& limits) {
+                   const Limits& limits,std::optional<double> fixed_heading=std::nullopt, const std::vector<double>& station_map={}) {
   const int n=std::clamp(int(std::ceil(length/spacing)),2,100);
   std::vector<double> knots(6,0.);
   for(int i=1;i<n;++i)knots.push_back(i);
@@ -141,8 +142,14 @@ Phase cruise_phase(const Route& route,double entry,double exit,int gear,double l
   for(int i=0;i<n+5;++i){
     double station=0.;
     for(int j=1;j<=5;++j)station+=knots[i+j]/(5.*n);
+    if(!station_map.empty()){
+      const double u=station*(station_map.size()-1);
+      const auto j=std::min(std::size_t(u),station_map.size()-2);
+      station=station_map[j]+(u-j)*(station_map[j+1]-station_map[j]);
+    }
     const auto pos=interpolate(route,station);
     x[i]=pos.x;y[i]=pos.y;
+    if(fixed_heading)continue;
     for(int k=1;k<=2;++k){
       if(i==k){const double s=station*length;x[i]=route.front().x+s*std::cos(entry);y[i]=route.front().y+s*std::sin(entry);}
       if(i==n+4-k){const double s=(1.-station)*length;x[i]=route.back().x-s*std::cos(exit);y[i]=route.back().y-s*std::sin(exit);}
@@ -152,15 +159,23 @@ Phase cruise_phase(const Route& route,double entry,double exit,int gear,double l
   // at the first knot is 10*(P2-3*P1+2*P0). A short parking arc can require
   // a nonzero wheel angle at rest. append_motion times that steering change.
   const double gain=.1*std::pow(length/n,2);
-  x[2]-=gain*entry_curvature*std::sin(entry);
-  y[2]+=gain*entry_curvature*std::cos(entry);
-  x[n+2]-=gain*exit_curvature*std::sin(exit);
-  y[n+2]+=gain*exit_curvature*std::cos(exit);
+  const double first_ratio=station_map.empty()?1.:(station_map[1]-station_map[0])*(station_map.size()-1);
+  const double last_ratio=station_map.empty()?1.:(station_map.back()-station_map[station_map.size()-2])*(station_map.size()-1);
+  x[2]-=gain*first_ratio*first_ratio*entry_curvature*std::sin(entry);
+  y[2]+=gain*first_ratio*first_ratio*entry_curvature*std::cos(entry);
+  x[n+2]-=gain*last_ratio*last_ratio*exit_curvature*std::sin(exit);
+  y[n+2]+=gain*last_ratio*last_ratio*exit_curvature*std::cos(exit);
   const auto xs=hybrid_channel::bezier_spans(std::move(x),n),ys=hybrid_channel::bezier_spans(std::move(y),n);
   Phase ph;ph.gear[0]=gear;ph.cruise_ramp_fraction=.125;
-  ph.heading0.fill(entry+(gear<0?pi:0.));ph.heading1.fill(exit+(gear<0?pi:0.));
+  ph.mode=fixed_heading?Mode::O:Mode::A;
+  ph.heading0.fill(fixed_heading.value_or(entry+(gear<0?pi:0.)));
+  ph.heading1.fill(fixed_heading.value_or(exit+(gear<0?pi:0.)));
   ph.duration=std::max(limits.min_motion_duration,length/(.875*std::min(limits.speed,limits.wheel_speed)));
-  for(int i=0;i<n;++i){Piece piece;piece.x=xs[i];piece.y=ys[i];ph.pieces.push_back(piece);}
+  for(int i=0;i<n;++i){
+    Piece piece;piece.x=xs[i];piece.y=ys[i];
+    if(fixed_heading)piece.yaw.fill(*fixed_heading);
+    ph.pieces.push_back(piece);
+  }
   return ph;
 }
 
@@ -208,9 +223,11 @@ std::optional<Plan> smooth(const Request& r,const std::vector<Label>& route,cons
 }
 }
 
-std::optional<Plan> single_cruise(const Request& r,const Route& guide,const Run& run) {
+std::optional<Plan> single_cruise(const Request& r,const Route& guide,const Run& run,const CollisionKernel* shared_map) {
   if(guide.size()<2 || r.vehicles.size()!=1 || r.cargo || !(r.limits.radius>0.))return {};
-  const CollisionKernel map(*r.grid,r.vehicles);
+  std::optional<CollisionKernel> local_map;
+  if (!shared_map) local_map.emplace(*r.grid,r.vehicles);
+  const auto& map=shared_map ? *shared_map : *local_map;
   const double length=route_length(guide);
   if(length<1e-3)return {};
   // Try a direct tangent connection, then follow the topology of the obstacle
@@ -298,6 +315,98 @@ std::optional<Plan> single_corridor_cruise(const Request& r,const Route& guide,c
     }
   }
   return {};
+}
+
+std::optional<Plan> single_forward_fit(const Request& request,const Route& guide,const Run& run) {
+  if(!request.grid || request.vehicles.size()!=1 || request.cargo || guide.size()<2 || run.stop())return {};
+  const auto& limits=request.limits;
+  const double length=route_length(guide);
+  if(!(length>1e-3) || !std::isfinite(length) || !(limits.radius>0.))return {};
+  const auto first=guide.front(),last=guide.back();
+  const double probe=std::min(.16,length/3.)/length;
+  const auto after=interpolate(guide,probe),before=interpolate(guide,1.-probe);
+  const double first_tangent=std::atan2(after.y-first.y,after.x-first.x);
+  const double last_tangent=std::atan2(last.y-before.y,last.x-before.x);
+  const double entry=request.start.heading[0];
+  const double exit=request.goal.constrain_heading[0]?request.goal.heading[0]:
+    request.goal.constrain_reference_yaw?request.goal.reference.yaw:last_tangent;
+  const auto curvature=[&](double turn,double chord){
+    return std::clamp(2.*std::sin(turn)/std::max(.001,chord),-1./limits.radius,1./limits.radius);
+  };
+  // The signed angle between an endpoint tangent and a local chord gives the
+  // endpoint curvature exactly on circular motion primitives.
+  const double entry_curve=curvature(delta(entry,first_tangent),distance(first,after));
+  const double exit_curve=curvature(delta(last_tangent,exit),distance(before,last));
+  auto* geometry=run.geometry;
+  std::optional<SeedGeometry> local_geometry;
+  if(!geometry)geometry=&local_geometry.emplace(request);
+  const Run fit{run.end,run.cancel,geometry};
+  constexpr std::array charts{
+    std::pair{1.,1.},std::pair{1.35,1.},std::pair{.75,1.},std::pair{.55,1.},
+    std::pair{.85,0.},std::pair{1.1,0.},std::pair{.60,0.},
+    std::pair{.40,1.},std::pair{1.8,1.},std::pair{.28,1.},std::pair{.18,1.}
+  };
+  // A uniform arc-length clock slows the entire cruise to the speed of its
+  // sharpest turn. Allocate more spline spans there, keeping the same clamped
+  // boundary tangents and independently checking geometry and wheel dynamics.
+  std::vector<double> station_map;
+  if(length>=2.*limits.radius){
+    const int count=std::clamp(int(length/.12),9,160);
+    std::vector<Point> samples;std::vector<double> time(count+1,0.);
+    for(int i=0;i<=count;++i)samples.push_back(interpolate(guide,double(i)/count));
+    std::vector<double> weight(count,1.);
+    for(int i=1;i<count;++i){
+      const auto a=samples[i-1],b=samples[i],c=samples[i+1];
+      const double turn=std::abs(delta(std::atan2(b.y-a.y,b.x-a.x),std::atan2(c.y-b.y,c.x-b.x)));
+      const double k=std::min(1./limits.radius,turn*count/length);
+      weight[i]=std::max(1.,std::min(3.,k*limits.speed/limits.yaw_rate));
+    }
+    for(int i=0;i<count;++i){
+      double local=0.;
+      for(int k=-3;k<=3;++k)local+=(4-std::abs(k))*weight[std::clamp(i+k,0,count-1)]/16.;
+      time[i+1]=time[i]+local;
+    }
+    for(int i=0;i<=count;++i){
+      const double v=time.back()*i/count;
+      int j=std::clamp(int(std::upper_bound(time.begin(),time.end(),v)-time.begin())-1,0,count-1);
+      station_map.push_back((j+(v-time[j])/(time[j+1]-time[j]))/count);
+    }
+  }
+  const std::vector<double> uniform;
+  std::optional<Plan> fastest;
+  for(const auto& [mesh,curvature_weight]:charts){
+    if(fit.stop())break;
+    for(bool adaptive:{false,true}){
+      if(adaptive && station_map.empty())continue;
+      auto phase=cruise_phase(guide,entry,exit,1,length,mesh*limits.radius,
+                              curvature_weight*entry_curve,curvature_weight*exit_curve,limits,
+                              std::nullopt,adaptive?station_map:uniform);
+      if(!fit.geometry->sweep(phase,fit.end,fit.cancel).executable)continue;
+      auto fitted=retime_selected(request,Plan{{std::move(phase)}},fit);
+      if(fitted.plan && (!fastest || duration(*fitted.plan)<duration(*fastest)))fastest=std::move(fitted.plan);
+    }
+    if(fastest)break;
+  }
+  if(!fastest && !fit.stop()){
+    for(double mesh:{.95,.67,1.4,.42}){
+      const int intervals=std::clamp(int(std::ceil(length/(mesh*limits.radius))),2,32);
+      Route samples;
+      for(int j=0;j<=intervals;++j)samples.push_back(interpolate(guide,double(j)/intervals));
+      const auto controls=hybrid_channel::fit(samples,entry,exit);
+      if(controls[0].empty())continue;
+      Phase phase;phase.gear.fill(1);phase.mode=Mode::A;phase.cruise_ramp_fraction=.125;
+      phase.heading0.fill(entry);phase.heading1.fill(exit);
+      phase.duration=std::max(limits.min_motion_duration,length/(.875*limits.speed));
+      for(int j=0;j<intervals;++j){
+        Piece piece;piece.x=controls[0][j];piece.y=controls[1][j];phase.pieces.push_back(piece);
+      }
+      if(!fit.geometry->sweep(phase,fit.end,fit.cancel).executable)continue;
+      auto fitted=retime_selected(request,Plan{{std::move(phase)}},fit);
+      if(fitted.plan){fastest=std::move(fitted.plan);break;}
+      if(fit.stop())break;
+    }
+  }
+  return fastest;
 }
 
 std::optional<Plan> single_narrow_docking(const Request& r,const Route& guide,const Run& run){

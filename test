@@ -7,6 +7,23 @@ run_root=$(realpath -m -- "${COPTRANS_RUN_ROOT:-$root/reports/runs}")
 install_base=$(realpath -m -- "${COPTRANS_INSTALL_BASE:-$workspace/install}")
 source_stamp="$install_base/.coptrans-source.sha256"
 
+if [[ ${1:-} == --paper ]]; then
+    shift
+    stage=${1:-list}
+    if (($#)); then shift; fi
+    if [[ $stage != list ]]; then
+        bash "$root/test" --version v5 --build-only
+        if [[ $stage == all || $stage == planning || $stage == control ]]; then
+            bash "$root/test" --version v3 --build-only
+            bash "$root/test" --version v4 --build-only
+        fi
+    fi
+    source /opt/ros/humble/setup.bash
+    source "$install_base/setup.bash"
+    export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+    exec python3 "$root/scripts/paper_matrix.py" "$stage" "$@"
+fi
+
 if [[ ${1:-} == --history ]]; then
     shift
     # Historic CDR messages are decoded locally when the ROS types are installed.
@@ -21,27 +38,27 @@ fi
 usage() {
     cat <<'EOF'
 Gazebo + RViz 联合调试
-  bash test                                        先选 v3/v4/v5，再选模式和地图（回车默认 v5）
-  bash test single port_01                         单车，在 RViz 选择车辆起终点
-  bash test double blade_mountain_hard              双车叶片，自动规划并执行
-  bash test multi factory_indoor_01/paper_cts        三车，逐辆标车位，再标货物起终点
-  bash test --version v4 YARD_E_S1                   用 v4 联调指定用例
-  bash test --version v3 --all                       用 v3 联调全部 15 个论文用例
-  bash test --version v5 --build-only                核对并准备 v5 的 Release
-  bash test INDOOR_S2_E --transport-control sccc     用 SCCC 跑三车（对照用 sec 或 baseline）
-  bash test double blade_right_angle_hard --transport-control sec  用 SEC 跑双车
-  bash test --task multi --transport-task cts_wedge 使用任务配置选择地图、编队和货物
-  bash test double --transport-task blade_pair      使用任务配置中的双车默认地图
-  bash test CASE [CASE ...]                         运行指定的论文用例
-  bash test --all                                   顺序运行全部 15 个论文用例
-  bash test --all --task double                     运行 3 个双车叶片论文用例
-  bash test --all --task multi                      运行 12 个三车 CTS 论文用例
-  bash test --list-maps                             查看可运行的地图
-  bash test --list-cases                             列出论文用例编号
-  bash test --history                               打开本地测试历史工具
+  bash test --paper list                                 列出四个论文章节的实验
+  bash test --paper all                                  运行整套论文验收，每次启动一套仿真
+  bash test                                            选版本、车辆数和地图，再在 RViz 手动选点
+  bash test single single_map04                         单车历史迷宫
+  bash test double f_v5_1_trunk_transport --manual        双车叶片干线，手动选点
+  bash test double v4_d_rocket_hard                       双车航向挑战，预设路线
+  bash test multi factory_indoor_01/paper_cts             三车工厂调度加密，手动选点
+  bash test multi v4_a_jacket_hard --manual               三车导管架加障，手动选点
+  bash test --version v5 multi v4_c_launcher_hard --manual 四车收窄版，手动选点
+  bash test --list-maps                                  列出本版本可测试的地图
+  bash test --list-cases                                 列出当前协同运输用例
+  bash test --case INDOOR_S1_E                           按固定路线运行指定用例
+  bash test --all                                        依次运行当前协同运输用例
+  bash test --all --task double                          只运行当前双车用例
+  bash test --all --task multi                           只运行当前三车／四车用例
+  bash test --all-v41                                    只运行当前 A、D、C 和 F 用例
+  bash test --version v5 --build-only                     核对或准备 v5 Release
+  bash test --history                                    打开本地测试历史
 
-直接输入普通地图名时使用三车。在三车命令末尾加 --experiment full_route 可跑预设路线。
-每项仿真都启动 Gazebo 和 RViz。地图布局和起终点的用法见 README.md。
+版本默认 v5。菜单接受编号或名称。v3、v4、v5 均可选择四车地图。用 地图名/布局名 指定地图布局。
+历史单车图可加 --experiment full_route 使用预设起终点。其余用法见 README.md。
 EOF
 }
 
@@ -51,45 +68,71 @@ case_error() {
 }
 
 select_item() {
-    local prompt=$1 reply index item
-    shift
+    local prompt=$1 default=$2 reply index item value label suffix
+    shift 2
     while true; do
         printf '%s\n' "$prompt" >&2
         index=1
         for item in "$@"; do
-            printf '  %s. %s\n' "$index" "${item#*|}" >&2
+            value=${item%%|*}
+            label=${item#*|}
+            suffix=
+            if [[ $label != "$value" ]]; then suffix="  [$value]"; fi
+            if [[ $value == "$default" ]]; then suffix+='（默认）'; fi
+            printf '  %s. %s%s\n' "$index" "$label" "$suffix" >&2
             ((index+=1))
         done
-        printf '  0. 退出\n输入编号 ' >&2
+        printf '  0. 退出\n输入编号或名称' >&2
+        if [[ -n $default ]]; then printf ' [%s]' "$default" >&2; fi
+        printf ' ' >&2
         read -r reply || return 1
+        reply=${reply:-$default}
         [[ $reply != 0 ]] || return 1
-        if [[ $reply =~ ^[1-9]$ ]] && ((reply <= $#)); then
+        if [[ $reply =~ ^[1-9][0-9]*$ && ${#reply} -le ${#index} ]] && ((reply <= $#)); then
             reply=${!reply}
-            printf '%s\n' "${reply%%|*}"
-            return
+            reply=${reply%%|*}
         fi
-        printf '请选择列表中的编号。\n' >&2
+        for item in "$@"; do
+            value=${item%%|*}
+            if [[ ${reply,,} == "$value" ]]; then
+                printf '%s\n' "$value"
+                return
+            fi
+        done
+        printf '请选择列表中的编号或名称。\n' >&2
     done
 }
 
-select_map() {
-    case "$1" in
-        single) select_item '选择单车地图' \
-            'factory_indoor_01/west_single_lane|室内仓库 · 西侧单车道' \
-            'factory_indoor_01/default|室内仓库 · 基础布局' \
-            'port_01|港口' 'factory_outdoor_01|室外工厂' ;;
-        double) select_item '选择双车叶片地图' \
-            'blade_mountain_hard|山区收窄' 'blade_right_angle_hard|直角街巷收窄' \
-            'blade_roundabout_hard|环岛收窄' ;;
-        multi) select_item '选择三车地图' \
-            'factory_indoor_01/paper_cts|室内仓库 · 障碍加密' 'paper_yard/paper_cts|室外装卸场 · 论文布局' ;;
-    esac
+map_entries() {
+    PYTHONPATH="$workspace/src/fwis_bringup:$workspace/src/ranger_mini_gz${PYTHONPATH:+:$PYTHONPATH}" \
+        python3 - "$workspace/src/ranger_mini_gz/scenarios" "$1" "$version" <<'MAPS_PY'
+from pathlib import Path
+import sys
+
+from ranger_mini_gz.scenario_catalog import manual_map_entries
+
+for name, label in manual_map_entries(Path(sys.argv[1]), sys.argv[2], sys.argv[3]):
+    print(f"{name}|{label}")
+MAPS_PY
 }
 
-default_version=v5
-version=${COPTRANS_TEST_VERSION:-$default_version}
+select_map() {
+    local prompt rows
+    local -a entries
+    case "$1" in
+        single) prompt='选择单车地图' ;;
+        double) prompt='选择双车地图' ;;
+        multi) prompt='选择三车或四车地图' ;;
+    esac
+    rows=$(map_entries "$1") || return 1
+    if [[ -z $rows ]]; then printf '当前版本没有此类地图。\n' >&2; return 1; fi
+    mapfile -t entries <<< "$rows"
+    select_item "$prompt" '' "${entries[@]}"
+}
+
 versions=(v3 v4)
 if [[ -f $workspace/src/fwis_hybrid_joint/mtcg_planner.py ]]; then versions+=(v5); fi
+version=${COPTRANS_TEST_VERSION:-${versions[-1]}}
 if [[ ${1:-} == --version ]]; then
     version=${2:-}
     [[ -n $version ]] || case_error '请指定 v3、v4 或 v5。'
@@ -98,26 +141,9 @@ elif [[ ${1:-} == --version=* ]]; then
     version=${1#*=}
     shift
 elif (($# == 0)); then
-    printf '%s\n' '选择 Gazebo + RViz 算法版本' >&2
-    default_number=$((${default_version#v} - 2))
-    for index in "${!versions[@]}"; do
-        suffix=
-        if [[ ${versions[index]} == "$default_version" ]]; then suffix='（默认）'; fi
-        printf '  %s. %s%s\n' "$((index + 1))" "${versions[index]}" "$suffix" >&2
-    done
-    printf '%s\n' '  0. 退出' >&2
-    while true; do
-        printf '输入编号 [%s] ' "$default_number" >&2
-        read -r version_input || exit 0
-        if [[ $version_input == 0 ]]; then exit 0; fi
-        version_input=${version_input:-$default_number}
-        if [[ $version_input =~ ^[1-3]$ ]] && ((version_input <= ${#versions[@]})); then
-            version=${versions[version_input - 1]}
-            break
-        fi
-        printf '%s\n' '请选择列表中的编号。' >&2
-    done
+    version=$(select_item '选择 Gazebo + RViz 算法版本' "$version" "${versions[@]}") || exit 0
 fi
+version=${version,,}
 case "$version" in
     1) version=v3 ;;
     2) version=v4 ;;
@@ -130,15 +156,29 @@ if [[ $version == v5 && ${#versions[@]} == 2 ]]; then
 fi
 export COPTRANS_TEST_VERSION="$version"
 
-if (($# == 0)); then
-    menu_task=$(select_item '选择 Gazebo + RViz 联调模式' 'single|单车' 'double|双车' 'multi|三车') || exit 0
+if [[ $version != v5 && -z ${COPTRANS_CONTROL_REFERENCE:-} ]]; then
+    for argument in "$@"; do
+        case "$argument" in
+            --transport-control|--transport-control=*|--sccc-kv|--sccc-kv=*)
+                case_error '运输控制对照选项仅用于 v5。v3/v4 的 CTS 统一使用 SCCC。' ;;
+        esac
+    done
+fi
+
+if [[ ${1:-} == --manual && $# -gt 1 ]]; then
+    shift
+    set -- "$@" --manual
+fi
+if (($# == 0)) || [[ $# == 1 && ${1:-} == --manual ]]; then
+    menu_task=$(select_item '选择 Gazebo + RViz 手动联调模式' '' \
+        'single|单车' 'double|双车' 'multi|三车或四车') || exit 0
     set -- "$menu_task"
 fi
 if (($# == 1)); then
     case "$1" in
         single|double|multi)
             menu_map=$(select_map "$1") || exit 0
-            set -- "$1" "$menu_map" ;;
+            set -- "$1" "$menu_map" --manual ;;
     esac
 fi
 
@@ -198,21 +238,19 @@ stamp_release() {
 paper_cases() {
     local source="$root/ros2_ws/src"
     PYTHONPATH="$source/fwis_bringup:$source/ranger_mini_gz${PYTHONPATH:+:$PYTHONPATH}" \
-        python3 - "$source/fwis_bringup/config" "${1:-}" <<'PAPER_PY'
+        python3 - "$source/fwis_bringup/config" "${1:-}" "${2:-}" "$version" <<'PAPER_PY'
 from pathlib import Path
 import sys
 
 from fwis_bringup.cts_cases import load_cases
-from fwis_bringup.experiment_log import read_config
+from ranger_mini_gz.scenario_catalog import TRANSPORT_MAPS
 
-directory, task = Path(sys.argv[1]), sys.argv[2]
-if task in ("", "multi"):
-    for name, case in load_cases(directory).items():
-        if case["suite"] == "paper":
+directory, task, suite, version = Path(sys.argv[1]), *sys.argv[2:]
+for name, case in load_cases(directory).items():
+    count = TRANSPORT_MAPS[case["scenario"]][2]
+    if not suite or case["suite"] == suite:
+        if not task or (task == "double" and count == 2) or (task == "multi" and count >= 3):
             print(name)
-if task in ("", "double"):
-    for name in read_config(directory / "blade_paper_routes.yaml"):
-        print(name)
 PAPER_PY
 }
 
@@ -252,38 +290,6 @@ if [[ ${1:-} == --build-only ]]; then
     exit 0
 fi
 
-run_blade() {
-    local scene_or_plan=$1 dry_run=false build_mode=prepare option
-    local source_pkg="$workspace/src/ranger_mini_gz"
-    local -a blade_options=() blade_source=()
-    shift
-    if [[ -n $scene_or_plan ]]; then blade_source=(-- "$scene_or_plan"); fi
-    for option in "$@"; do
-        case "$option" in
-            --no-build) build_mode=verify ;;
-            --dry-run) dry_run=true; blade_options+=("$option") ;;
-            *) blade_options+=("$option") ;;
-        esac
-    done
-    if [[ $dry_run == false ]]; then
-        [[ -n ${DISPLAY:-} || -n ${WAYLAND_DISPLAY:-} ]] || case_error '请在图形桌面终端运行，Gazebo 和 RViz 需要显示环境。'
-        export OPENBLAS_NUM_THREADS=${OPENBLAS_NUM_THREADS:-1} OMP_NUM_THREADS=${OMP_NUM_THREADS:-1}
-        source /opt/ros/humble/setup.bash
-        setup_casadi
-        mkdir -p "$run_root"
-        exec 7>"$run_root/.test.lock"
-        flock -n 7 || case_error '已有联调正在运行，请先结束当前仿真。'
-        prepare_release "$build_mode"
-        prepare_transport_solver "$build_mode"
-        source "$install_base/setup.bash"
-        exec 7>&-
-        printf '%s 双车运输使用共享 C++ 非线性跟踪，源码 %s\n' "$version" "${COPTRANS_ARCHIVE_BUILD_SHA256:0:12}"
-    fi
-    export PYTHONPATH="$source_pkg${PYTHONPATH:+:$PYTHONPATH}"
-    exec python3 -m ranger_mini_gz.blade_experiment --archive "$run_root" \
-        --scene-package-dir "$source_pkg" run --rviz "${blade_options[@]}" "${blade_source[@]}"
-}
-
 for argument in "$@"; do
     case "$argument" in
         -h|--help) usage; exit 0 ;;
@@ -295,47 +301,40 @@ if [[ ${1:-} == --list-cases && $# == 1 ]]; then
     paper_cases
     exit
 fi
-if [[ ${1:-} == --list-maps && $# == 1 ]]; then
-    PYTHONPATH="$root/ros2_ws/src/ranger_mini_gz${PYTHONPATH:+:$PYTHONPATH}" \
-        python3 - "$root/ros2_ws/src/ranger_mini_gz/scenarios" <<'MAPS_PY'
-from pathlib import Path
-import sys
-
-from ranger_mini_gz.scene_generator import ALL_BLADE_SCENES, SCENARIOS, read_yaml
-
-for label, maps in (("双车叶片", ALL_BLADE_SCENES), ("单车和三车", SCENARIOS)):
-    print(label)
-    for name in maps:
-        print(f"  {name}")
-
-labels = {
-    ("factory_indoor_01", "cts_assembly"): "室内集结",
-    ("factory_indoor_01", "paper_cts"): "室内障碍加密",
-    ("paper_yard", "paper_cts"): "室外论文装卸场",
-}
-print("三车障碍布局")
-for name in SCENARIOS:
-    raw = read_yaml(Path(sys.argv[1]) / f"{name}.yaml")
-    for variant, layout in raw.get("obstacle_variants", {}).items():
-        if isinstance(layout, dict) and "assembly_starts" in layout:
-            label = labels.get((name, variant), "三车集结")
-            print(f"  {name}/{variant}  {label}")
-MAPS_PY
+if [[ ${1:-} == --list-v41-cases && $# == 1 ]]; then
+    paper_cases '' paper_v41
     exit
 fi
+if [[ ${1:-} == --list-maps && $# == 1 ]]; then
+    for map_task in single double multi; do
+        case "$map_task" in
+            single) printf '%s\n' '单车手动地图' ;;
+            double) printf '%s\n' '双车手动地图' ;;
+            multi) printf '%s\n' '三车或四车手动地图' ;;
+        esac
+        map_rows=$(map_entries "$map_task")
+        while IFS='|' read -r map_key map_label; do
+            if [[ -n $map_key ]]; then printf '  %s  %s\n' "$map_key" "$map_label"; fi
+        done <<< "$map_rows"
+    done
+    exit
+fi
+manual_requested=false
+for argument in "$@"; do
+    case "$argument" in
+        --manual|--workbench) manual_requested=true ;;
+    esac
+done
 case "${1:-}" in
-    --planner-only|--blade-bends|--scene-only)
-        case_error '请用 bash test 地图名 或 bash test 用例编号 运行联合调试。运行 bash test --help 查看用法。' ;;
+    --planner-only|--blade-bends|--scene-only|--blade-run|--blade-plan)
+        case_error '请用 bash test 选择当前地图，或用 bash test --list-cases 查看当前固定用例。' ;;
     double)
         shift
-        if [[ -n ${1:-} && $1 != -* ]]; then
-            run_blade "$@"
-        fi
-        set -- --task double "$@" ;;
-    --blade-run|--blade-plan)
-        shift
-        [[ -n ${1:-} && $1 != -* ]] || case_error '请指定双车地图，例如 bash test blade_mountain_hard。'
-        run_blade "$@" ;;
+        [[ -n ${1:-} && $1 != -* ]] || case_error '请指定双车地图，或运行 bash test double 打开菜单。'
+        double_rows=$(map_entries double)
+        [[ $'\n'$double_rows == *$'\n'"$1|"* ]] || case_error '此地图不在当前双车测试集中。'
+        set -- multi "$@"
+        ;;
 esac
 case "${1:-}" in
     --sim) shift ;;
@@ -346,8 +345,11 @@ case "${1:-}" in
 esac
 selection=${1:-}
 scene=${selection%%/*}
-if [[ -n $selection && $selection != -* && $scene != blade_* ]] &&
-   { [[ -n $task ]] || [[ $scene =~ ^[[:alnum:]_-]+$ && -f $root/ros2_ws/src/ranger_mini_gz/scenarios/$scene.yaml ]]; }; then
+frozen_scene=false
+if [[ $scene == v4_* || $scene == f_v5_1_trunk_transport ]]; then frozen_scene=true; fi
+if [[ $scene == single_map[0-9][0-9] && -z $task ]]; then task=single; fi
+if [[ -n $selection && $selection != -* ]] &&
+   { [[ -n $task || $frozen_scene == true ]] || [[ $scene == factory_indoor_01 ]]; }; then
     shift
     map_options=(--task "${task:-multi}" --scenario "$scene")
     if [[ $selection == */* ]]; then
@@ -356,9 +358,10 @@ if [[ -n $selection && $selection != -* && $scene != blade_* ]] &&
         map_options+=(--scene-variant "$variant")
     fi
     workbench=true
+    if [[ $frozen_scene == true || $manual_requested == true ]]; then workbench=false; fi
     for argument in "$@"; do
         case "$argument" in
-            --experiment|--experiment=*|--retest|--retest=*|--replay|--replay=*|--case|--case=*) workbench=false ;;
+            --experiment|--experiment=*|--retest|--retest=*|--replay|--replay=*|--case|--case=*|--v41-stage|--v41-stage=*) workbench=false ;;
         esac
     done
     if [[ $workbench == true ]]; then map_options+=(--workbench); fi
@@ -369,6 +372,7 @@ fi
 cases=()
 options=()
 all=false
+suite=
 preview=false
 case_task=
 while (($#)) && [[ $1 != -* ]]; do
@@ -378,6 +382,7 @@ done
 while (($#)); do
     case "$1" in
         --all) all=true ;;
+        --all-v41) all=true; suite=paper_v41 ;;
         --case)
             if (($# < 2)) || [[ $2 == -* ]]; then
                 case_error '--case 需要用例编号。运行 bash test --list-cases 查看。'
@@ -408,7 +413,8 @@ for case_id in "${cases[@]}"; do
 done
 if [[ $all == true ]]; then
     [[ -z $case_task || $case_task == double || $case_task == multi ]] || case_error '论文批量用例支持 --task double 或 --task multi。'
-    paper_list=$(paper_cases "$case_task")
+    paper_list=$(paper_cases "$case_task" "$suite")
+    [[ -n $paper_list ]] || case_error '当前用例集没有已登记的用例。'
     mapfile -t cases <<< "$paper_list"
 fi
 if ((${#cases[@]})); then
@@ -444,13 +450,15 @@ if ((${#cases[@]})); then
         done
         exit "$status"
     fi
-    if [[ ${cases[0]} == blade_* ]]; then
-        [[ -z $case_task || $case_task == double ]] || case_error '双车叶片用例需要 --task double。'
-        run_blade "${cases[0]}" "${options[@]}"
+    if [[ $case_task == double ]]; then
+        double_cases=$(paper_cases double)
+        [[ $'\n'$double_cases$'\n' == *$'\n'"${cases[0]}"$'\n'* ]] ||
+            case_error '此用例不在当前双车测试集中。'
+        case_task=multi
     fi
     options=(--task "${case_task:-multi}" "${options[@]}" --case "${cases[0]}")
 elif [[ $case_task == double ]]; then
-    run_blade "" "${options[@]}"
+    case_error '请用 bash test double 地图名 运行双车，或指定 --case 用例编号。'
 elif [[ -n $case_task ]]; then
     options=(--task "$case_task" "${options[@]}")
 fi

@@ -23,6 +23,18 @@ def _polygons(outline, centers, yaws):
     return sg.polygons(np.stack((x, y), axis=-1))
 
 
+def tracking_geometry_metrics(vehicles, size, nominal_spacing):
+    """Measure the two physical chassis and their spacing at observed poses."""
+    vehicles = np.asarray(vehicles, dtype=float)
+    if vehicles.ndim != 3 or vehicles.shape[1:] != (2, 3) or not len(vehicles) or not np.isfinite(vehicles).all():
+        raise ValueError("invalid measured vehicle poses")
+    outline = _rectangle(*size)
+    footprints = [_polygons(outline, poses[:, :2], poses[:, 2]) for poses in vehicles.transpose(1, 0, 2)]
+    spacing = np.linalg.norm(vehicles[:, 1, :2] - vehicles[:, 0, :2], axis=1)
+    return dict(min_vehicle_footprint_gap_m=float(sg.distance(*footprints).min()),
+                max_pairwise_spacing_error_m=float(np.abs(spacing - nominal_spacing).max()))
+
+
 def _grid_region(occupied, resolution):
     # Merge identical free runs between rows, then union the actual cell
     # rectangles. Distances are to the faces of occupied cells, not centers.

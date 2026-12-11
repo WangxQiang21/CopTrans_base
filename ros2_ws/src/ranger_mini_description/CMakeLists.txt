@@ -21,6 +21,7 @@ set(painted_meshes
   "${painted_dir}/fr.dae"
   "${painted_dir}/shell_white.dae"
   "${painted_dir}/shell_orange.dae"
+  "${painted_dir}/shell_green.dae"
   "${painted_dir}/shell_blue.dae")
 set(paint_script "${CMAKE_CURRENT_SOURCE_DIR}/meshes/paint_meshes.py")
 set(left_wheel "${CMAKE_CURRENT_SOURCE_DIR}/meshes/fl.dae")

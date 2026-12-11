@@ -45,9 +45,22 @@ protected:
             if (h.frame_id != "map") {
               throw std::invalid_argument("invalid start frame");
             }
-            start = pose_from(p);
+            const auto pose = pose_from(p);
+            const auto stamp = rclcpp::Time(h.stamp).nanoseconds();
+            if (stamp > 0 && stamp == start_stamp && start &&
+              pose.x == start->x && pose.y == start->y && pose.yaw == start->yaw)
+            {
+              return;
+            }
+            start = pose;
+            start_stamp = stamp;
             invalidate();
-          } catch (const std::exception & e) {start.reset();invalidate();failure(0, e.what());}
+          } catch (const std::exception & e) {
+            start.reset();
+            start_stamp = 0;
+            invalidate();
+            failure(0, e.what());
+          }
         };
       start_sub =
         create_subscription<geometry_msgs::msg::PoseStamped>(
@@ -95,7 +108,7 @@ protected:
 private:
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr readiness;
   rclcpp::TimerBase::SharedPtr readiness_timer;
-  int64_t last_clock{};
+  int64_t last_clock{}, start_stamp{};
   bool clock_advanced{}, sent_ready{};
   std::string announced_map;
   hj::Clock::time_point last_advance{}, last_report{};
@@ -116,6 +129,7 @@ private:
       row["clock_ns"]=Json::Int64(stamp);
       row["map_sha256"]=grid ? grid->hash() : "";
       row["solver_build"]=build_digest();
+      if (!settings.multi) {row["start_stamp_ns"]=Json::Int64(start_stamp);}
       readiness->publish(message(json(row)));
       last_report=wall;
       sent_ready=ready;

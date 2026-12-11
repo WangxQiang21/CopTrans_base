@@ -6,17 +6,20 @@
 
 namespace fwis_hybrid_joint {
 
-enum class AssemblyStrategy { Full, Lazy };
+enum class AssemblyStrategy { Full, Lazy, Hungarian, SpatialST };
+using AssemblyAssignment = std::vector<std::size_t>;
+using AssemblyAssignmentCosts = std::vector<std::vector<std::optional<double>>>;
 
 struct AssemblySearchRequest {
   Request single;
-  std::array<std::uint32_t, 3> ids{};
-  std::array<Pose2d, 3> starts{}, docks{};
-  std::optional<std::array<std::size_t, 3>> fixed; // One-based dock per vehicle.
+  std::vector<std::uint32_t> ids;
+  std::vector<Pose2d> starts, docks;
+  std::optional<AssemblyAssignment> fixed; // One-based dock per vehicle.
   std::array<double, 2> pair_shape{};
   double solve_budget_s{8.};
   double chassis_length_m{};
   AssemblyStrategy strategy{AssemblyStrategy::Full};
+  bool approach_guide{};
 };
 
 struct AssemblySearchPath {
@@ -42,7 +45,7 @@ struct AssemblySearchEvidence {
 };
 
 struct AssemblySearchConflict {
-  std::array<std::size_t, 3> assignment;
+  AssemblyAssignment assignment;
   std::vector<AssemblyScheduleCheck> conflicts;
 };
 
@@ -50,14 +53,17 @@ struct AssemblySearchResult {
   std::string status, reason, assignment_policy;
   AssemblyStrategy strategy{AssemblyStrategy::Full};
   std::optional<AssemblySchedule> schedule;
-  std::array<AssemblySearchPath, 3> paths;
+  std::vector<AssemblySearchPath> paths;
   std::vector<AssemblySearchEvidence> evidence;
   std::vector<AssemblySearchConflict> conflicts;
   std::map<std::string, double> stages;
   double wall_s{}, resolution{};
-  std::size_t dock_pair_queries{};
-  std::array<std::size_t, 3> nearest_slots{};
-  std::array<double, 3> nearest_lengths{};
+  std::size_t dock_pair_queries{}, schedule_calls{}, distinct_assignments_evaluated{};
+  std::optional<AssemblyAssignment> static_assignment;
+  std::optional<AssemblyAssignmentCosts> static_cost_s;
+  std::optional<std::size_t> spatial_conflict_pairs;
+  AssemblyAssignment nearest_slots;
+  std::vector<double> nearest_lengths;
 };
 
 // Search, certify and coordinate the individual approaches to fixed cargo mounts.

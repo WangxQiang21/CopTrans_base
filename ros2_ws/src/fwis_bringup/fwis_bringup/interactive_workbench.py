@@ -11,7 +11,7 @@ from fwis_bringup.cts_cases import cargo_reference
 from fwis_bringup.formation_route import fit_reference, pose_tuple
 from fwis_bringup.interactive_formation import workbench_markers
 from fwis_control.model import Mode, wrap
-from fwis_control.ros_state import planar_pose
+from fwis_control.ros_state import planar_pose, stamp_ns
 from ranger_mini_gz.scene_geometry import local_pose
 
 
@@ -27,12 +27,13 @@ class InteractiveWorkbench:
     def __init__(self, runner):
         self.node = runner
         self.vehicle_starts = {}
-        self.active_pose = "robot1"
+        self.active_pose = f"robot{next(iter(runner.spawns))}"
         self.cargo_start = None
         self.snapshot = None
         self.placement = None
         self.placed_since = self.placed_wall = None
         self.single_placed = False
+        self.single_start_message = None
         self.ready_start = None
         self.rounds = []
         self.restore_count = 0
@@ -86,7 +87,8 @@ class InteractiveWorkbench:
 
     def ui_fields(self):
         return dict(workbench=True, active_pose=self.active_pose, operator_actions=self.actions(),
-                    vehicle_starts=sorted(self.vehicle_starts), cargo_selected=self.cargo_start is not None,
+                    vehicle_ids=list(self.node.spawns), vehicle_starts=sorted(self.vehicle_starts),
+                    cargo_selected=self.cargo_start is not None,
                     goal_selected=self.node.pending_goal is not None, coupled=self.node.assembly_attached)
 
     def show_markers(self):
@@ -97,7 +99,8 @@ class InteractiveWorkbench:
             reference, goal = (local_pose(p, owner.scene.cargo.offset) if p is not None else None
                                for p in (reference, goal))
         vehicles = {} if owner.assembly_attached or self.single_placed else self.vehicle_starts
-        owner.endpoints_pub.publish(workbench_markers(reference, goal, vehicles, owner.get_clock().now().to_msg()))
+        owner.endpoints_pub.publish(workbench_markers(reference, goal, owner.spawns, vehicles,
+                                                      owner.get_clock().now().to_msg()))
 
     def show_selection(self, reason=""):
         labels = {f"robot{i}": f"拖动箭头标注 robot{i} 的位置和朝向" for i in self.node.spawns}
@@ -198,7 +201,10 @@ class InteractiveWorkbench:
 
     def parking_ready(self, stale):
         owner = self.node
-        if stale or not owner.planner_ready() or not owner.fleet_stopped():
+        # The single planner and executor receive the measured start on a
+        # separate topic. Send it only after both subscribers are matched.
+        ready = owner.planner_ready if owner.multi else owner.goal_subscribers_ready
+        if stale or not ready() or not owner.fleet_stopped():
             return False
         for index, publisher in self.mode_pubs.items():
             if owner.modes[index][2] != int(Mode.ACKERMANN):
@@ -281,7 +287,8 @@ class InteractiveWorkbench:
             owner.native_mount_starts = rebuilt
         else:
             reference = poses[1]
-            owner.start_pub.publish(owner.stamped_pose(reference))
+            self.single_start_message = owner.stamped_pose(reference)
+            owner.start_pub.publish(self.single_start_message)
         self.ready_start = poses
         owner.initial, owner.reference = poses, reference
         owner.selected_start = reference
@@ -289,8 +296,20 @@ class InteractiveWorkbench:
         endpoints = {k: list(owner.config[k]) for k in ("start", "goal")}
         (owner.directory / "selected_endpoints.yaml").write_text(yaml.safe_dump(endpoints, sort_keys=False))
         self.show_markers()
-        owner.request_after = wall if owner.multi else wall + .50
+        owner.request_after = wall if owner.multi else wall + .25
         owner.phase = "initializing_planner"
+
+    def start_ready(self, wall):
+        message = self.single_start_message
+        if message is None:
+            return True
+        owner = self.node
+        if owner.native_ready.confirmed_start(stamp_ns(message.header.stamp)):
+            self.single_start_message = None
+            return True
+        owner.start_pub.publish(message)
+        owner.request_after = wall + .25
+        return False
 
     def on_preview(self, message):
         owner = self.node

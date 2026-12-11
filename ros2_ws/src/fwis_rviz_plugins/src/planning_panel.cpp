@@ -1,4 +1,3 @@
-#include <array>
 #include <chrono>
 #include <memory>
 #include <mutex>
@@ -12,6 +11,7 @@
 #include <QFont>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMap>
 #include <QPushButton>
 #include <QStringList>
 #include <QTimer>
@@ -106,13 +106,8 @@ public:
     auto * controls = new QVBoxLayout(operator_controls_);
     controls->setContentsMargins(0, 0, 0, 0);
     controls->setSpacing(4);
-    auto * vehicles = new QHBoxLayout;
-    for (size_t i = 0; i < robot_starts_.size(); ++i) {
-      const auto action = QStringLiteral("robot%1").arg(i + 1);
-      robot_starts_[i] = addAction(vehicles, action, action, "rviz_default_plugins/SetInitialPose");
-      robot_starts_[i]->setCheckable(true);
-    }
-    controls->addLayout(vehicles);
+    vehicle_controls_ = new QHBoxLayout;
+    controls->addLayout(vehicle_controls_);
     auto * endpoints = new QHBoxLayout;
     cargo_start_ = addAction(endpoints, "cargo_start", QStringLiteral("货物起点"), "rviz_default_plugins/SetInitialPose");
     cargo_start_->setCheckable(true);
@@ -209,16 +204,21 @@ private:
     const auto actions = state.value("operator_actions").toArray();
     const auto active = state.value("active_pose").toString();
     const auto marked = state.value("vehicle_starts").toArray();
-    const bool pose_selection = actions.contains(QStringLiteral("robot1"));
-    for (size_t i = 0; i < robot_starts_.size(); ++i) {
-      const auto action = QStringLiteral("robot%1").arg(i + 1);
-      auto * button = robot_starts_[i];
-      button->setVisible(static_cast<int>(i) < count && pose_selection);
-      button->setText(marked.contains(static_cast<int>(i + 1)) ? action + QStringLiteral(" ✓") : action);
+    const bool pose_selection = phase == "waiting_positions";
+    for (const auto & vehicle : state.value("vehicle_ids").toArray()) {
+      const auto id = vehicle.toInt();
+      const auto action = QStringLiteral("robot%1").arg(id);
+      auto * & button = robot_starts_[id];
+      if (!button) {
+        button = addAction(vehicle_controls_, action, action, "rviz_default_plugins/SetInitialPose");
+        button->setCheckable(true);
+      }
+      button->setVisible(pose_selection);
+      button->setText(marked.contains(id) ? action + QStringLiteral(" ✓") : action);
       button->setChecked(active == action);
       button->setEnabled(actions.contains(action));
     }
-    cargo_start_->setVisible(count == 3 && pose_selection);
+    cargo_start_->setVisible(count > 1 && pose_selection);
     cargo_start_->setChecked(active == "cargo_start");
     cargo_start_->setText(state.value("cargo_selected").toBool() ?
       QStringLiteral("货物起点 ✓") : QStringLiteral("货物起点"));
@@ -226,7 +226,7 @@ private:
     goal_->setVisible(pose_selection || actions.contains(QStringLiteral("goal")));
     goal_->setText(state.value("goal_selected").toBool() ? QStringLiteral("设终点 ✓") : QStringLiteral("设终点"));
     goal_->setEnabled(actions.contains(QStringLiteral("goal")));
-    assemble_->setVisible(count == 3 && pose_selection);
+    assemble_->setVisible(count > 1 && pose_selection);
     assemble_->setEnabled(actions.contains(QStringLiteral("assemble")));
     plan_->setVisible(count == 1 || !pose_selection);
     plan_->setText(phase == "preview_ready" || phase == "finished" ? QStringLiteral("重新规划") : QStringLiteral("规划预览"));
@@ -356,7 +356,8 @@ private:
   QLabel * admission_;
   QLabel * details_;
   QWidget * operator_controls_;
-  std::array<QPushButton *, 3> robot_starts_{};
+  QHBoxLayout * vehicle_controls_;
+  QMap<int, QPushButton *> robot_starts_;
   QPushButton * cargo_start_, * goal_, * assemble_, * plan_, * execute_, * restore_;
   std::shared_ptr<Telemetry> state_ = std::make_shared<Telemetry>();
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr operator_pub_;

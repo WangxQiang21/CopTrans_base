@@ -398,10 +398,10 @@ bool IntervalAudit::visit(std::size_t piece,double a,double b,double ta,double t
   const auto &p=ph.pieces[piece];
   const auto tm=(ta+tb)/2;
   const auto point=evaluate_phase(r,ph,tm*ph.duration);
-  double head[3]{};
+  Headings head{};
   for (std::size_t i=0;i<r.vehicles.size();++i) head[i]=point.bodies[i].pose.yaw;
   if(!spatial_proof){
-    const auto exact=map.check(point.reference,head,r.vehicles.size());
+    const auto exact=map.check(point.reference,head.data(),r.vehicles.size());
     if(exact.reason!=fwis_planning_core::CollisionReason::clear) {
       fail(map.reason(exact.reason),exact.first,normalized(a),normalized(b));
       return false;
@@ -523,7 +523,7 @@ bool IntervalAudit::visit(std::size_t piece,double a,double b,double ta,double t
     }
     const double eval_bound=reconstruction_padding(r,ph,piece,progress_at(tm,ph.cruise_ramp_fraction),point,map.polygon_radius());
     const double pad=up(corner_rate*up((tb-ta)*ph.duration/2)+eval_bound);
-    const auto sweep=map.check(point.reference,head,r.vehicles.size(),pad);
+    const auto sweep=map.check(point.reference,head.data(),r.vehicles.size(),pad);
     if (sweep.reason==fwis_planning_core::CollisionReason::clear) return true;
     uncertainty={"SWEPT_CLEARANCE_INCONCLUSIVE",sweep.first};
   } catch (const std::domain_error &e) {uncertainty={e.what(),0};}
@@ -604,16 +604,16 @@ SeedGeometry::TimingProof audit_intervals(const Request& r,const FormationCollis
     std::max(r.limits.min_motion_duration,ph.duration*ratio):ph.duration};
 }
 
-std::string phase_shape_key(const Phase& phase) {
+std::string phase_shape_key(const Phase& phase,std::size_t count) {
   std::string key;
-  auto append=[&](const auto& array){
-    key.append(reinterpret_cast<const char*>(array.data()),sizeof(array[0])*array.size());
+  auto append=[&](const auto& array,std::size_t size){
+    key.append(reinterpret_cast<const char*>(array.data()),sizeof(array[0])*size);
   };
   key.push_back(static_cast<char>(phase.kind)); key.push_back(static_cast<char>(phase.mode));
-  if(phase.kind==Kind::Motion && phase.mode!=Mode::S)append(phase.gear);
-  if(phase.kind!=Kind::Motion || phase.mode!=Mode::A)append(phase.heading0);
-  if(phase.kind==Kind::Motion && phase.mode==Mode::S)append(phase.heading1);
-  for(const auto& p:phase.pieces){append(p.x);append(p.y);append(p.yaw);}
+  if(phase.kind==Kind::Motion && phase.mode!=Mode::S)append(phase.gear,count);
+  if(phase.kind!=Kind::Motion || phase.mode!=Mode::A)append(phase.heading0,count);
+  if(phase.kind==Kind::Motion && phase.mode==Mode::S)append(phase.heading1,count);
+  for(const auto& p:phase.pieces){append(p.x,p.x.size());append(p.y,p.y.size());append(p.yaw,p.yaw.size());}
   return key;
 }
 } // namespace
@@ -643,7 +643,7 @@ static Audit check_plan(const Request& r,const Plan& plan,const CargoPolygon& po
     double total=0,prepare=0;
     Sample prev_end,last_motion;
     last_motion.mode=Mode::A;
-    Gears last_gear{1,1,1};
+    auto last_gear=uniform_vehicle_slots(1);
     bool have_motion=false;
     for (std::size_t idx=0;idx<plan.phases.size();++idx) {
       const auto &ph=plan.phases[idx];
@@ -698,21 +698,22 @@ static Audit check_plan(const Request& r,const Plan& plan,const CargoPolygon& po
         return {false,idx?"PHASE_JOIN":"START_ENDPOINT",idx};
       if (idx+1==plan.phases.size() && !boundary(r.goal,end,n)) return {false,"GOAL_ENDPOINT",idx};
       if(!geometry)for(const auto &s:{start,end}) {
-        double h[3]{};
+        Headings h{};
         for(std::size_t i=0;i<n;++i) h[i]=s.bodies[i].pose.yaw;
-        const auto hit=map.check(s.reference,h,n);
+        const auto hit=map.check(s.reference,h.data(),n);
         if (hit.reason!=fwis_planning_core::CollisionReason::clear)
           return {false,map.reason(hit.reason),idx,hit.first};
       }
       if(ph.kind==Kind::Prepare) {
         if (idx+1==plan.phases.size() || plan.phases[idx+1].kind!=Kind::Motion ||
-            ph.mode!=plan.phases[idx+1].mode || ph.gear!=plan.phases[idx+1].gear)
+            ph.mode!=plan.phases[idx+1].mode || !same_vehicle_values(ph.gear,plan.phases[idx+1].gear,n))
           return {false,"PREPARE_TARGET_MISMATCH",idx};
         prepare=ph.duration;
       }
       if(ph.kind==Kind::Motion) {
         const double delta=wheel_delta(r,last_motion,start);
-        const bool protocol=start.mode!=last_motion.mode || (have_motion && last_gear!=ph.gear);
+        const bool protocol=start.mode!=last_motion.mode ||
+            (have_motion && !same_vehicle_values(last_gear,ph.gear,n));
         const auto travel=std::max(1.875*delta/l.steer_rate,
             std::sqrt(10./std::sqrt(3.)*delta/l.steer_acceleration));
         if ((protocol || delta>1e-7) && prepare+1e-9<l.prepare_time+travel)
@@ -738,12 +739,13 @@ SeedGeometry::SeedGeometry(const Request& request):request_(request),map_(reques
 
 Audit SeedGeometry::sweep(const Phase& phase,Clock::time_point deadline,const Cancel& cancel) {
   if(Clock::now()>=deadline || (cancel && cancel()))return {false,"CERTIFICATION_BUDGET"};
-  if(request_.vehicles.empty() || phase.pieces.empty())return {false,"INVALID_PHASE"};
+  if(request_.vehicles.empty() || request_.vehicles.size()>max_vehicle_count || phase.pieces.empty())
+    return {false,"INVALID_PHASE"};
   for(const auto& p:phase.pieces)
     if(!finite_coeff(p.x) || !finite_coeff(p.y) || !finite_coeff(p.yaw))return {false,"NONFINITE_COEFFICIENT"};
   // Exact, request-local key. The two clocks may differ arbitrarily as long as
   // they traverse the same complete station interval. S includes winding.
-  auto key=phase_shape_key(phase);
+  auto key=phase_shape_key(phase,request_.vehicles.size());
   const auto found=phases_.find(key);
   if(found!=phases_.end()){++hits_;return found->second;}
   ++sweeps_;
@@ -782,7 +784,7 @@ SeedGeometry::TimingProof SeedGeometry::check_timing(const Request& r,const Phas
   // exactly the same dynamics. Do not reuse proofs across limit changes.
   if(r.vehicles!=request_.vehicles || r.cargo!=request_.cargo || limits(r.limits)!=limits(request_.limits))
     return audit_intervals(r,map_,phase,deadline,cancel,true,true);
-  auto key=phase_shape_key(phase);
+  auto key=phase_shape_key(phase,r.vehicles.size());
   for(const auto* value:{&phase.duration,&phase.cruise_ramp_fraction})
     key.append(reinterpret_cast<const char*>(value),sizeof(*value));
   auto existing=timing_.find(key);

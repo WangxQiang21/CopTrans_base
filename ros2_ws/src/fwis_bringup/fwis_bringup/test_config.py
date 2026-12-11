@@ -1,20 +1,22 @@
 """Parse the single public test entry point without starting ROS."""
 
 import argparse
+from dataclasses import replace
 import json
 import math
 import os
 from pathlib import Path
-import re
 import sys
 
 import yaml
 
 from fwis_bringup.cts_cases import cargo_reference, case_poses, dock_assignment, load_cases
 from fwis_bringup.experiment_log import read_config, replay_config, retest_route
-from ranger_mini_gz.scene_generator import QUALIFICATION_SCENARIOS, SCENARIOS, load_scene
+from ranger_mini_gz.scenario_catalog import FACTORY_SCENE, TRANSPORT_MAPS, active_layout, single_sites
+from ranger_mini_gz.scene_generator import load_scene
 from ranger_mini_gz.scene_geometry import local_pose
 from ranger_mini_gz.transport_task import load_transport_task
+from ranger_mini_gz.v41_scene import V41_SCENARIOS
 
 
 REAL_UNAVAILABLE = (
@@ -108,12 +110,16 @@ def parse_arguments(argv, scenarios, registry, experiments):
     parser.add_argument("--multi-reachable-clock", action=argparse.BooleanOptionalAction)
     parser.add_argument("--interactive", action="store_true",
                         help="Choose the formation start and goal in RViz before running the closed loop")
-    parser.add_argument("--workbench", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--manual", "--workbench", dest="workbench", action="store_true",
+                        help="Place vehicle starts and task endpoints manually in RViz")
     parser.add_argument("--case", help="Run a frozen CTS long-route case by ID")
+    parser.add_argument("--assembly-fixture", type=Path, help="Run assembly to a frozen staging position and stop")
+    parser.add_argument("--stage", "--v41-stage", dest="v41_stage", choices=("full", "assembly", "transport"),
+                        help="Run the V4.1 two-stage task, assembly alone or transport from the mounted start")
     parser.add_argument("--dock-assignment", default="auto",
-                        help="auto or the dock numbers for robot1, robot2, robot3, such as 1,3,2")
-    parser.add_argument("--assembly-strategy", choices=("full", "lazy"),
-                        help="Evaluate all dock pairs or plan the nearest complete assignment first")
+                        help="auto or one dock number per vehicle in task order, such as 1,3,2")
+    parser.add_argument("--assembly-strategy", choices=("full", "lazy", "hungarian", "spatial_st"),
+                        help="Choose full, static Hungarian, or on-demand dock assignment")
     parser.add_argument("--headless", action="store_true", help="No Gazebo or RViz GUI, fixed runs only")
     parser.add_argument("--formation", choices=(registry["formation"]["name"],), help="multi only")
     parser.add_argument("--experiment", choices=tuple(experiments),
@@ -137,7 +143,7 @@ def parse_arguments(argv, scenarios, registry, experiments):
     if args.replay_hz > 25.:
         parser.error("--replay-hz cannot exceed the 25 Hz measured-state timer")
     if args.workbench:
-        if args.case or args.experiment or args.replay or args.retest:
+        if args.case or args.experiment or args.replay or args.retest or args.v41_stage:
             parser.error("The workbench starts a new interactive route")
         args.interactive = True
     if args.mode == "real":
@@ -151,6 +157,13 @@ def parse_arguments(argv, scenarios, registry, experiments):
         parser.error("--case requires a new fixed --task multi run")
     if args.case:
         args.experiment = "full_route"
+    if args.assembly_fixture:
+        if (args.task != "multi" or args.case or args.interactive or args.replay or args.retest or args.dock_assignment
+                or args.experiment not in (None, "full_route")):
+            parser.error("--assembly-fixture requires a new fixed multi run with automatic dock assignment")
+        args.experiment = "full_route"
+    if args.assembly_strategy == "hungarian" and args.dock_assignment:
+        parser.error("Hungarian assignment requires automatic dock assignment")
     if args.replay and args.scene_variant is not None:
         parser.error("--replay uses the recorded scene layout; --scene-variant is only for new runs")
     if args.transport_task and (args.task != "multi" or args.case or args.replay or args.retest
@@ -159,6 +172,10 @@ def parse_arguments(argv, scenarios, registry, experiments):
     if args.retest and (args.interactive or args.experiment is not None or any(
             arg.split("=", 1)[0] in ("--scenario", "--scene-variant") for arg in argv)):
         parser.error("--retest already specifies the map and both selected poses")
+    if args.scenario in V41_SCENARIOS or args.transport_task in V41_SCENARIOS:
+        if not args.workbench and (args.interactive or args.experiment not in (None, "full_route")):
+            parser.error("V4.1 experiments use the frozen start and goal")
+        args.experiment = "full_route"
     if args.experiment is None:
         if args.task == "multi" and not (args.replay or args.retest):
             args.interactive = True
@@ -208,11 +225,8 @@ def parse_arguments(argv, scenarios, registry, experiments):
 def resolve(argv, config_directory, scenario_directory, output, *, include_qualification=False):
     registry = read_config(config_directory / "test_defaults.yaml")
     experiments = read_config(config_directory / "experiments.yaml")
-    choices = (*SCENARIOS, *QUALIFICATION_SCENARIOS) if include_qualification else SCENARIOS
-    scenarios = tuple(name for name in choices if (scenario_directory / f"{name}.yaml").is_file())
-    scenarios += tuple(file.stem for file in sorted(scenario_directory.glob("*.yaml"))
-                       if file.stem not in (*scenarios, *QUALIFICATION_SCENARIOS)
-                       and re.fullmatch(r"[A-Za-z0-9_-]+", file.stem) and "experiments" in read_config(file))
+    singles = single_sites(scenario_directory)
+    scenarios = (*singles, *TRANSPORT_MAPS)
     if not scenarios:
         raise ValueError("the scene registry contains no scenario files")
     args, alias, backend, controller, algorithm = parse_arguments(argv, scenarios, registry, experiments)
@@ -236,6 +250,9 @@ def resolve(argv, config_directory, scenario_directory, output, *, include_quali
             config = replay_config(root, args.replay)
         except (OSError, ValueError) as error:
             raise SystemExit(f"Replay: {error}") from None
+        name, variant = config["scenario"], config.get("scene_variant", "default")
+        if not active_layout(name, variant, config["task"], scenario_directory):
+            raise SystemExit(f"Historical map {name!r}/{variant} is no longer available for simulator runs")
         config["no_build"] = args.no_build
         legacy_control = config.get("transport_control")
         if legacy_control in ("sync", "sync_ccc"):
@@ -266,9 +283,6 @@ def resolve(argv, config_directory, scenario_directory, output, *, include_quali
         except (OSError, ValueError, KeyError) as error:
             raise SystemExit(f"Historical route: {error}") from None
         args.scenario, args.scene_variant, args.experiment = route["scenario"], route["scene_variant"], "full_route"
-        archived_scene = scenario_directory / f"{args.scenario}.yaml"
-        if args.scenario not in (*SCENARIOS, *QUALIFICATION_SCENARIOS) or not archived_scene.is_file():
-            raise SystemExit(f"Historical scenario {args.scenario!r} is unavailable")
     selected_case = None
     if args.case:
         cases = load_cases(config_directory)
@@ -279,33 +293,52 @@ def resolve(argv, config_directory, scenario_directory, output, *, include_quali
                 args.scene_variant not in (None, "auto", selected_case["scene_variant"])):
             raise SystemExit("A CTS case requires its frozen map")
         args.scenario, args.scene_variant = selected_case["scenario"], selected_case["scene_variant"]
+    if args.assembly_fixture:
+        staging = read_config(args.assembly_fixture)
+        if (staging["scenario"] not in scenarios
+                or args.scenario not in (None, staging["scenario"])
+                or args.scene_variant not in (None, "auto", staging["scene_variant"])):
+            raise SystemExit("An assembly fixture requires its recorded map")
+        poses = [staging["reference"], *staging["vehicle_starts"]]
+        if len(poses) < 3 or any(len(pose) != 3 or not all(map(math.isfinite, pose)) for pose in poses):
+            raise SystemExit("An assembly fixture requires one cargo reference and finite vehicle poses")
+        args.scenario, args.scene_variant = staging["scenario"], staging["scene_variant"]
+        route = dict(assembly_only=True, cts_case=staging["case"], required_map_sha256=staging["map_sha256"],
+                     assembly_starts=staging["vehicle_starts"], start=staging["reference"],
+                     goal=staging["reference"], waypoints=[])
+    simulation = scenario_directory.parent
+    paths = (simulation, simulation.parent / "fwis_common", simulation.parent / "fwis_backends")
     transport = None
     if args.task == "multi":
-        simulation = scenario_directory.parent
-        paths = (simulation, simulation.parent / "fwis_common", simulation.parent / "fwis_backends")
-        transport = load_transport_task(args.transport_task or "cts_wedge", paths)
-        if len(transport.vehicle_ids) > 3:
-            raise SystemExit("当前联调求解器支持 2–3 辆车。该任务可保留给后续四车求解器。")
-        args.scenario = args.scenario or transport.map_name
-        if args.scenario == transport.map_name and args.scene_variant is None:
-            args.scene_variant = transport.map_variant
-    args.scenario = args.scenario or scenarios[0]
+        args.scenario = args.scenario or (args.transport_task if args.transport_task in V41_SCENARIOS
+                                          else FACTORY_SCENE)
+        if args.scenario not in TRANSPORT_MAPS:
+            raise SystemExit(f"{args.scenario} 只允许单车测试。")
+        default_task = args.scenario if args.scenario in V41_SCENARIOS else "cts_wedge"
+        if args.transport_task not in (None, default_task):
+            raise SystemExit(f"此地图的运输任务为 {default_task}。")
+        transport = load_transport_task(default_task, paths)
+        if args.assembly_fixture and len(staging["vehicle_starts"]) != len(transport.vehicle_ids):
+            raise SystemExit("The assembly fixture must provide one start per configured vehicle")
+        if args.dock_assignment is not None and len(args.dock_assignment) != len(transport.vehicle_ids):
+            raise SystemExit("Dock assignment must provide one mount per configured vehicle")
+    else:
+        args.scenario = args.scenario or next(iter(singles))
     scene_task = "single" if args.task == "single" else "formation"
-    scene = read_config(scenario_directory / f"{args.scenario}.yaml")
+    frozen = args.scenario in V41_SCENARIOS
+    if args.v41_stage is not None and args.task != "multi":
+        raise SystemExit("阶段选项适用于协同运输。")
     variant = args.scene_variant
-    if variant in (None, "auto") and args.interactive and alias == "hybrid_joint":
-        variant = registry["defaults"].get("interactive_scene_variants", {}).get(args.scenario, variant)
     if variant in (None, "auto"):
-        variant = scene.get("default_variant", "default")
-    layouts = {"default", *scene.get("obstacle_variants", {})}
-    if scene.get("pinch"):
-        layouts.update(scene.get("width_cases", {}))
-    if variant not in layouts:
-        raise SystemExit(f"Scene variant {variant!r} is not available for {args.scenario}; "
-                         f"choose from {', '.join(sorted(layouts))}")
+        variant = transport.map_variant if transport is not None else "default"
+    if not active_layout(args.scenario, variant, args.task, scenario_directory):
+        raise SystemExit(f"{args.scenario}/{variant} 在当前 {args.task} 测试集中不可用。")
+    resolved_scene = load_scene(args.scenario, variant, paths=paths, transport=transport)
     if transport is not None:
-        transport = load_scene(args.scenario, variant, paths=paths, transport=transport).transport_task
-    task = scene["experiments"][scene_task]
+        transport = resolved_scene.transport_task
+        if selected_case and "allow_reverse" in selected_case:
+            transport = replace(transport, allow_reverse=selected_case["allow_reverse"])
+    task = resolved_scene.experiments[scene_task]
     start = task["start"]
     experiment = experiments[args.experiment]
     if experiment.get("use_scene_goal"):
@@ -314,18 +347,32 @@ def resolve(argv, config_directory, scenario_directory, output, *, include_quali
         dx, dy, dyaw = experiment["goal_offset"]
         x, y, _ = local_pose(start, (dx, dy))
         goal, waypoints = [x, y, start[2] + dyaw], []
-    layout = scene.get("obstacle_variants", {}).get(variant)
+    if args.workbench:
+        waypoints = []
     assembly = (scene_task == "formation" and alias == "hybrid_joint" and
-                (args.workbench or isinstance(layout, dict) and bool(layout.get("assembly_starts"))))
+                (args.workbench or bool(resolved_scene.assembly_starts)))
     if (args.case or args.dock_assignment) and not assembly:
         raise SystemExit("CTS cases and dock assignments require an assembly layout and the native planner")
-    if args.assembly_strategy is not None and not assembly:
+    if args.v41_stage == "transport":
+        if args.dock_assignment:
+            raise SystemExit("预挂接运输使用任务配置的挂点顺序。")
+        assembly = False
+    if (args.assembly_strategy is not None or args.assembly_fixture) and not assembly:
         raise SystemExit("--assembly-strategy requires a CTS assembly layout")
-    if assembly and len(transport.vehicle_ids) != 3:
-        raise SystemExit("当前集结执行器支持三车。已挂接的任务可使用不含集结起点的地图布局。")
     if selected_case:
         centers = case_poses(selected_case)
-        start, goal = (cargo_reference(centers[key], transport.cargo.offset) for key in ("start", "goal"))
+        if selected_case["suite"] == "paper_v41":
+            start, goal = (centers[key] for key in ("start", "goal"))
+            if not all(math.isfinite(value) for pose in (start, goal) for value in pose):
+                raise SystemExit("A V4.1 paper route requires finite reference poses")
+        else:
+            start, goal = (cargo_reference(centers[key], transport.cargo.offset) for key in ("start", "goal"))
+        parking = selected_case.get("vehicle_starts")
+        if parking is not None and assembly:
+            if (len(parking) != len(transport.vehicle_ids) or
+                    any(len(pose) != 3 or not all(map(math.isfinite, pose)) for pose in parking)):
+                raise SystemExit("Each vehicle requires one finite staging pose")
+            route["assembly_starts"] = [(x, y, math.radians(heading)) for x, y, heading in parking]
         waypoints = []
     mode = registry["formation"] if scene_task == "formation" else None
     overrides = registry["profiles"][args.task]
@@ -345,7 +392,14 @@ def resolve(argv, config_directory, scenario_directory, output, *, include_quali
             cap = task.get("task_duration_cap_by_speed_s", {}).get(args.speed_profile, cap)
         overrides = dict(overrides, speed_profile=args.speed_profile, solve_budget_s=8.0 if scene_task == "single" else 12.0,
                          task_duration_cap_s=positive_seconds(cap))
-        if assembly:
+        if frozen:
+            # The frozen planner map carries the 0.15 m Euclidean environmental margin.
+            overrides.update(collision_margin=0., solve_budget_s=35., task_duration_cap_s=900.)
+            if args.scenario == "f_v5_1_trunk_transport":
+                # The receiver certifies the full-resolution road and payload before release.
+                mode = dict(mode, lead_s=3.5)
+                overrides.update(lead_s=mode["lead_s"], receiver_certificate_budget_s=2.5)
+        if (assembly or args.v41_stage == "transport") and not transport.goal_heading_free:
             overrides["align_terminal_chassis"] = True
     elif args.architecture_profile == "optimized":
         if scene_task == "formation":
@@ -367,13 +421,17 @@ def resolve(argv, config_directory, scenario_directory, output, *, include_quali
             overrides["continuous_a_refinement"] = False
     if args.interactive and alias != "hybrid_joint":
         overrides = dict(overrides, publish_uniform_progress=True)
+    transport_control = args.transport_control or "baseline"
+    if (args.transport_control is None and os.environ.get("COPTRANS_TEST_VERSION") in ("v3", "v4")
+            and args.task == "multi" and alias == "hybrid_joint" and algorithm == "nonlinear"):
+        transport_control = "sccc"
     config = dict(mode=args.mode, task=args.task, scene_task=scene_task, scenario=args.scenario,
                   scene_variant=variant,
                   experiment="interactive" if args.interactive else args.experiment,
                   start=start, goal=goal, waypoints=waypoints,
                   planner=alias, planner_backend=backend, controller_backend=controller,
                   controller_algorithm=algorithm, formation=mode["name"] if mode else None,
-                  transport_control=args.transport_control or "baseline", sccc_kv=args.sccc_kv or 0.,
+                  transport_control=transport_control, sccc_kv=args.sccc_kv or 0.,
                   coordination=mode, planner_overrides=overrides,
                   architecture_profile=args.architecture_profile,
                   speed_profile=args.speed_profile,
@@ -396,11 +454,21 @@ def resolve(argv, config_directory, scenario_directory, output, *, include_quali
         single_speeds = speed_profile.get("single", {}) | native_speed.get("single", {})
         config["assembly_planner_overrides"] = dict(
             single, quality=dict(quality, limits=quality["limits"] | single_speeds),
-            speed_profile=args.speed_profile, solve_budget_s=8., task_duration_cap_s=300.)
+            speed_profile=args.speed_profile, solve_budget_s=8., task_duration_cap_s=300.,
+            free_dock_heading=True)
         config.update(assembly=True, dock_assignment=args.dock_assignment,
                       assembly_strategy=args.assembly_strategy or registry["defaults"].get("assembly_strategy", "full"))
+        if frozen:
+            config["assembly_planner_overrides"]["vehicle"] = {
+                **single["vehicle"], "safety_margin": 0., "assembly_pair_margin": .15}
+            config["assembly_planner_overrides"]["solve_budget_s"] = 20.
+            config["assembly_planner_overrides"]["assembly_approach"] = True
+        if args.v41_stage == "assembly":
+            config["assembly_only"] = True
     if selected_case:
         config.update(cts_case=args.case, required_map_sha256=selected_case["map_sha256"])
+        if selected_case["suite"] == "paper_v41":
+            config.update(paper_suite="v41", case_name=selected_case["name"])
         if "archived_docking" in selected_case:
             config["archived_docking"] = selected_case["archived_docking"]
     config.update(route)

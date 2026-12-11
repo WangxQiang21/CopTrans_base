@@ -13,8 +13,12 @@ inline PreparedPlan prepare_hybrid(
   const std::string & hash, const Configuration & config)
 {
   namespace h = fwis_hybrid_joint;
+  static_assert(h::max_vehicle_count <= fwis_common::sccc::max_vehicles);
   const auto & r = model->context.request;
   const auto & ids = model->context.ids;
+  if (ids.size() != r.vehicles.size() || ids.size() > fwis_common::sccc::max_vehicles) {
+    throw std::invalid_argument("hybrid plan vehicle count does not match its request");
+  }
   const auto vehicle = std::find(ids.begin(), ids.end(), vehicle_id);
   if (vehicle == ids.end()) {
     throw std::invalid_argument("vehicle missing from hybrid plan");
@@ -46,7 +50,7 @@ inline PreparedPlan prepare_hybrid(
   result.trajectory.plan_id = model->context.id;
   result.model_sha256 = hash;
   result.model_sample = reference;
-  result.transport_formation = ids.size() > 1;
+  result.vehicle_ids = ids;
   for (double t:{0., h::duration(model->plan)}) {
     auto v = reference(t);
     if (!v.twist.finite() || !v.twist.zero()) {

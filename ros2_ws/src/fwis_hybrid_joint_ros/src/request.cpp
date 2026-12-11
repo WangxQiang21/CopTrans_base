@@ -39,7 +39,7 @@ Settings::Settings(rclcpp::Node & n)
   const auto configured_ids = n.declare_parameter("vehicle_ids",
     multi ? std::vector<int64_t>{1, 2, 3} : std::vector<int64_t>{1});
   const size_t min_count = multi ? 2 : 1;
-  const size_t max_count = multi ? hj::Headings{}.size() : 1;
+  const size_t max_count = multi ? hj::max_vehicle_count : 1;
   if (configured_ids.size() < min_count || configured_ids.size() > max_count)
   {
     throw std::invalid_argument("invalid number of configured vehicle IDs");

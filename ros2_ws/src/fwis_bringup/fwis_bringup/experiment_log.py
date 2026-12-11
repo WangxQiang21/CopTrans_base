@@ -131,7 +131,8 @@ def collect(spool, destination, *, final=False):
         persist(str(trace.relative_to(spool)), compressed=True)
 
     for name in ("timing_trace.jsonl", "operator_events.jsonl", "planning_progress.jsonl", "launch.log",
-                 "planner.log", "controller.log", "metrics/motion.jsonl", "metrics/fault_tail.jsonl", "build.log"):
+                 "planner.log", "controller.log", "metrics/motion.jsonl", "metrics/assembly_motion.jsonl",
+                 "metrics/fault_tail.jsonl", "build.log"):
         persist(name, compressed=name != "timing_trace.jsonl")
 
     # A full bag remains an explicit debug option and uses the same project quota.
@@ -173,7 +174,8 @@ def collect(spool, destination, *, final=False):
                 "goal": result.get("goal") if config.get("interactive") else config.get("goal"),
                 "plan_artifact": frozen_plan, "map_sha256": map_digest, "scene_sha256": scene_digest,
                 "model_sha256": result.get("model_sha256"), "model_artifact": model_artifact,
-                "request_submitted": result.get("planner_wall_s") is not None,
+                "request_submitted": (result.get("planner_wall_s") is not None
+                                      or (config.get("assembly_only") and result.get("assembly_elapsed_s") is not None)),
                 "replay_of": config.get("replay_of"),
                 "retest_of": config.get("retest_of"),
                 "git_commit": environment.get("git_commit"), "git_dirty": environment.get("git_dirty"),

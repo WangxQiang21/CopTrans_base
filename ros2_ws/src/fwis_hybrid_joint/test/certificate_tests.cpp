@@ -52,6 +52,20 @@ TEST(HybridCertificate, StraightSingleAndFormation) {
     EXPECT_TRUE(res.executable)<<res.reason;
   }
 }
+TEST(HybridCertificate, ChecksTheFourthMountAlongTheContinuousPath) {
+  const h::Plan plan{{straight()}};
+  auto r=request(true);
+  r.vehicles.push_back({0.,1.6,.5,.3});
+  ASSERT_TRUE(audit(r,plan).executable);
+
+  std::vector<std::uint8_t> cells(100*100);
+  cells[36*100+32]=100;
+  r.grid=std::make_shared<h::GridSnapshot>(100,100,.125,fwis_planning_core::Point2d{},std::move(cells));
+  const auto proof=audit(r,plan);
+  EXPECT_FALSE(proof.executable);
+  EXPECT_EQ(proof.reason,"MAP_OBB_COLLISION");
+  EXPECT_EQ(proof.vehicle,3u);
+}
 TEST(HybridCertificate, SeedSweepIncludesTheInteriorOfAStationaryChassisTurn) {
   auto r=request(true);
   r.vehicles={{0,1,.838,.600},{0,-1,.838,.600},{1,0,.838,.600}};

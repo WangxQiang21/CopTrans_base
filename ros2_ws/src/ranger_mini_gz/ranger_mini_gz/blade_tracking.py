@@ -15,6 +15,7 @@ import numpy as np
 import shapely as sg
 import yaml
 
+from ranger_mini_gz.blade_certify import tracking_geometry_metrics
 from ranger_mini_gz.blade_geometry import local_footprint, world_footprint
 from ranger_mini_gz.transport_task import restore_transport_task
 from ranger_mini_gz.blade_system import (
@@ -220,7 +221,7 @@ def mount_error(observed, offsets):
     return np.linalg.norm(observed[1:, :2]-expected, axis=1)
 
 
-def record(metrics_path, status, reason, plan, wall_time, samples, confirmations, controller,
+def record(metrics_path, status, reason, plan, wall_time, samples, confirmations, scene, controller,
            variant="baseline", phase_rows=()):
     output = dict(status=status, passed=status == "passed", reason=reason, planned_duration_s=plan.duration, wall_s=wall_time,
                   samples=len(samples), control=controller, transport_control=variant,
@@ -246,6 +247,7 @@ def record(metrics_path, status, reason, plan, wall_time, samples, confirmations
                       mode_switches_by_car=(mode_changes.sum(axis=0)-1).tolist(),
                       mode_sequence_by_car=[[MOTION_LABELS[mode] for mode in modes[changes]]
                                             for modes, changes in zip(measured_modes.T, mode_changes.T, strict=True)])
+        output.update(tracking_geometry_metrics(poses[:, 1:], scene.vehicle_size[:2], math.dist(*scene.offsets)))
         metrics_path = Path(metrics_path)
         phase = {}
         if phase_rows:
@@ -365,7 +367,7 @@ def track(plan, scene, settings, output, observation_timeout, variant="baseline"
                 if feedback.last:
                     next_stamp = max(next_stamp, feedback.last[0] + 1)
             feedback.send(next_stamp, zero, requested)
-    return record(output, status, reason, plan, monotonic()-started, samples, confirmations, CONTROLLER,
+    return record(output, status, reason, plan, monotonic()-started, samples, confirmations, scene, CONTROLLER,
                   variant, phase_rows[:len(samples)])
 
 

@@ -442,7 +442,8 @@ def main():
     sim.add_argument("--real-time-factor", type=float)
     sim.add_argument("--dry-run", action="store_true", help="validate and print the run configuration")
     sim.add_argument("--transport-task", help="Select a task from transport_tasks.yaml")
-    sim.add_argument("--transport-control", type=str.lower, choices=("baseline", "sec", "sccc"), default="baseline",
+    default_control = "sec" if os.environ.get("COPTRANS_TEST_VERSION") in ("v3", "v4") else "baseline"
+    sim.add_argument("--transport-control", type=str.lower, choices=("baseline", "sec", "sccc"), default=default_control,
                      help="B0 baseline or B1 SEC. A request for SCCC uses SEC with the rigid mounts.")
     args = parser.parse_args()
     archive, package = args.archive.resolve(), args.scene_package_dir.resolve()

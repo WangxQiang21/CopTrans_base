@@ -1,179 +1,123 @@
 # CopTrans 仿真测试
 
-在仓库根目录运行 `bash test`，按编号选择算法版本。`v5_MTCG` 提供 v3、v4 和 v5，直接回车使用 v5。`v3-PPS` 与 `v4-JMPS` 提供 v3 和 v4，直接回车使用当前分支的算法。然后按编号选择**单车、双车叶片或三车 CTS**和地图。仿真会同时打开 Gazebo 和 RViz。也可以用下表的命令直接进入指定场景。
+在仓库根目录运行 `bash test`，选择算法版本、车辆数和地图，再在 RViz 标点。版本菜单接受 `v5` 或 `3`，直接回车也使用 v5。每次启动一组 Gazebo + RViz。
 
 ```bash
 cd /home/wq/Whut/CopTrans_base
+bash test
+bash test --list-maps
 ```
 
-| 想做什么 | 命令 | 启动后 |
+## 地图和车辆数
+
+| 车辆模式 | 地图代码 | 场景 |
 | --- | --- | --- |
-| 手动测试单车 | `bash test single port_01` | 在 RViz 标注车的起点和终点，预览后执行 |
-| 测试双车叶片 | `bash test double blade_mountain_hard` | 自动规划并执行预设路线 |
-| 手动测试三车 | `bash test multi factory_indoor_01/paper_cts` | 逐辆标注车位，再标注货物的起点和终点 |
-| 浏览本地测试历史 | `bash test --history` | 查看历史、回放车辆并比较论文用例 |
-| 查看地图 | `bash test --list-maps` | 列出场景名及三车集结布局 |
-| 跑一条论文路线 | `bash test INDOOR_S2_E` | 三车自动集结、运输 |
-| 跑全部论文用例 | `bash test --all` | 12 个三车 CTS 和 3 个双车叶片用例依次联调 |
-| 用 v4 跑指定用例 | `bash test --version v4 YARD_E_S1` | 跳过版本菜单，使用独立的 v4 Release |
-| 用 v3 跑全套 | `bash test --version v3 --all` | 用 PPS 跑共同的 12 个三车与 3 个双车用例 |
-| 只准备编译 | `bash test --version v5 --build-only` | 核对或构建所选版本的 Release，可将 v5 换成 v3 或 v4 |
+| 单车 1 | `single_map04` | 迷宫，截图 2 |
+| 单车 2 | `single_map05` | 成排车位，截图 4 |
+| 单车 3 | `single_map07` | 障碍阵列，截图 1 上 |
+| 单车 4 | `single_map08` | 复杂停车，截图 3 |
+| 单车 5 | `single_map09` | 狭窄迷宫，截图 1 中 |
+| 单车 6 | `single_map15` | 两段错位通道，截图 1 下 |
+| 双车 1 | `f_v5_1_trunk_transport` | 叶片干线，原筛选 07 |
+| 双车 2 | `v4_d_rocket_hard` | 航向挑战，原筛选 10 |
+| 三车／四车 1 | `factory_indoor_01/paper_cts` | 三车工厂调度加密，原筛选 02 |
+| 三车／四车 2 | `v4_a_jacket_hard` | 三车导管架加障，原筛选 08 |
+| 三车／四车 3 | `v4_c_launcher_hard` | 四车收窄，原筛选 11 |
 
-省略 `--version` 的直接用例命令使用当前分支的默认算法。v3、v4、v5 使用相同的地图、用例、Gazebo/RViz 启动、集结和跟踪控制。三个版本的运输求解器分别使用 PPS、JMPS、MTCG。v3 和 v4 会单独构建固定版本的求解器，单车和集结使用当前工作区的公共实现。首次运行会构建所需的 Release，之后源码和安装指纹匹配时直接复用。
-
-
-单车、双车和三车共用当前工作区的 `hybrid_joint` C++ 规划核心，以及 `fwis_control::Feedback` 的 A/O/S 非线性跟踪算法和增益配置。单车和三车使用 `standard` 速度档。双车按叶片场景的车货几何与速度约束生成轨迹，O 模式把两车的跟踪指令投影到同一平移速度，Gazebo 适配器负责同步下发和确认切换。脚本核对源码与 Release 构建产物，有变更时自动构建。双车归档中的 `shared_core_used` 记录最终轨迹是否由共享规划核心认证和定时，`tracking.control` 记录执行控制器。
-
-三车运输默认在车货状态空间扩展 A/O/S 动作，状态保留三个挂点对应的车身朝向和轮端衔接条件。地图代价用于排序，每条实际动作入队前检查车货连续扫掠。到达目标后合并可连续的动作并定时，整轨通过原约束认证后才提交。日志 `timing_trace.jsonl` 的 `first_certified_s` 是首条认证轨迹的规划墙钟，`policy_reason` 的 `ACTION_LATTICE` 与 `ACTION_LATTICE_REFINED` 分别表示直接定时和连续精修的动作链。`action_search` 记录动作搜索展开和扫掠次数。搜索和整轨排序都计入模式切换代价，实际 Prepare 仍按轮端准备条件定时。[切换优化与闭环对照](reports/experiments/2026-12-02/action-search-rewrite/comparison.md) · [重构前的联调基线](reports/experiments/2026-12-02/action-search-comparison/comparison.md)
-
-历史工作台默认读取 `reports/runs`。启动后打开 [本地历史页面](http://127.0.0.1:8765/)。自定义目录、填写优化项目和回放采样的用法见 [本地测试历史说明](scripts/test_history/README.md)。
-
-### 运输控制对比
-
-`--transport-control` 选择运输控制器。三个配置共用规划入口和底层 A/O/S 非线性跟踪。单车和集结使用原控制器。
-
-| 配置 | 三车 CTS | 双车刚性叶片 |
-| --- | --- | --- |
-| `baseline`（默认，B0） | 各车按任务时钟取参考并跟踪 | 双车跟踪和刚性共同速度投影 |
-| `sec`（B1，SEC） | 核对实际停稳、模式确认和构型后全组放行，按误差调节公共相位 | 同步放行和公共相位，保留刚性投影 |
-| `sccc`（最终算法，SCCC） | 在 SEC 上叠加有界相对误差反馈。A 的补偿保持曲率，O 的补偿只含平移，S 保持支承点静止 | 使用 SEC，归档字段 `effective_transport_control` 为 `sec` |
+单车固定路线采用 12 月 11 日在 RViz 手选的六组起终点。04、05、07、09、15 的运行比例依次为 0.5、0.7、0.8、1.0、0.8。08 从历史的 1.2 稍放大到 1.3。地图和标点绕同一中心缩放，车身尺寸和标点航向保持原值。每张图的配置保存了原始标点、采集编号及当时使用的比例。[单车地图配置](ros2_ws/src/ranger_mini_gz/scenarios/single_history)
 
 ```bash
-bash test --case INDOOR_S2_E --transport-control baseline
-bash test --case INDOOR_S2_E --transport-control sec
-bash test --case INDOOR_S2_E --transport-control sccc
-bash test double blade_right_angle_hard --transport-control sec
+bash test single single_map04
+bash test --version v5 single single_map08 --experiment full_route
+bash test double f_v5_1_trunk_transport --manual
+bash test double v4_d_rocket_hard
+bash test multi factory_indoor_01/paper_cts
+bash test multi v4_a_jacket_hard --manual
+bash test --version v5 multi v4_c_launcher_hard --manual
 ```
 
-双车对比时，对同一个已认证的规划目录分别运行 `bash test --blade-run <规划目录> --transport-control baseline` 和 `bash test --blade-run <规划目录> --transport-control sec`。两次执行都读取该目录的 `plan.npz`。三车 SCCC 默认使用位置耦合。`--sccc-kv` 可增加速度误差反馈，范围为 0 至 0.2。
+单车命令加 `--experiment full_route` 会直接执行该地图保存的起终点。v5 优先用前进 A 穿行，局部横移和原地调头分别用 O、S。历史页面按平移里程计算前进 A 占比，并用里程计单列实际向车尾行驶的距离。
 
-Gazebo 回报车体速度、已应用模式和本次请求是否仍在切换中。实车部署需要接入四轮转角、转速及切换状态，并在台架验证停稳和轮组就绪。
+`bash test single`、`bash test double` 和 `bash test multi` 直接打开对应地图菜单。双车和冻结场景直接写地图名时运行预设路线，加 `--manual` 后手动选点。固定地图可加 `--v41-stage assembly` 只执行集结，或加 `--v41-stage transport` 从预挂接点开始运输。
 
-## 1. 跑 15 个论文用例
+## 在 RViz 标注并执行
 
-每个编号固定了**地图、货物起终位置及朝向**。三车正反向用例交换完整位姿。双车从已挂载状态按场景预设路线运行。选择编号后会自动启动 Gazebo 和 RViz。
+在「规划与执行」面板选择要标注的对象。在地图上按住左键拖出箭头，按下的位置是坐标，拖动方向是航向。
 
-| 地图 | 到共同终点 E | 从 E 返回 |
-| --- | --- | --- |
-| 室内仓库 `factory_indoor_01 / paper_cts` | `INDOOR_S1_E`、`INDOOR_S2_E`、`INDOOR_S3_E` | `INDOOR_E_S1`、`INDOOR_E_S2`、`INDOOR_E_S3` |
-| 室外装卸场 `paper_yard / paper_cts` | `YARD_S1_E`、`YARD_S2_E`、`YARD_S3_E` | `YARD_E_S1`、`YARD_E_S2`、`YARD_E_S3` |
+1. **单车**选择 `robot1` 标起点，再选「设终点」。点「规划预览」，确认轨迹后点「执行」。
+2. **协同运输**逐辆标车辆起点，再标货物中心的起点和终点。点「开始集结」。所有车辆挂接后会显示运输预览，点「执行」开始运输。
+3. **连续规划**在运输预览或到站后更换终点，系统从当前实测位姿预览下一段。使用原终点时点「重新规划」。
+4. **恢复集结位姿**点「恢复集结快照」，在 Gazebo 恢复首次挂接完成的实测位姿，再用当前终点预览。
 
-| 双车叶片地图 | 用例编号 |
+五张地图默认自动分配挂点。集结先为各车计算独立路径，优先选择空间不相交、末车到达较早的组合。路径相交时，再调整行驶时序并连续检查车间净距。集结与运输的碰撞认证沿用同一份场景几何。保留的冻结几何和叶片干线定义见 [V4.1 几何](ros2_ws/src/ranger_mini_gz/scenarios/v41/v4_scenes.json) 和 [F-V5.1 几何](ros2_ws/src/ranger_mini_gz/scenarios/v41/F_V5_1_geometry.json)。
+
+## 固定用例
+
+v3、v4、v5 共用 15 个固定用例，每张协同地图 3 例。07、08、10、11 各含一组左下角车库起步和其他分散集结任务。每个用例固定地图、货物起终点和航向。批量命令依次启动，每轮只开一组仿真。
+
+| 地图 | 用例 |
 | --- | --- |
-| 山区收窄版 | `blade_mountain_hard` |
-| 直角街巷收窄版 | `blade_right_angle_hard` |
-| 环岛收窄版 | `blade_roundabout_hard` |
+| 工厂调度加密 | `INDOOR_S1_E`、`INDOOR_E_S2`、`INDOOR_S3_E` |
+| 叶片干线 | `V51_F_01`、`V51_F_FIELD`、`V51_F_RETURN` |
+| 导管架加障 | `V41_A_01`、`V41_A_02`、`V41_A_FIELD` |
+| 航向挑战 | `V41_D_01`、`V41_D_02`、`V41_D_03` |
+| 四车收窄 | `V41_C_01`、`V41_C_FIELD_1`、`V41_C_FIELD_2` |
 
 ```bash
 bash test --list-cases
-bash test INDOOR_S2_E
-bash test blade_mountain_hard
-bash test INDOOR_S2_E blade_mountain_hard
+bash test --case INDOOR_S3_E
 bash test --all
 bash test --all --task double
 bash test --all --task multi
-bash test --case YARD_S1_E --dock-assignment 1,3,2
+bash test --all-v41
 ```
 
-`--case` 可重复，效果等同于列出多个编号。三车默认使用楔形编队，也可写 `--formation wedge`。`--dock-assignment 1,3,2` 依次指定 robot1、robot2、robot3 的挂点。论文起终点坐标见用例配置，其中航向用**度**。[论文用例配置](ros2_ws/src/fwis_bringup/config/cts_paper_routes.yaml)
+`--all-v41` 运行 A、D、C 和 F 的固定用例。`--list-v41-cases` 列出对应编号。固定用例支持 `--dock-assignment 1,3,2`，按车辆顺序指定挂点。
 
-默认使用 `lazy` 集结策略，先求一组挂点的三条路径，有冲突或明显绕行时才补搜。`bash test --all --task multi --assembly-strategy full` 可使用先求九组车辆—挂点组合的对照策略。两种策略都启动 Gazebo 和 RViz，并使用调速、停车占位和车间连续扫掠认证。
+## 论文章节验收
 
-一次调用 C++ 集结模块即可完成挂点组合搜索、单车路径候选生成、占位绕行、车间调速和连续碰撞认证。Python 提供场景输入和 ROS 交互。`result.yaml` 的 `assembly_elapsed_s` 是集结规划墙钟时间，`assembly_native_search_s` 是 C++ 内的搜索时间，`assembly_duration_s` 是已选轨迹的计划时长。实际挂接耗时以 Gazebo 中共同执行时刻到三车都停靠的记录为准。
-
-## 2. 自己指定地图和起终点
-
-### 选地图
-
-```bash
-bash test single                          # 选择单车地图
-bash test multi                           # 选择三车地图
-bash test multi factory_indoor_01/paper_cts # 室内障碍加密
-bash test multi paper_yard/paper_cts       # 室外论文装卸场
-```
-
-直接写普通地图名也可以进入三车。用 `地图名/布局名` 同时指定地图和障碍布局。室内加密版 `factory_indoor_01/paper_cts` 在室内集结布局上加了六处障碍物。
-
-| 地图 | 可用布局 | 直接输入地图名时的交互布局 |
+| 章节 | 命令 | 测试条件 |
 | --- | --- | --- |
-| `factory_indoor_01` | `default`、`west_single_lane`、`wide`、`critical`、`too_narrow`、`cts_assembly`、`paper_cts` | `cts_assembly` |
-| `paper_yard` | `default`、`paper_cts` | `paper_cts` |
-| `port_01`、`factory_outdoor_01` | `default` | `default` |
+| 3.3.2 单车通行 | `bash test --paper single` | 6 张单车图各做一次 Gazebo + RViz 闭环 |
+| 3.4.3 多车集结 | `bash test --paper assembly` | 工厂 5 组，另外 4 图各 1 组。原调度和空间优先时序调度分别做连续认证 |
+| 3.6 运输规划 | `bash test --paper planning` | 15 组，PPS、JMPS、MTCG 各一次，同地图、同初末位姿、同速度和预算 |
+| 第 4 章 协同控制 | `bash test --paper control --output 路径` | 指向已完成规划对照的批次。B0、SEC、SCCC 分别在 Gazebo + RViz 中跟踪同一组已认证轨迹 |
 
-### 在 RViz 标注并执行
-
-在「规划与执行」面板点击对应按钮，在地图上按住左键拖出箭头。按下的位置是坐标，拖动方向是航向。标记旁的编号对应车辆，面板会勾选已标注的项目。
-
-1. **单车**点「robot1」标注车的起点，再点「设终点」。点「规划预览」，车辆会在 Gazebo 摆到所选起点。查看 RViz 的认证轨迹，再点「执行」。
-2. **三车**依次点「robot1」「robot2」「robot3」标注每辆车的起点，再点「货物起点」和「设终点」标注货物中心的两个位姿。可以在集结前修改任意一处。点「开始集结」，Gazebo 会按选定位置摆车，系统自动分配挂点，并从这些车位规划和执行集结。三车挂接完成后会显示运输预览，点击「执行」才开始运输。
-3. **连续规划**可在预览或到站后再点「设终点」并拖出新位姿，系统会从当前实测位姿生成新预览。点「重新规划」可用原终点再求解。预览期间车辆保持停稳，点「执行」开始这一段运输。
-4. **复现同一个集结起点**可点三车面板里的「恢复集结快照」。Gazebo 将已挂接的车货耦合体恢复到首次挂接完成时的实测位姿，再使用当前终点预览。恢复和连续运输都在同一次联调内完成。
-
-三车集结时，C++ 单车规划器并行生成到挂点的候选路径，再在同一时间轴上协调速度。已有路径能组成候选时，可提前搜索绕开已停车车身的路线。若起步等待过长，优先用切线图搜索缺失的阿克曼路线，必要时再做完整求解。车身扫掠时间冲突时，调度会比较减速通过与起步等待的方案，优先缩短三车全部到位的时间。到位停车的车也参与避碰检查。运行结果会记录规划各阶段耗时，以及每辆车的放行、首次运动、首次平移和到位时间。
-
-### 用坐标配置固定路线，或修改地图
-
-`bash test` 从已注册的场景 YAML 加载地图和预设路线。
-
-- 要**精确指定起终点**，编辑相应场景 YAML 的 `experiments.formation.start` 与 `experiments.formation.goal`，格式为 `[x, y, yaw]`，单位是米、米、**弧度**。这是三车编队参考位姿。单车使用 `experiments.single.start` 和 `experiments.single.goal`。随后用 `--experiment full_route` 自动跑预设路线。也可先在 RViz 选好位置，再用下面的 `--retest` 重跑。
-- 要**修改地图**，在场景 YAML 调整 `size`、`obstacles` 或布局配置。Gazebo 世界和占据地图使用同一份场景描述。新增普通场景时，复制相近的 YAML，让 `name` 与文件名对应。`assembly_starts` 按任务配置的车辆顺序填写集结车位。[场景目录](ros2_ws/src/ranger_mini_gz/scenarios)
+整套实验、断点续跑和重试均使用同一入口。每个 GUI 用例结束后再启动下一个。
 
 ```bash
-bash test multi port_01 --experiment full_route
+bash test --paper list
+bash test --paper all --output reports/runs/thesis_my_trial
+bash test --paper all --output reports/runs/thesis_my_trial --retry-failed
+bash test --history
 ```
 
-`--experiment short_turn` 和 `--experiment short_straight` 分别选择预设短弯和直行目标。
+历史工作台的「论文用例」可按章节查看结果及回放。规划耗时按求解墙钟，实际执行时间按仿真时钟。每个控制用例核对实际轨迹的几何、模式和相位时长摘要。规划未通过时，该用例的实测指标显示为「未测」。v3、v4 的二、三车对照沿用原固定二进制，四车对照复用对应提交的 PPS/JMPS，只扩展第四个挂点的存储、约束和认证。
 
-### 选择编队和货物任务
+## 规划版本与控制对比
 
-[运输任务配置](ros2_ws/src/ranger_mini_gz/config/transport_tasks.yaml) 中的 `map` 和可选 `variant` 指定默认地图和布局。`formation` 可引用已有编队文件，也可直接写 `vehicle_ids` 以及 `offsets`。矩形编队可用 `rectangle_spacing_m` 指定纵向和横向中心距。`cargo` 可引用货物文件，也可直接填写 `id`、`size`、`center_offset`、`mount_height`、`mount_diameter` 和 `outline_xy_m`。尺寸、轮廓和挂点均以米为单位，轮廓与挂点使用同一编队参考系。省略 `outline_xy_m` 时使用由尺寸定义的矩形。
+v3、v4、v5 使用同一套 Gazebo、RViz、集结和 C++ 跟踪入口，运输求解器分别使用 PPS、JMPS、MTCG。v3、v4 的集成 Release 使用独立的固定求解器，运输控制使用 SCCC。
+
+v5 默认 `baseline`（B0），可用 `--transport-control sec`（B1）或 `--transport-control sccc`。SEC 核对车辆停稳、模式及构型，再同步放行，并按误差调节公共相位。SCCC 在 SEC 上增加有界相对误差反馈，保持各运动模式的执行约束。`--sccc-kv` 调整速度误差反馈，范围为 0 至 0.2。单车和集结使用 B0。
 
 ```bash
-bash test --task multi --transport-task cts_wedge --experiment full_route
-bash test double --transport-task blade_pair
-bash test double blade_roundabout_hard --transport-task blade_pair
+bash test --version v5 --case INDOOR_S3_E --transport-control sccc
+bash test --version v5 --build-only
 ```
 
-三车可用 `--scenario` 和 `--scene-variant` 覆盖任务默认地图。归档保存解析后的任务快照。车辆清单按配置中的顺序编码，运输起点使用实际挂接映射和各车起始航向。当前运输求解器支持两到三车，RViz 集结流程支持三车。
+## 日志和复跑
 
-## 3. 双车叶片
-
-运行 `bash test double` 选择收窄版地图，也可以用下方命令指定普通版或收窄版。终端显示规划和场景准备进度，完成后自动打开 Gazebo 和 RViz。两辆车从已挂载状态执行闭环。
-
-### 普通地图
+终端的 `Run directory` 指向 `result.yaml` 和回放数据。`workbench_setup.yaml` 保存手动选点，`assembly_snapshot.yaml` 保存挂接时测得的位姿，`workbench_rounds` 记载多段运输结果。
 
 ```bash
-bash test double blade_mountain_01     # 山区
-bash test double blade_right_angle_01  # 直角街巷
-bash test double blade_roundabout_01   # 环岛
+id='<当前地图上的实验编号>'
+bash test multi --retest "$id"
+bash test multi --replay "$id"
+bash test --history
 ```
 
-### 收窄地图
+单车实验把命令中的 `multi` 改成 `single`。历史工作台可以查看已归档的实验和地图回放。固定用例的规划耗时、计划执行时间与实际执行时间分开记录。[本地测试历史说明](scripts/test_history/README.md)
 
-```bash
-bash test double blade_mountain_hard     # 山区
-bash test double blade_right_angle_hard  # 直角街巷
-bash test double blade_roundabout_hard   # 环岛
-```
+## 首次配置环境
 
-山区收窄版全线通行净宽为 2.90 m。东侧回头弯的入口 33° 半径为 19.5 m，余段半径约为 23.3 m。道路引导提供全程 Ackermann 和局部斜移的几何初值。共享核心可直接搜索，也可为受道路约束的引导曲线重新定时并认证。初值扫掠使用带净距的叶片多边形，提交前还会复核实际道路边界。
-
-环岛收窄版的直线入口净宽为 5.60 m，环带净宽为 5.45 m。四个入口以相切圆弧接入环带，Gazebo 路面和规划栅格共享这条边界。
-
-**双车起终点**写在相应 `blade_*.yaml` 顶层的 `start` 和 `goal`，表示两挂点中点的位姿 `[x, y, yaw]`，单位为米、米、弧度。改完后再次用地图名运行。RViz 显示规划轨迹、车辆模式和跟踪状态。[双车场景](ros2_ws/src/ranger_mini_gz/scenarios) · [叶片与挂点参数](ros2_ws/src/ranger_mini_gz/config/blade_payload.yaml)
-
-## 4. 日志和复跑
-
-单车和三车从终端输出的 `Run directory` 查看 `result.yaml`。交互会话的 `workbench_setup.yaml` 保存手动选点，三车的 `assembly_snapshot.yaml` 保存实测集结姿态，`result.yaml` 的 `workbench_rounds` 保存各段执行结果。双车从 `Gazebo results` 查看 `result.json`，同目录的 `tracking.npz` 保存实测轨迹。三车可以按 RViz「规划与执行」面板的实验编号重新运行。
-
-```bash
-id='<已有实验编号>'
-bash test multi --retest "$id"  # 原地图与起终点，使用当前默认算法
-bash test multi --replay "$id"  # 使用原实验归档的配置，打开两个窗口
-```
-
-## 5. 首次配置环境
-
-需要 ROS 2 Humble、Colcon、Gazebo Harmonic、ROS–Gazebo 桥和 RViz。首次运行会构建 Release。缺少 CasADi C++ SDK 时可执行 `python3 -m pip install --user --no-deps casadi==3.7.2`。已有独立 SDK 时设置 `COPTRANS_CASADI_ROOT`。
-
-双车场景生成使用 Shapely 2.1.2，双车规划和包络图使用 SciPy、Matplotlib，地图对照使用 Pillow。
+需要 ROS 2 Humble、Colcon、Gazebo Harmonic、ROS–Gazebo 桥和 RViz。首次运行会构建 Release。已有独立 CasADi C++ SDK 时设置 `COPTRANS_CASADI_ROOT`。当源码和安装指纹匹配时，联调直接复用现有 Release。

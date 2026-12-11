@@ -7,96 +7,111 @@ import subprocess
 import sys
 
 import pytest
+import yaml
 
 from source_fingerprint import HAS_MTCG, RUNTIME_ARTIFACTS, installed_fingerprint
 
 
-@pytest.mark.parametrize("arguments", [("blade_mountain_hard",), ("--blade-plan", "blade_mountain_hard"),
-                                        ("double", "blade_mountain_hard")])
-def test_blade_commands_require_a_graphical_session(arguments):
-    root = Path(__file__).resolve().parents[1]
-    result = subprocess.run(["bash", str(root / "test"), *arguments], cwd=root,
-                            env=dict(os.environ, DISPLAY="", WAYLAND_DISPLAY=""),
-                            capture_output=True, text=True)
-    assert result.returncode == 2
-    assert "Gazebo 和 RViz 需要显示环境" in result.stderr
-    assert not result.stdout
+ROOT = Path(__file__).resolve().parents[1]
+LAUNCHER = ["bash", str(ROOT / "test")]
+VERSIONS = ("v3", "v4", "v5") if HAS_MTCG else ("v3", "v4")
+SINGLE_MAPS = {f"single_map{i:02d}" for i in (4, 5, 7, 8, 9, 15)}
+DOUBLE_MAPS = {"f_v5_1_trunk_transport", "v4_d_rocket_hard"}
+MULTI_MAPS = {"factory_indoor_01/paper_cts", "v4_a_jacket_hard", "v4_c_launcher_hard"}
 
 
-def test_numbered_menu_selects_double_map():
-    root = Path(__file__).resolve().parents[1]
-    result = subprocess.run(["bash", str(root / "test")], cwd=root, input="\n2\n3\n",
-                            env=dict(os.environ, DISPLAY="", WAYLAND_DISPLAY=""),
-                            capture_output=True, text=True)
-    assert result.returncode == 2
-    assert all(name in result.stderr for name in ("1. v3", "2. v4", "1. 单车", "2. 双车", "3. 三车", "3. 环岛收窄"))
-    assert ("3. v5" in result.stderr) == HAS_MTCG
-    assert "Gazebo 和 RViz 需要显示环境" in result.stderr
-
-
-@pytest.mark.parametrize("version", ("v3", "v4", "v5") if HAS_MTCG else ("v3", "v4"))
-def test_version_selection_previews_blade_without_starting_gui(version):
-    root = Path(__file__).resolve().parents[1]
+def test_numbered_menu_selects_double_map(tmp_path):
+    archive = tmp_path / "runs"
     result = subprocess.run(
-        ["bash", str(root / "test"), "--version", version, "--case", "blade_roundabout_hard", "--dry-run"],
-        cwd=root, env=dict(os.environ, DISPLAY="", WAYLAND_DISPLAY=""),
-        capture_output=True, text=True, check=True,
+        LAUNCHER, cwd=ROOT, input="\n2\n1\n",
+        env=dict(os.environ, COPTRANS_TEST_VERSION=VERSIONS[-1], COPTRANS_RUN_ROOT=str(archive),
+                 DISPLAY="", WAYLAND_DISPLAY=""),
+        capture_output=True, text=True,
     )
-    config = json.loads(result.stdout)
-    assert config["scenario"] == "blade_roundabout_hard"
-    assert config["gazebo_gui"] and config["rviz_gui"]
+    assert result.returncode == 2
+    assert all(label in result.stderr for label in ("1. v3", "2. v4", "1. 单车", "2. 双车",
+                                                      "1. F-V5.1", "2. D"))
+    assert ("3. v5" in result.stderr) == HAS_MTCG
+    resolved, = archive.glob("*/resolved_config.yaml")
+    config = yaml.safe_load(resolved.read_text())
+    assert config["scenario"] == "f_v5_1_trunk_transport"
+    assert config["interactive"] and config["assembly"]
 
 
-@pytest.mark.parametrize(("arguments", "task", "workbench"), [
-    (("single", "port_01"), "single", True),
-    (("multi", "port_01"), "multi", True),
-    (("port_01",), "multi", True),
-    (("multi", "port_01", "--experiment", "full_route"), "multi", False),
+@pytest.mark.parametrize("version", VERSIONS)
+def test_map_list_contains_exactly_retained_maps_in_each_mode(version):
+    result = subprocess.check_output([*LAUNCHER, "--version", version, "--list-maps"], cwd=ROOT, text=True)
+    groups = []
+    for line in result.splitlines():
+        if line.startswith("  "):
+            groups[-1].append(line.strip().split()[0])
+        elif line.strip():
+            groups.append([])
+    multi = MULTI_MAPS
+    assert [set(names) for names in groups] == [SINGLE_MAPS, DOUBLE_MAPS, multi]
+    assert [len(names) for names in groups] == [len(SINGLE_MAPS), len(DOUBLE_MAPS), len(multi)]
+
+
+@pytest.mark.parametrize(("arguments", "task", "scenario", "variant", "workbench"), [
+    (("single", "single_map04"), "single", "single_map04", "default", True),
+    (("single", "single_map09", "--manual"), "single", "single_map09", "default", True),
+    (("double", "f_v5_1_trunk_transport", "--manual"), "multi", "f_v5_1_trunk_transport", "default", True),
+    (("multi", "v4_a_jacket_hard", "--manual"), "multi", "v4_a_jacket_hard", "default", True),
+    (("factory_indoor_01/paper_cts",), "multi", "factory_indoor_01", "paper_cts", True),
+    (("multi", "factory_indoor_01/paper_cts", "--experiment", "full_route"),
+     "multi", "factory_indoor_01", "paper_cts", False),
 ])
-def test_short_map_commands_resolve_to_joint_simulation(arguments, task, workbench):
-    import yaml
-
-    root = Path(__file__).resolve().parents[1]
-    result = subprocess.run(["bash", str(root / "test"), *arguments, "--dry-run"],
-                            cwd=root, check=True, capture_output=True, text=True)
+def test_short_map_commands_resolve_to_joint_simulation(arguments, task, scenario, variant, workbench):
+    result = subprocess.run([*LAUNCHER, *arguments, "--dry-run"],
+                            cwd=ROOT, check=True, capture_output=True, text=True)
     config = yaml.safe_load(result.stdout)
-    assert config["task"] == task and config["scenario"] == "port_01"
+    assert (config["task"], config["scenario"], config["scene_variant"]) == (task, scenario, variant)
     assert config["interactive"] is workbench and config.get("workbench", False) is workbench
-    if workbench and task == "multi":
-        assert config["assembly"]
+    assert bool(config.get("assembly")) == (task == "multi")
     assert config["gazebo_gui"] and config["rviz_gui"]
 
 
-def test_dense_indoor_layout_can_be_run_from_the_map_list():
-    import yaml
+@pytest.mark.parametrize("arguments", [
+    ("single", "port_01"),
+    ("single", "v4_a_jacket_hard", "--manual"),
+    ("multi", "single_map04", "--manual"),
+    ("multi", "factory_indoor_01/cts_assembly", "--manual"),
+    ("--case", "YARD_E_S1"),
+    ("--case", "blade_roundabout_hard"),
+    ("--case", "V41_A_03"),
+])
+def test_removed_maps_and_wrong_vehicle_task_cannot_start(arguments):
+    result = subprocess.run([*LAUNCHER, *arguments, "--dry-run"], cwd=ROOT, capture_output=True, text=True)
+    assert result.returncode != 0 and not result.stdout
 
-    root = Path(__file__).resolve().parents[1]
-    launcher = ["bash", str(root / "test")]
-    maps = subprocess.check_output([*launcher, "--list-maps"], cwd=root, text=True)
-    selection = "factory_indoor_01/paper_cts"
-    assert selection in maps
-    config = yaml.safe_load(subprocess.check_output([*launcher, selection, "--dry-run"], cwd=root, text=True))
-    assert config["scenario"] == "factory_indoor_01" and config["scene_variant"] == "paper_cts"
-    assert config["task"] == "multi" and config["assembly"] and config["interactive"]
-    assert config["gazebo_gui"] and config["rviz_gui"]
+
+@pytest.mark.parametrize("version", VERSIONS)
+def test_retained_paper_cases_match_version_capabilities(version):
+    launcher = [*LAUNCHER, "--version", version]
+    all_cases = subprocess.check_output([*launcher, "--list-cases"], cwd=ROOT, text=True).splitlines()
+    v41_cases = subprocess.check_output([*launcher, "--list-v41-cases"], cwd=ROOT, text=True).splitlines()
+    indoor = {"INDOOR_S1_E", "INDOOR_E_S2", "INDOOR_S3_E"}
+    retained = {"V41_A_01", "V41_A_02", "V41_D_01", "V41_D_02", "V41_D_03", "V41_A_FIELD",
+                "V51_F_01", "V51_F_FIELD", "V51_F_RETURN"}
+    retained.update({"V41_C_01", "V41_C_FIELD_1", "V41_C_FIELD_2"})
+    assert set(v41_cases) == retained and len(v41_cases) == len(retained)
+    assert set(all_cases) == indoor | retained and len(all_cases) == len(indoor | retained)
 
 
-def test_paper_batch_dispatches_all_cases_to_joint_simulation(tmp_path):
-    import yaml
-
-    root = Path(__file__).resolve().parents[1]
-    launcher = ["bash", str(root / "test")]
-    expected = subprocess.check_output([*launcher, "--list-cases"], cwd=root, text=True).splitlines()
-    blades = ["blade_mountain_hard", "blade_right_angle_hard", "blade_roundabout_hard"]
-    assert len(expected) == len(set(expected)) == 15
-    assert expected[-3:] == blades
+@pytest.mark.parametrize(("switch", "catalog"), [("--all", "--list-cases"), ("--all-v41", "--list-v41-cases")])
+def test_paper_batch_dispatches_only_retained_maps_to_joint_simulation(tmp_path, switch, catalog):
+    launcher = [*LAUNCHER, "--version", VERSIONS[-1]]
+    expected = subprocess.check_output([*launcher, catalog], cwd=ROOT, text=True).splitlines()
     archive = tmp_path / "runs"
     environment = dict(os.environ, COPTRANS_RUN_ROOT=str(archive), DISPLAY="", WAYLAND_DISPLAY="")
-    result = subprocess.run([*launcher, "--all", "--dry-run"], cwd=root, env=environment,
+    result = subprocess.run([*launcher, switch, "--dry-run"], cwd=ROOT, env=environment,
                             check=True, capture_output=True, text=True)
     configs = list(yaml.safe_load_all(result.stdout))
-    assert [config.get("cts_case") or config["scenario"] for config in configs] == expected
-    assert [config["task"] for config in configs] == ["multi"]*12 + ["double"]*3
+    assert [config["cts_case"] for config in configs] == expected
+    assert all(config["task"] == "multi" and config["assembly"] for config in configs)
+    assert {config["scenario"] for config in configs} <= DOUBLE_MAPS | {
+        name.partition("/")[0] for name in MULTI_MAPS
+    }
     assert all(config["gazebo_gui"] and config["rviz_gui"] for config in configs)
     assert not archive.exists()
 
@@ -139,7 +154,7 @@ def test_failed_public_start_is_archived(tmp_path):
     (tmp_path / "ros2_ws").mkdir()
     (tmp_path / "ros2_ws/src").symlink_to(root / "ros2_ws/src", target_is_directory=True)
     env = dict(os.environ, DISPLAY="", WAYLAND_DISPLAY="")
-    result = subprocess.run([entry, "--task", "single", "--no-build"], env=env,
+    result = subprocess.run([entry, "--task", "single", "--scenario", "single_map04", "--no-build"], env=env,
                             capture_output=True, text=True)
     assert result.returncode == 2
     manifests = list((tmp_path / "reports/runs").glob("*/experiment.json"))
@@ -167,7 +182,7 @@ def test_shared_log_root_enforces_the_real_quota(tmp_path):
     (actual/"existing.bin").write_bytes(b"x"*70_000)
     (checkout/"reports").mkdir()
     (checkout/"reports/runs").symlink_to(actual,target_is_directory=True)
-    result=subprocess.run([checkout/"test","--task","single","--no-build"],
+    result=subprocess.run([checkout/"test","--task","single","--scenario","single_map04","--no-build"],
                           env=dict(os.environ,DISPLAY="",WAYLAND_DISPLAY=""),capture_output=True,text=True)
     assert result.returncode==2 and "local experiment quota" in result.stderr
     assert not list(actual.glob("*/experiment.json"))

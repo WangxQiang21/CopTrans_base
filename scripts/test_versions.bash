@@ -64,9 +64,41 @@ version_workspace() (
     printf '%s\n' "$directory"
 )
 
+four_mount_prefix() (
+    set -e -o pipefail
+    local checkout=$1 mode=$2 commit signature base prefix binary
+    commit=$(git -C "$checkout" rev-parse HEAD)
+    signature=$(sha256sum "$root/scripts/baseline_four_mounts.patch" | cut -c1-16)
+    base="$workspace/build/coptrans-test-versions/four-$commit-$signature"
+    prefix="$base/install"
+    binary="$prefix/lib/fwis_hybrid_joint/hybrid_joint_case"
+    mkdir -p "$base"
+    exec 8>"$base/.lock"
+    flock 8
+    if [[ ! -x $binary || ! -r $base/release.sha256 ]] ||
+        ! (cd "$prefix" && sha256sum --status -c "$base/release.sha256"); then
+        [[ $mode != verify ]] || case_error '四车版对照求解器需要编译，请去掉 --no-build。'
+        mkdir -p "$base/src"
+        git -C "$checkout" archive "$commit:ros2_ws/src/fwis_hybrid_joint" | tar -x -C "$base/src"
+        patch -s --batch -F0 -p1 -d "$base/src" -i "$root/scripts/baseline_four_mounts.patch"
+        source /opt/ros/humble/setup.bash
+        source "$checkout/ros2_ws/install/setup.bash"
+        setup_casadi
+        cmake -S "$base/src" -B "$base/cmake" -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=OFF -DCMAKE_INSTALL_PREFIX="$prefix" >&2
+        cmake --build "$base/cmake" --parallel 4 >&2
+        cmake --install "$base/cmake" >&2
+        (cd "$prefix" && sha256sum lib/fwis_hybrid_joint/hybrid_joint_case lib/libfwis_hybrid_joint.so) > "$base/release.sha256"
+    fi
+    printf '%s\n' "$prefix"
+)
+
 prepare_baseline_solver() {
     local directory
     directory=$(version_workspace "$version" "$1") || return
     export COPTRANS_BASELINE_PREFIX="$directory/ros2_ws/install"
     export COPTRANS_BASELINE_SOLVER="$root/scripts/coptrans_baseline_solver"
+    COPTRANS_FOUR_PREFIX=$(four_mount_prefix "$directory" "$1") || return
+    export COPTRANS_FOUR_PREFIX
+    export COPTRANS_FOUR_SOLVER="$root/scripts/coptrans_four_solver"
 }

@@ -166,4 +166,26 @@ TEST(AssemblySchedule, RejectsExceededCapsAndSharedFinalDock)
   EXPECT_FALSE(cancelled.schedule);
   EXPECT_EQ(cancelled.reason, "assembly_schedule_cancelled");
 }
+
+TEST(AssemblySchedule, CertifiesEveryPairOfAnIndependentFourCarFleet)
+{
+  std::vector<h::AssemblySchedulePath> paths;
+  for (unsigned id = 1; id <= 4; ++id) {
+    const double y = id;
+    auto track = scheduled_path(id, translation(0., y, 2., y), 10., 2.);
+    track.track.start = {0., y, 0.};
+    paths.push_back(std::move(track));
+  }
+  constexpr std::array<double, 2> shape{.50, .34};
+  const auto cleared = h::schedule_assembly(paths, shape, 20., deadline());
+  ASSERT_TRUE(cleared.schedule) << cleared.reason;
+  ASSERT_EQ(cleared.schedule->timing.size(), 4u);
+  ASSERT_EQ(cleared.schedule->pair_checks.size(), 6u);
+  for (const auto& pair : cleared.schedule->pair_checks) EXPECT_TRUE(pair.proof.passed);
+
+  paths[3].track.plan.phases.front() = translation(0., 4., 2., 3.);
+  const auto shared_dock = h::schedule_assembly(paths, shape, 20., deadline());
+  EXPECT_FALSE(shared_dock.schedule);
+  EXPECT_EQ(shared_dock.reason, "no_assembly_schedule");
+}
 }  // namespace

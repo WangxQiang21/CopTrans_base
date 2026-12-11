@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <csignal>
+#include <numeric>
 #include <set>
 #include <stdexcept>
 #include <sys/prctl.h>
@@ -17,7 +18,7 @@
 namespace fwis_hybrid_joint {
 namespace {
 
-using Assignment = std::array<std::size_t, 3>;
+using Assignment = AssemblyAssignment;
 using Key = std::pair<std::size_t, std::size_t>;
 using Duration = std::chrono::duration<double>;
 
@@ -208,24 +209,77 @@ private:
 };
 
 using Pending = std::map<Key,Worker>;
-using Paths = std::array<AssemblySearchPath,3>;
+using Paths = std::vector<AssemblySearchPath>;
 using Score = std::tuple<double,double,int,double>;
 struct Candidate {
   AssemblySchedule schedule;
   Paths paths;
   Score score;
   Assignment nearest_slots;
-  std::array<double,3> nearest_lengths;
+  std::vector<double> nearest_lengths;
 };
 
 std::vector<Key> pairs(const Assignment& assignment)
 {
-  return {{0,assignment[0]},{1,assignment[1]},{2,assignment[2]}};
+  std::vector<Key> result;
+  result.reserve(assignment.size());
+  for(std::size_t i=0;i<assignment.size();++i)result.emplace_back(i,assignment[i]);
+  return result;
 }
 
 bool finite_pose(Pose2d pose)
 {
   return std::isfinite(pose.x) && std::isfinite(pose.y) && std::isfinite(pose.yaw);
+}
+
+std::optional<Assignment> hungarian_assignment(const AssemblyAssignmentCosts& costs)
+{
+  // Index zero is the temporary root of each alternating tree.
+  const auto count = costs.size();
+  std::vector<double> row_label(count+1), column_label(count+1);
+  std::vector<std::size_t> matched_row(count+1), predecessor(count+1);
+  for(std::size_t row=1; row<=count; ++row){
+    matched_row[0]=row;
+    std::vector<double> slack(count+1,inf);
+    std::vector<bool> visited(count+1);
+    std::size_t column=0;
+    do {
+      visited[column]=true;
+      const auto current_row=matched_row[column];
+      double change=inf;
+      std::size_t next_column=0;
+      for(std::size_t j=1; j<=count; ++j){
+        if(visited[j])continue;
+        if(const auto cost=costs[current_row-1][j-1]){
+          const double reduced=*cost-row_label[current_row]-column_label[j];
+          if(reduced<slack[j]){
+            slack[j]=reduced;
+            predecessor[j]=column;
+          }
+        }
+        if(slack[j]<change){
+          change=slack[j];
+          next_column=j;
+        }
+      }
+      if(!next_column)return {};
+      for(std::size_t j=0; j<=count; ++j){
+        if(visited[j]){
+          row_label[matched_row[j]]+=change;
+          column_label[j]-=change;
+        }else slack[j]-=change;
+      }
+      column=next_column;
+    }while(matched_row[column]!=0);
+    do {
+      const auto previous=predecessor[column];
+      matched_row[column]=matched_row[previous];
+      column=previous;
+    }while(column!=0);
+  }
+  Assignment assignment(count);
+  for(std::size_t j=1; j<=count; ++j)assignment[matched_row[j]-1]=j;
+  return assignment;
 }
 
 class Search {
@@ -235,16 +289,23 @@ public:
       budget_(request.solve_budget_s),
       length_(request.chassis_length_m>0.?request.chassis_length_m:request.single.vehicles.front()[2]),
       resolution_(request.single.grid->resolution()),
-      lazy_(!request.fixed && request.strategy==AssemblyStrategy::Lazy)
+      lazy_(!request.fixed && request.strategy==AssemblyStrategy::Lazy),
+      distances_(request.ids.size(),std::vector<double>(request.ids.size())),
+      nearest_slots_(request.ids.size()),nearest_lengths_(request.ids.size())
   {
-    Assignment assignment{1,2,3};
-    do {
-      assignments_.push_back(assignment);
-    } while(std::next_permutation(assignment.begin(),assignment.end()));
-    if(request.fixed)assignments_={*request.fixed};
+    if (request.fixed) {
+      assignments_={*request.fixed};
+    } else {
+      Assignment assignment(request.ids.size());
+      std::iota(assignment.begin(),assignment.end(),1);
+      do {
+        assignments_.push_back(assignment);
+      } while (!stopped() && std::next_permutation(assignment.begin(),assignment.end()));
+    }
     for(const auto& a:assignments_)
       for(const auto& key:pairs(a))available_.insert(key);
-    result_.strategy=lazy_?AssemblyStrategy::Lazy:AssemblyStrategy::Full;
+    result_.strategy=request.strategy==AssemblyStrategy::SpatialST?request.strategy:
+                     request.fixed?AssemblyStrategy::Full:request.strategy;
     result_.resolution=resolution_;
   }
 
@@ -257,18 +318,24 @@ private:
   Request path_request(Key key) const;
   Job solve_path(Key,double,Operation=Operation::Docking,
                  const std::vector<std::size_t>& reservations={}) const;
-  Job guide_path(Key,const std::vector<std::size_t>& reservations={}) const;
+  Job guide_path(Key,const std::vector<std::size_t>& reservations={},
+    std::optional<AssemblySearchPath>* coarse=nullptr,
+    std::optional<AssemblySearchPath>* dock_alignment=nullptr) const;
   Worker launch(Key key,double budget,Operation op=Operation::Docking,
                 std::vector<std::size_t> reservations={}) const;
   bool record(Job job,bool use=true);
   void batch(const std::vector<Key>&,double,Operation);
   void run_lazy();
   void run_full();
+  void run_hungarian();
+  void run_spatial();
+  void match_spatial();
   bool try_graphs(std::vector<Key>);
   bool finish_paths(bool allow_guide);
   std::vector<Key> unresolved(bool require_timeout) const;
   void evaluate(bool allow_reserved=false);
   std::optional<std::vector<AssemblyScheduleCheck>> consider(const Assignment&,const Paths&);
+  Paths paths_for(const std::vector<Key>&) const;
   void try_reserved(const Assignment&);
   std::map<Key,std::vector<std::size_t>> blocked() const;
   void repair_blocked();
@@ -284,14 +351,15 @@ private:
   const Cancel& cancel_;
   double budget_,length_,resolution_;
   bool lazy_, obstacle_seeded_{};
-  std::array<std::array<double,3>,3> distances_{};
+  AssemblyDistanceMatrix distances_;
   std::vector<Assignment> assignments_;
+  std::set<Assignment> evaluated_;
   std::set<Key> available_,attempted_,graphs_,counted_;
   std::map<Key,AssemblySearchPath> tracks_;
   std::map<Key,bool> missing_;
   std::optional<Candidate> best_;
-  Assignment nearest_slots_{};
-  std::array<double,3> nearest_lengths_{};
+  Assignment nearest_slots_;
+  std::vector<double> nearest_lengths_;
   AssemblySearchResult result_;
 };
 
@@ -307,6 +375,8 @@ Request Search::path_request(Key key) const
   auto copy=request_.single;
   copy.start=boundary(request_.starts[key.first]);
   copy.goal=boundary(request_.docks[key.second-1]);
+  copy.goal.constrain_reference_yaw=request_.single.goal.constrain_reference_yaw;
+  copy.goal.constrain_heading[0]=request_.single.goal.constrain_heading[0];
   return copy;
 }
 
@@ -359,13 +429,15 @@ Job Search::solve_path(Key key,double budget,Operation operation,
   return {key,std::move(info),std::nullopt};
 }
 
-Job Search::guide_path(Key key,const std::vector<std::size_t>& reservations) const
+Job Search::guide_path(Key key,const std::vector<std::size_t>& reservations,
+    std::optional<AssemblySearchPath>* coarse,std::optional<AssemblySearchPath>* dock_alignment) const
 {
   auto input=path_request(key);
   AssemblySearchEvidence info;
   info.vehicle_id=request_.ids[key.first];
   info.slot=key.second;
   info.reserved_docks=reservations;
+  info.operation="clearance_guide";
   if(!reservations.empty()){
     info.status="parking_reservation";
     std::vector<Pose2d> parked;
@@ -373,14 +445,30 @@ Job Search::guide_path(Key key,const std::vector<std::size_t>& reservations) con
     input.grid=parking_reservation_grid(input.grid,parked,request_.pair_shape,until_,cancel_);
     if(!input.grid)return {key,std::move(info),std::nullopt};
   }
-  auto guided=guide_assembly_approach(input,deadline(budget_),cancel_,
-    reservations.empty()?std::nullopt:std::optional{request_.pair_shape});
+  const auto started=Clock::now();
+  const bool refine=request_.approach_guide || request_.strategy==AssemblyStrategy::SpatialST;
+  auto guided=guide_assembly_approach(input,deadline(refine?std::min(budget_,5.):budget_),cancel_,
+    reservations.empty()?std::nullopt:std::optional{request_.pair_shape},refine,dock_alignment!=nullptr);
+  info.wall_s=info.worker_wall_s=elapsed(started);
+  info.status=guided.plan?"CERTIFIED":"NO_CERTIFIED_GUIDE";
   info.guided_candidates=std::move(guided.audits);
   if(!guided.plan)return {key,std::move(info),std::nullopt};
+  info.certificate=info.guided_candidates.back();
+  info.modes=modes(*guided.plan);
   const auto length=curve_length(*guided.plan);
   input.grid=request_.single.grid;
-  return {key,std::move(info),AssemblySearchPath{request_.ids[key.first],key.second,std::move(input),
-    std::move(*guided.plan),request_.starts[key.first],request_.docks[key.second-1],length,"clearance_guide"}};
+  AssemblySearchPath path{request_.ids[key.first],key.second,std::move(input),
+    std::move(*guided.plan),request_.starts[key.first],request_.docks[key.second-1],length,"clearance_guide"};
+  const auto save_variant=[&](std::optional<AssemblySearchPath>* out,std::optional<Plan>& alternative) {
+      if(!out || !alternative)return;
+      const auto length=curve_length(*alternative);
+      *out=AssemblySearchPath{path.vehicle_id,path.slot,path.request,
+        std::move(*alternative),path.start,path.dock,length,path.source};
+    };
+  save_variant(coarse,guided.coarse_plan);
+  if(guided.dock_alignment_plan && duration(*guided.dock_alignment_plan)<duration(path.plan))
+    save_variant(dock_alignment,guided.dock_alignment_plan);
+  return {key,std::move(info),std::move(path)};
 }
 
 Worker Search::launch(Key key,double budget,Operation op,std::vector<std::size_t> reserved) const
@@ -399,7 +487,12 @@ Worker Search::launch(Key key,double budget,Operation op,std::vector<std::size_t
 bool Search::record(Job job,bool use)
 {
   if(!job.evidence.operation.empty() && job.evidence.reserved_docks.empty())counted_.insert(job.key);
-  const bool accepted=use && job.path && duration(job.path->plan)<=request_.single.task_duration_cap;
+  bool accepted=use && job.path && duration(job.path->plan)<=request_.single.task_duration_cap;
+  if(accepted && request_.strategy==AssemblyStrategy::SpatialST){
+    const auto previous=tracks_.find(job.key);
+    if(previous!=tracks_.end() && duration(previous->second.plan)<=duration(job.path->plan)+1.e-8)
+      accepted=false;
+  }
   if(accepted){
     job.path->length_m=curve_length(job.path->plan);
     job.evidence.length_m=job.path->length_m;
@@ -472,21 +565,37 @@ std::optional<std::vector<AssemblyScheduleCheck>> Search::consider(const Assignm
     extra=std::max(extra,tracks_.at({i,assignment[i]}).length_m-nearest_lengths_[i]);
     total+=path.length_m;
   }
+  ++result_.schedule_calls;
+  evaluated_.insert(assignment);
+  const auto started=Clock::now();
+  const bool charge_start_wait=request_.strategy==AssemblyStrategy::SpatialST;
   auto result=schedule_assembly(candidates,request_.pair_shape,
-    best_?std::get<0>(best_->score):inf,until_,cancel_);
+    best_?std::get<0>(best_->score):inf,until_,cancel_,charge_start_wait);
+  result_.stages["schedule_solver"]+=elapsed(started);
   if(!result.schedule)return std::move(result.rejected);
   const auto rounded=[](double value){return std::round(value*1.e9)/1.e9;};
-  Score score{rounded(result.schedule->duration_s),rounded(result.schedule->weighted_wait_s),
+  double idle=0.;
+  if(charge_start_wait)
+    for(const auto& timing:result.schedule->timing)idle+=timing.delay_s;
+  Score score{rounded(result.schedule->duration_s+idle),rounded(charge_start_wait?idle:result.schedule->weighted_wait_s),
               static_cast<int>(extra/resolution_+1.e-7),total};
   if(!best_ || score<best_->score)
     best_=Candidate{std::move(*result.schedule),paths,score,nearest_slots_,nearest_lengths_};
   return {};
 }
 
+Paths Search::paths_for(const std::vector<Key>& keys) const
+{
+  Paths paths;
+  paths.reserve(keys.size());
+  for(const auto& key:keys)paths.push_back(tracks_.at(key));
+  return paths;
+}
+
 void Search::evaluate(bool allow_reserved)
 {
   const auto tick=Clock::now();
-  nearest_lengths_.fill(inf);
+  std::fill(nearest_lengths_.begin(),nearest_lengths_.end(),inf);
   for(const auto& entry:tracks_){
     const auto [car,dock]=entry.first;
     if(entry.second.length_m<nearest_lengths_[car]){
@@ -513,8 +622,7 @@ void Search::evaluate(bool allow_reserved)
     for(auto i=begin;i!=end;++i){
       const auto& assignment=i->second;
       const auto keys=pairs(assignment);
-      Paths paths{tracks_.at(keys[0]),tracks_.at(keys[1]),tracks_.at(keys[2])};
-      if(auto failed=consider(assignment,paths)){
+      if(auto failed=consider(assignment,paths_for(keys))){
         rejected.push_back(assignment);
         result_.conflicts.push_back({assignment,std::move(*failed)});
       }else success=true;
@@ -530,8 +638,8 @@ void Search::evaluate(bool allow_reserved)
 void Search::try_reserved(const Assignment& assignment)
 {
   const auto keys=pairs(assignment);
-  const Paths base{tracks_.at(keys[0]),tracks_.at(keys[1]),tracks_.at(keys[2])};
-  std::array<std::optional<AssemblySearchPath>,3> alternatives;
+  const auto base=paths_for(keys);
+  std::vector<std::optional<AssemblySearchPath>> alternatives(base.size());
   for(std::size_t i=0;i<base.size() && !stopped();++i){
     std::vector<std::size_t> reserved;
     for(std::size_t j=0;j<base.size();++j)
@@ -555,14 +663,14 @@ void Search::try_reserved(const Assignment& assignment)
 
 std::map<Key,std::vector<std::size_t>> Search::blocked() const
 {
-  std::array<std::set<std::size_t>,3> reservations;
+  std::vector<std::set<std::size_t>> reservations(request_.ids.size());
   for(const auto& conflict:best_->schedule.simultaneous_conflicts){
     const auto first=index(conflict.first), second=index(conflict.second);
     for(auto moving:{first,second}){
       const auto parked=moving==first?second:first;
       if(duration(best_->paths[parked].plan)<=conflict.proof.time_s &&
          conflict.proof.time_s<duration(best_->paths[moving].plan))
-        for(std::size_t i=0;i<3;++i)
+        for(std::size_t i=0;i<reservations.size();++i)
           if(i!=moving)reservations[moving].insert(best_->paths[i].slot);
     }
   }
@@ -570,10 +678,10 @@ std::map<Key,std::vector<std::size_t>> Search::blocked() const
   const auto first=std::find_if(best_->schedule.timing.begin(),best_->schedule.timing.end(),
     [&](const auto& timing){return timing.vehicle_id==near;});
   if(first!=best_->schedule.timing.end() && first->delay_s>(lazy_?budget_:0.))
-    for(std::size_t i=0;i<3;++i)
+    for(std::size_t i=0;i<reservations.size();++i)
       if(request_.ids[i]!=near)reservations[i].insert(best_->paths[index(near)].slot);
   std::map<Key,std::vector<std::size_t>> result;
-  for(std::size_t i=0;i<3;++i)
+  for(std::size_t i=0;i<reservations.size();++i)
     if(!reservations[i].empty())
       result[{i,best_->paths[i].slot}]={reservations[i].begin(),reservations[i].end()};
   return result;
@@ -582,11 +690,13 @@ std::map<Key,std::vector<std::size_t>> Search::blocked() const
 void Search::repair_blocked()
 {
   const auto base=best_->paths;
-  Assignment assignment{base[0].slot,base[1].slot,base[2].slot};
+  Assignment assignment;
+  assignment.reserve(base.size());
+  for(const auto& path:base)assignment.push_back(path.slot);
   Pending jobs;
   for(const auto& item:blocked())
     jobs.emplace(item.first,launch(item.first,.7*budget_,Operation::Docking,item.second));
-  std::array<std::optional<AssemblySearchPath>,3> alternatives;
+  std::vector<std::optional<AssemblySearchPath>> alternatives(base.size());
   for(auto& item:jobs){
     auto solved=item.second.get();
     const auto i=item.first.first;
@@ -599,10 +709,10 @@ void Search::repair_blocked()
     }
     record(std::move(solved),false);
   }
-  for(unsigned mask=1;mask<8;++mask){
+  for(unsigned mask=1;mask<(1u<<base.size());++mask){
     auto candidate=base;
     bool ready=true;
-    for(std::size_t i=0;i<3;++i){
+    for(std::size_t i=0;i<base.size();++i){
       if(!(mask & (1u<<i)))continue;
       if(!alternatives[i]){ready=false;break;}
       candidate[i]=*alternatives[i];
@@ -614,7 +724,7 @@ void Search::repair_blocked()
 double Search::sum_distance(const Assignment& assignment) const
 {
   double total=0.;
-  for(std::size_t i=0;i<3;++i)total+=distances_[i][assignment[i]-1];
+  for(std::size_t i=0;i<assignment.size();++i)total+=distances_[i][assignment[i]-1];
   return total;
 }
 
@@ -789,7 +899,7 @@ void Search::run_lazy()
       const auto rank=[&](const Assignment& a){
         double detours=0.;
         int changed_reusable=0;
-        for(std::size_t i=0;i<3;++i){
+        for(std::size_t i=0;i<a.size();++i){
           if(i==critical)continue;
           if(has_detour(i))detours+=distances_[i][a[i]-1];
           else changed_reusable+=a[i]!=best_->paths[i].slot;
@@ -829,14 +939,200 @@ void Search::run_full()
   evaluate();
 }
 
+// Each box encloses the whole padded vehicle over an interval of its
+// independently certified clock. Comparing boxes without their timestamps
+// finds paths which stay apart even if the vehicles travel at different rates.
+struct SweepBox { double xmin, xmax, ymin, ymax; };
+using Sweep = std::vector<SweepBox>;
+
+Sweep spatial_sweep(const AssemblySearchPath& path,std::array<double,2> shape)
+{
+  Sweep boxes;
+  const double radius=.5*std::hypot(shape[0],shape[1]);
+  const auto add=[&](Pose2d p,double padding){
+    const double c=std::abs(std::cos(p.yaw)), s=std::abs(std::sin(p.yaw));
+    const double dx=.5*(c*shape[0]+s*shape[1])+padding;
+    const double dy=.5*(s*shape[0]+c*shape[1])+padding;
+    boxes.push_back({p.x-dx,p.x+dx,p.y-dy,p.y+dy});
+  };
+  add(path.start,0.);
+  for(const auto& phase:path.plan.phases){
+    const auto& limits=path.request.limits;
+    double rate=0.;
+    if(phase.kind==Kind::Motion){
+      if(phase.mode==Mode::S)rate=radius*limits.spin_speed;
+      else rate=limits.speed+(phase.mode==Mode::A?radius*limits.yaw_rate:0.);
+    }
+    const int steps=std::max(1,static_cast<int>(std::ceil(phase.duration*rate/(.25*shape[1]))));
+    const double step=phase.duration/steps;
+    for(int i=0;i<steps;++i)
+      add(evaluate_phase(path.request,phase,(i+.5)*step).bodies[0].pose,.5*step*rate);
+  }
+  return boxes;
+}
+
+bool overlap(const Sweep& a,const Sweep& b)
+{
+  for(const auto& p:a)for(const auto& q:b)
+    if(p.xmin<=q.xmax && q.xmin<=p.xmax && p.ymin<=q.ymax && q.ymin<=p.ymax)return true;
+  return false;
+}
+
+void Search::run_spatial()
+{
+  const auto start=Clock::now();
+  // Keep the best complete schedule while individual vehicle-to-mount
+  // connections are refined. A quicker route can introduce a new crossing.
+  for(const auto& key:available_){
+    if(stopped())return;
+    auto job=guide_path(key);
+    if(job.path){
+      auto& path=*job.path;
+      if(auto retimed=retime_assembly_approach(path.request,path.plan,deadline(2.),cancel_))
+        path.plan=std::move(*retimed);
+    }
+    record(std::move(job));
+  }
+  result_.stages["independent_paths"]+=elapsed(start);
+  match_spatial();
+  for(auto operation:{Operation::Graph,Operation::Docking}){
+    if(stopped())return;
+    std::vector<Key> useful;
+    for(const auto& key:available_){
+      const auto& a=request_.starts[key.first];
+      const auto& b=request_.docks[key.second-1];
+      const double lower=std::hypot(a.x-b.x,a.y-b.y)/request_.single.limits.speed;
+      if(!best_ || lower<=std::get<0>(best_->score))useful.push_back(key);
+    }
+    const auto tick=Clock::now();
+    batch(useful,std::min(budget_,operation==Operation::Graph?1.5:2.),operation);
+    result_.stages["independent_paths"]+=elapsed(tick);
+    match_spatial();
+  }
+  if(best_ || stopped())return;
+
+  // Spend the remaining per-route budget only on edges that can complete a
+  // matching; one hard parking bay must not block on every missing edge.
+  std::vector<std::tuple<std::size_t,double,Assignment>> incomplete;
+  for(const auto& assignment:assignments_){
+    std::size_t missing=0;
+    double critical=0.;
+    for(auto key:pairs(assignment)){
+      missing+=!tracks_.count(key);
+      const auto& a=request_.starts[key.first];
+      const auto& b=request_.docks[key.second-1];
+      critical=std::max(critical,std::hypot(a.x-b.x,a.y-b.y));
+    }
+    if(missing)incomplete.emplace_back(missing,critical,assignment);
+  }
+  std::sort(incomplete.begin(),incomplete.end());
+  std::set<Key> exhausted;
+  for(const auto& entry:incomplete){
+    const auto group=pairs(std::get<2>(entry));
+    std::vector<Key> missing;
+    for(auto key:group)if(!tracks_.count(key))missing.push_back(key);
+    if(missing.empty() || std::any_of(missing.begin(),missing.end(),[&](Key k){return exhausted.count(k);}))continue;
+    const auto tick=Clock::now();
+    batch(missing,budget_,Operation::Docking);
+    result_.stages["independent_paths"]+=elapsed(tick);
+    for(auto key:missing)if(!tracks_.count(key))exhausted.insert(key);
+    match_spatial();
+    if(best_ || stopped())return;
+  }
+  if(!stopped())evaluate(true);
+}
+
+void Search::match_spatial()
+{
+  const auto start=Clock::now();
+  // The assignment score uses the slowest vehicle first. A nearby vehicle
+  // may take the farther mount when doing so shortens the critical approach.
+  std::map<Key,Sweep> sweeps;
+  std::map<std::pair<Key,Key>,bool> conflicts;
+  for(const auto& [key,path]:tracks_)sweeps.emplace(key,spatial_sweep(path,request_.pair_shape));
+  for(const auto& [key,path]:tracks_){
+    const auto i=key.first;
+    if(path.length_m<nearest_lengths_[i] || !nearest_slots_[i]){
+      nearest_slots_[i]=key.second;
+      nearest_lengths_[i]=path.length_m;
+    }
+  }
+  using Choice=std::tuple<bool,double,std::size_t,double,Assignment>;
+  std::vector<Choice> choices;
+  for(const auto& assignment:assignments_){
+    const auto keys=pairs(assignment);
+    if(!std::all_of(keys.begin(),keys.end(),[&](Key k){return tracks_.count(k);}))continue;
+    double critical=0., total=0.;
+    std::size_t possible=0;
+    for(std::size_t i=0;i<keys.size();++i){
+      const auto& path=tracks_.at(keys[i]);
+      critical=std::max(critical,duration(path.plan));
+      total+=path.length_m;
+      for(std::size_t j=0;j<i;++j){
+        const auto [it,inserted]=conflicts.try_emplace({keys[j],keys[i]});
+        if(inserted)it->second=overlap(sweeps.at(keys[j]),sweeps.at(keys[i]));
+        possible+=it->second;
+      }
+    }
+    choices.emplace_back(possible!=0,critical,possible,total,assignment);
+  }
+  std::sort(choices.begin(),choices.end());
+  result_.stages["spatial_matching"]+=elapsed(start);
+  for(const auto& [crosses,lower,possible,total,assignment]:choices){
+    if(stopped() || (crosses && result_.spatial_conflict_pairs==0))break;
+    std::optional<Candidate> crossing;
+    if(best_ && !crosses && result_.spatial_conflict_pairs!=0){
+      crossing=std::move(best_);
+      best_.reset();
+    }
+    if(best_ && lower>std::get<0>(best_->score)+1e-9)continue;
+    const auto previous=best_?std::optional<Score>{best_->score}:std::nullopt;
+    if(auto rejected=consider(assignment,paths_for(pairs(assignment))))
+      result_.conflicts.push_back({assignment,std::move(*rejected)});
+    if(best_ && (!previous || best_->score<*previous))result_.spatial_conflict_pairs=possible;
+    if(!best_ && crossing)best_=std::move(crossing);
+  }
+}
+
+void Search::run_hungarian()
+{
+  Pending no_prefetch;
+  query({available_.begin(),available_.end()},no_prefetch);
+  const auto assign=[this]{
+    const auto started=Clock::now();
+    const auto count=request_.ids.size();
+    AssemblyAssignmentCosts costs(count,std::vector<std::optional<double>>(count));
+    for(const auto& [key,path]:tracks_)costs[key.first][key.second-1]=duration(path.plan);
+    result_.static_cost_s=costs;
+    result_.static_assignment=hungarian_assignment(costs);
+    result_.stages["static_matching"]+=elapsed(started);
+  };
+  assign();
+  if(!result_.static_assignment && !stopped()){
+    const auto started=Clock::now();
+    finish_paths(true);
+    result_.stages["fallback_independent_paths"]=elapsed(started);
+    assign();
+  }
+  if(result_.static_assignment){
+    assignments_={*result_.static_assignment};
+    evaluate();
+  }
+}
+
 void Search::finalize()
 {
   result_.dock_pair_queries=counted_.size();
-  result_.assignment_policy=request_.fixed?"specified":obstacle_seeded_?"obstacle_guided_lazy":
+  result_.distinct_assignments_evaluated=evaluated_.size();
+  result_.assignment_policy=result_.strategy==AssemblyStrategy::SpatialST?
+    (request_.fixed?"specified_spatial_st":"spatial_st_minimax"):request_.fixed?"specified":
+    result_.strategy==AssemblyStrategy::Hungarian?"hungarian_nominal_time":
+    obstacle_seeded_?"obstacle_guided_lazy":
     lazy_?"euclidean_lazy":"nearest_feasible_path_minimax";
   if(!best_){
     result_.status="failed";
     result_.reason=stopped()?"assembly_search_deadline":
+      result_.strategy==AssemblyStrategy::Hungarian && !result_.static_assignment?"assembly_no_static_matching":
       result_.conflicts.empty()?"assembly_dock_assignment_unreachable":"assembly_schedule_conflict";
     return;
   }
@@ -856,6 +1152,55 @@ AssemblySearchResult Search::run()
   const auto started=Clock::now();
   result_.stages["speed_coordination"]=0.;
   result_.stages["independent_paths"]=0.;
+  result_.stages["schedule_solver"]=0.;
+  if(result_.strategy==AssemblyStrategy::SpatialST){
+    run_spatial();
+    finalize();
+    result_.wall_s=elapsed(started);
+    return std::move(result_);
+  }
+  if(request_.approach_guide && request_.fixed){
+    const auto tick=Clock::now();
+    Paths coarse_paths, dock_paths;
+    bool refined_any=false, aligned_any=false;
+    for (const auto& key:available_) {
+      if (stopped()) break;
+      std::optional<AssemblySearchPath> coarse, dock_alignment;
+      auto job=guide_path(key,{},&coarse,&dock_alignment);
+      if (coarse) {
+        refined_any=true;
+        coarse_paths.push_back(std::move(*coarse));
+      } else if (job.path) {
+        coarse_paths.push_back(*job.path);
+      }
+      if(dock_alignment){
+        aligned_any=true;
+        dock_paths.push_back(std::move(*dock_alignment));
+      }else if(job.path){
+        dock_paths.push_back(*job.path);
+      }
+      record(std::move(job));
+    }
+    result_.stages["clearance_guide"]=elapsed(tick);
+    evaluate();
+    // A quicker individual curve may introduce a pairwise delay. Preserve
+    // the coarse fixed-assignment option when its certified group is quicker.
+    if (refined_any && coarse_paths.size()==request_.ids.size() && !stopped())
+      consider(*request_.fixed,coarse_paths);
+    if(aligned_any && dock_paths.size()==request_.ids.size() && !stopped())
+      consider(*request_.fixed,dock_paths);
+    if(best_){
+      finalize();
+      result_.wall_s=elapsed(started);
+      return std::move(result_);
+    }
+  }
+  if(result_.strategy==AssemblyStrategy::Hungarian){
+    run_hungarian();
+    finalize();
+    result_.wall_s=elapsed(started);
+    return std::move(result_);
+  }
   if(lazy_)run_lazy();else run_full();
   std::stable_sort(result_.evidence.begin(),result_.evidence.end(),[](const auto& a,const auto& b){
     return std::tie(a.vehicle_id,a.slot)<std::tie(b.vehicle_id,b.slot);
@@ -894,7 +1239,8 @@ AssemblySearchResult search_assembly(const AssemblySearchRequest& request,Clock:
 {
   auto ids=request.ids;
   std::sort(ids.begin(),ids.end());
-  if(!request.single.grid || request.single.vehicles.size()!=1 || request.single.cargo ||
+  if(ids.size()<2 || ids.size()>max_assembly_vehicles || request.starts.size()!=ids.size() ||
+     request.docks.size()!=ids.size() || !request.single.grid || request.single.vehicles.size()!=1 || request.single.cargo ||
      !request.single.cargo_polygon.empty() || request.ids!=ids || !ids.front() ||
      std::adjacent_find(ids.begin(),ids.end())!=ids.end() || !std::isfinite(request.solve_budget_s) ||
      request.solve_budget_s<=0. || !std::isfinite(request.single.task_duration_cap) ||
@@ -905,9 +1251,13 @@ AssemblySearchResult search_assembly(const AssemblySearchRequest& request,Clock:
      !std::all_of(request.pair_shape.begin(),request.pair_shape.end(),[](double v){return std::isfinite(v) && v>0.;}))
     throw std::invalid_argument("invalid assembly search inputs");
   if(request.fixed){
+    if(request.strategy==AssemblyStrategy::Hungarian)
+      throw std::invalid_argument("Hungarian assignment requires free dock selection");
     auto fixed=*request.fixed;
     std::sort(fixed.begin(),fixed.end());
-    if(fixed!=Assignment{1,2,3})throw std::invalid_argument("assembly assignment must use all three docks");
+    Assignment expected(ids.size());
+    std::iota(expected.begin(),expected.end(),1);
+    if(fixed!=expected)throw std::invalid_argument("assembly assignment must use every dock once");
   }
   return Search(request,deadline,cancel).run();
 }

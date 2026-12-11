@@ -27,8 +27,14 @@ void time_linear_phase(Phase&,double length,double speed,double acceleration,dou
 void append_motion(const Request&,Plan&,Phase);
 Phase stationary_spin(const Request&,const Sample&,const Headings&);
 Phase straight_motion(const Request&,const Pose2d&,const Pose2d&,int gear);
-std::optional<Plan> single_cruise(const Request&,const Route& guide,const Run&);
+std::optional<Plan> single_cruise(const Request&,const Route& guide,const Run&,
+    const fwis_planning_core::CollisionKernel* map=nullptr);
 std::optional<Plan> single_corridor_cruise(const Request&,const Route& guide,const Run&);
+std::optional<Plan> forward_trees(const Request&,const Run&,const std::function<double(Pose2d,bool)>&);
+std::optional<Plan> single_channel_motion(const Request&,const Route&,const Run&);
+std::optional<Plan> single_channel_motion(const Request&,const Plan&,const Run&);
+void refine_passage_junctions(const Request&,Plan&,const Run&);
+std::optional<Plan> single_forward_fit(const Request&,const Route&,const Run&);
 std::optional<Plan> single_narrow_docking(const Request&,const Route& guide,const Run&);
 void align_terminal(const Request&,const Run&,Result&);
 class ActionCandidates;

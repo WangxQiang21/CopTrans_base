@@ -20,10 +20,40 @@ class DistanceField {
 public:
   DistanceField(const GridSnapshot& map,const Run& run)
       : width_(map.width()),height_(map.height()),origin_(map.origin()),resolution_(map.resolution()) {
-    if(width_<2 || height_<2 || std::uint64_t(width_)*height_>16000000)return;
-    auto occupied=distance_transform(map,true,run);
+    if(width_<2 || height_<2)return;
+    // Bound memory for the guidance objective. Occupied source cells block the
+    // whole coarse cell. Swept certification still uses the original map.
+    std::optional<GridSnapshot> reduced;
+    if(std::uint64_t(width_)*height_>16000000){
+      const int original_width=width_,original_height=height_;
+      int stride=1;
+      do{
+        stride*=2;
+        width_=(original_width+stride-1)/stride;
+        height_=(original_height+stride-1)/stride;
+      }while(std::uint64_t(width_)*height_>16000000);
+      if(width_<2 || height_<2)return;
+      resolution_*=stride;
+      std::vector<std::uint8_t> occupied(std::size_t(width_)*height_);
+      for(int row=0;row<height_ && !run.stop();++row){
+        for(int col=0;col<width_;++col){
+          bool hit=false;
+          for(int y=0;y<stride && !hit;++y){
+            for(int x=0;x<stride && !hit;++x){
+              const int r=row*stride+y,c=col*stride+x;
+              hit=r>=original_height || c>=original_width || map.occupied(c,r);
+            }
+          }
+          occupied[std::size_t(row)*width_+col]=hit?100:0;
+        }
+      }
+      if(run.stop())return;
+      reduced.emplace(width_,height_,resolution_,origin_,std::move(occupied));
+    }
+    const auto& field_map=reduced?*reduced:map;
+    auto occupied=distance_transform(field_map,true,run);
     if(run.stop())return;
-    auto free=distance_transform(map,false,run);
+    auto free=distance_transform(field_map,false,run);
     if(run.stop())return;
     values_.resize(occupied.size());
     for(std::size_t i=0;i<values_.size();++i)

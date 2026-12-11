@@ -199,7 +199,35 @@ def fit_portals(request, cells, xy, anchors, origin, res):
     return fitted, tangent, cargo_yaw
 
 
-def corridor(request):
+def oriented_clearance(request, blocked, scale):
+    """Coarse guidance margin over possible load headings in metres."""
+    cx, cy, length, width = request["cargo"]
+    polygon = np.asarray(request.get("cargo_polygon") or [
+        [cx+u*length/2,cy+v*width/2] for u,v in [(-1,-1),(1,-1),(1,1),(-1,1)]])
+    vehicles = np.asarray(request["vehicles"])
+    radii = np.linalg.norm(vehicles[:,2:4],axis=1)/2
+    arm = max(np.linalg.norm(polygon,axis=1).max(), (np.linalg.norm(vehicles[:,:2],axis=1)+radii).max())
+    half = math.ceil(arm/scale)
+    yy,xx = np.mgrid[-half:half+1,-half:half+1]*scale
+    margin = np.zeros(blocked.shape)
+    for yaw in np.arange(32)*math.tau/32:
+        c,s = math.cos(yaw),math.sin(yaw)
+        x,y = c*xx+s*yy,-s*xx+c*yy
+        footprint = (np.abs(x-cx)<length/2) & (np.abs(y-cy)<width/2)
+        if request.get("cargo_polygon"):
+            footprint[:]=False
+            for a,b in zip(polygon,np.roll(polygon,-1,axis=0)):
+                if a[1]!=b[1]:
+                    footprint ^= ((a[1]>y)!=(b[1]>y)) & (x<(b[0]-a[0])*(y-a[1])/(b[1]-a[1])+a[0])
+        for body,radius in zip(vehicles,radii):
+            footprint |= (x-body[0])**2+(y-body[1])**2<=radius**2
+        footprint[half,half]=True
+        free = ndimage.minimum_filter(~blocked,footprint=footprint,mode="constant",cval=False)
+        np.maximum(margin,ndimage.distance_transform_edt(free)*scale,out=margin)
+    return margin
+
+
+def corridor(request, *, refine_envelope=False):
     """Map-only, clearance-biased guide. Gate visits are pinned before smoothing."""
     grid = request["grid"]
     res = grid["resolution"]
@@ -215,6 +243,7 @@ def corridor(request):
     blocked = bitmap.reshape(bitmap.shape[0]//stride, stride, -1, stride).any(axis=(1, 3))
     rows, cols = blocked.shape
     clearance = ndimage.distance_transform_edt(np.pad(~blocked, 1))[1:-1, 1:-1]*scale
+    margin = oriented_clearance(request,blocked,scale) if refine_envelope else None
     ids = np.arange(rows*cols).reshape(rows, cols)
     source, dest, costs = [], [], []
     span = min(request["cargo"][2:])/2
@@ -227,6 +256,9 @@ def corridor(request):
         a, b = ids[iy[free], ix[free]], ids[jy[free], jx[free]]
         gap = np.minimum(clearance.ravel()[a], clearance.ravel()[b])
         weight = scale*math.hypot(dx, dy)*(1+(max(scale, span)/gap)**2)
+        if margin is not None:
+            slack = np.minimum(margin.ravel()[a],margin.ravel()[b])
+            weight += scale*math.hypot(dx,dy)*75*np.maximum(0.,.8-slack)**2
         source.extend([a, b])
         dest.extend([b, a])
         costs.extend([weight, weight])
@@ -376,14 +408,22 @@ def native(binary, payload):
 
 def solve(binary, request, options, budget_s, *, prefilter=True, probe=True):
     start = time.perf_counter()
-    stations = corridor(request)
-    guide_s = time.perf_counter()-start
-    if guide_s >= budget_s:
-        return {"status": "INCOMPLETE", "reason": "GUIDE_BUDGET", "guide_s": guide_s}
-    result = native(binary, dict(request=request, options=options, budget_s=budget_s-guide_s,
-                                 operation="mtcg_sections", stations=stations, joint_portals=True,
-                                 prefilter=prefilter, probe=probe))
-    result["guide_s"] = guide_s
+    guide_s = 0.
+    # When the forward and backward frontiers disconnect, update the costs of
+    # the same map graph with the load's oriented free space. A certified graph exits here.
+    for refine in (False,True):
+        before=time.perf_counter()
+        stations = corridor(request,refine_envelope=refine)
+        guide_s += time.perf_counter()-before
+        remaining=budget_s-(time.perf_counter()-start)
+        if remaining<=0.:
+            return {"status":"INCOMPLETE","reason":"GUIDE_BUDGET","guide_s":guide_s}
+        result = native(binary, dict(request=request, options=options, budget_s=remaining,
+                                     operation="mtcg_sections", stations=stations, joint_portals=True,
+                                     prefilter=prefilter, probe=probe))
+        result.update(guide_s=guide_s,envelope_refined=refine)
+        if result.get("connected") is not False or result.get("status")!="ANALYZED":
+            break
     return result
 
 

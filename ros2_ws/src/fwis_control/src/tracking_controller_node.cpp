@@ -615,6 +615,13 @@ private:
         stamp_ns(phase_->start) != plan_->trajectory.stamp_ns || phase_->model_sha256 != plan_->model_sha256 ||
         phase_->state > static_cast<unsigned>(sccc::State::Fault) || !valid_mode(phase_->mode) ||
         (phase_->requested_mode != -1 && !valid_mode(phase_->requested_mode))) {return {};}
+    const auto & ids = plan_->vehicle_ids;
+    if (phase_->vehicle_ids.size() != ids.size() ||
+      phase_->correction_xy.size() != 2 * ids.size() ||
+      !std::equal(ids.begin(), ids.end(), phase_->vehicle_ids.begin()))
+    {
+      return {};
+    }
     const double stamp = seconds(stamp_ns(phase_->stamp));
     const double expires = seconds(stamp_ns(phase_->valid_until));
     if (stamp > now_s + config_.timing.clock_tolerance || expires < now_s ||
@@ -624,9 +631,9 @@ private:
         phase_->release_phase > phase_->phase_end ||
         !std::isfinite(phase_->alpha) || phase_->alpha < 0. || phase_->alpha > 1. ||
         phase_->phase < 0. || phase_->phase_end < phase_->phase) {return {};}
-    auto id = std::find(phase_->vehicle_ids.begin(), phase_->vehicle_ids.end(), vehicle_id_);
-    if (id == phase_->vehicle_ids.end()) {return {};}
-    const auto i = std::distance(phase_->vehicle_ids.begin(), id);
+    const auto id = std::find(ids.begin(), ids.end(), vehicle_id_);
+    if (id == ids.end()) {return {};}
+    const auto i = std::distance(ids.begin(), id);
     const double x = phase_->correction_xy[2*i], y = phase_->correction_xy[2*i+1];
     if (!std::isfinite(x) || !std::isfinite(y)) {return {};}
     sccc::Frame result;
@@ -719,7 +726,7 @@ private:
       if (output.reference) {
         row.body_error = state->pose.error_to(output.reference->pose);
       }
-      if (transport_control_ != "baseline" && plan_->transport_formation && actuator_) {
+      if (transport_control_ != "baseline" && plan_->vehicle_ids.size() > 1 && actuator_) {
         row.synchronized_observation = sccc::Observation{
           {state->pose.x, state->pose.y, state->pose.yaw}, {state->twist.vx, state->twist.vy, state->twist.wz},
           state->stamp, seconds(actuator_->stamp_ns), seconds(actuator_->request_ns), actuator_->mode,
@@ -815,7 +822,7 @@ private:
     Output result;
     if (invalid_permit) {
       result = engine_.abort("formation_permit_missing_or_revoked");
-    } else if (plan_ && plan_->transport_formation && transport_control_ != "baseline") {
+    } else if (plan_ && plan_->vehicle_ids.size() > 1 && transport_control_ != "baseline") {
       if (state && actuator_) {
         state->mode = static_cast<Mode>(actuator_->mode);
         state->mode_stamp = seconds(actuator_->stamp_ns);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "fwis_common/sccc.hpp"
+#include "fwis_hybrid_joint/formation_collision.hpp"
 #include <fwis_v3_msgs/msg/hybrid_control_phase.hpp>
 #include <algorithm>
 #include <cmath>
@@ -17,16 +18,8 @@ public:
   TransportSync(Context context, std::shared_ptr<const hj::Plan> plan, double epoch, sccc::Policy policy)
   : context_(std::move(context)), plan_(std::move(plan)), policy_(policy),
     schedule_(make_schedule(*plan_)), engine_(schedule_, context_.ids.size(), epoch, policy_),
-    collision_(*context_.request.grid, context_.request.vehicles, context_.request.cargo)
-  {
-    const auto & cargo = context_.request.cargo;
-    for (const auto & pt : context_.request.cargo_polygon) {
-      if (!cargo || std::abs(pt.x - (*cargo)[0]) > (*cargo)[2] / 2. ||
-          std::abs(pt.y - (*cargo)[1]) > (*cargo)[3] / 2.) {
-        throw std::invalid_argument("SCCC live map guard requires the cargo outline inside its collision box");
-      }
-    }
-  }
+    collision_(context_.request, context_.request.cargo_polygon)
+  {}
 
   void observe(std::size_t index, const Json::Value & value)
   {
@@ -87,6 +80,8 @@ public:
     wire.release_s = frame.release;
     wire.release_phase = frame.release_phase;
     wire.request_s = frame.request_since;
+    wire.vehicle_ids.resize(context_.ids.size());
+    wire.correction_xy.resize(2 * context_.ids.size());
     for (std::size_t i = 0; i < context_.ids.size(); ++i) {
       wire.vehicle_ids[i] = context_.ids[i];
       if (frame.ready[i]) {wire.ready_mask |= 1u << i;}
@@ -175,7 +170,7 @@ private:
   sccc::Policy policy_;
   std::vector<sccc::Segment> schedule_;
   sccc::Coordinator engine_;
-  fwis_planning_core::CollisionKernel collision_;
+  hj::FormationCollision collision_;
   std::array<History, sccc::max_vehicles> observations_;
   double last_step_{};
   uint64_t tick_seq_{};

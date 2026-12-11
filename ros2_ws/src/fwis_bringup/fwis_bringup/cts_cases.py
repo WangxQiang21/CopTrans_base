@@ -3,6 +3,7 @@
 from math import radians
 
 from fwis_bringup.experiment_log import read_config
+from ranger_mini_gz.scenario_catalog import TRANSPORT_MAPS
 from ranger_mini_gz.scene_geometry import local_pose
 
 
@@ -15,13 +16,24 @@ def load_cases(directory):
         layout = {key: scene[key] for key in map_fields}
         for station, pose in scene["starts"].items():
             end = scene["end"]
-            cases[f"{name}_{station}_E"] = dict(start=pose, goal=end, **layout, suite="paper")
-            cases[f"{name}_E_{station}"] = dict(start=end, goal=pose, **layout, suite="paper")
-    return cases
+            for suffix, start, goal in ((f"{station}_E", pose, end), (f"E_{station}", end, pose)):
+                choices = scene.get("paper_cases")
+                if choices is None or suffix in choices:
+                    cases[f"{name}_{suffix}"] = dict(start=start, goal=goal, **layout, suite="paper",
+                                                     **(choices[suffix] if choices else {}))
+    v41 = directory / "cts_paper_v41_routes.yaml"
+    if v41.is_file():
+        for name, case in read_config(v41).items():
+            if name in cases:
+                raise ValueError(f"duplicate CTS case ID {name}")
+            cases[name] = dict(case, scene_variant="default", suite="paper_v41")
+    return {name: case for name, case in cases.items()
+            if case["scenario"] in TRANSPORT_MAPS
+            and case["scene_variant"] == TRANSPORT_MAPS[case["scenario"]][0]}
 
 
 def case_poses(case):
-    """Convert the user's geometric cargo centre poses to radians."""
+    """Convert the registered planar poses to radians, preserving their reference frame."""
     poses = {}
     for key in ("start", "goal"):
         x, y, yaw = case[key]
@@ -36,6 +48,11 @@ def cargo_reference(center, offset):
 def dock_assignment(raw):
     if raw == "auto":
         return None
-    if sorted(raw.split(",")) != ["1", "2", "3"]:
-        raise ValueError("dock assignment must be auto or a permutation such as 1,3,2")
-    return [int(value) for value in raw.split(",")]
+    error = "dock assignment must be auto or a permutation of one-based mount indices"
+    try:
+        assignment = [int(value) for value in raw.split(",")]
+    except ValueError as cause:
+        raise ValueError(error) from cause
+    if len(assignment) < 2 or sorted(assignment) != list(range(1, len(assignment) + 1)):
+        raise ValueError(error)
+    return assignment

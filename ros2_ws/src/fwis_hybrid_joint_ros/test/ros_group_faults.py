@@ -35,7 +35,12 @@ class Run(Node):
         self.count = count
         self.coupled = count > 1
         self.vehicle_ids = (2, 7) if count == 2 else tuple(range(1, count + 1))
-        self.offsets = {1: ((0., 0.),), 2: ((-1., 0.), (1., 0.)), 3: OFFSETS}[count]
+        self.offsets = {
+            1: ((0., 0.),),
+            2: ((-1., 0.), (1., 0.)),
+            3: OFFSETS,
+            4: ((-.65, -.75), (-.65, .75), (.65, -.75), (.65, .75)),
+        }[count]
         self.profile = profile
         self.temporary = TemporaryDirectory(prefix="coptrans-ros-faults-")
         registry_path = Path(get_package_share_directory("fwis_bringup")) / "config" / "test_defaults.yaml"
@@ -440,7 +445,7 @@ class Run(Node):
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument("--vehicles", type=int, choices=(1,2,3), required=True)
+    parser.add_argument("--vehicles", type=int, choices=(1, 2, 3, 4), required=True)
     parser.add_argument("--speed-profile",choices=("baseline","standard"),default="baseline")
     parser.add_argument("--admission-trials",type=int,default=0)
     parser.add_argument("--cases", nargs="+", default=["success","tamper","missing_member","stale_feedback"])

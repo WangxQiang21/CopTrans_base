@@ -7,6 +7,8 @@
 
 namespace fwis_hybrid_joint
 {
+inline constexpr std::size_t max_assembly_vehicles = max_vehicle_count;
+
 struct AssemblySchedulePath {
   std::uint32_t vehicle_id{};
   AssemblyTrack track;
@@ -45,4 +47,7 @@ struct AssemblyScheduleResult {
 AssemblyScheduleResult schedule_assembly(const std::vector<AssemblySchedulePath>&,
     std::array<double,2> shape, double time_limit_s, Clock::time_point deadline,
     const Cancel& cancel = {});
+AssemblyScheduleResult schedule_assembly(const std::vector<AssemblySchedulePath>&,
+    std::array<double,2> shape, double time_limit_s, Clock::time_point deadline,
+    const Cancel& cancel, bool charge_start_wait);
 } // namespace fwis_hybrid_joint

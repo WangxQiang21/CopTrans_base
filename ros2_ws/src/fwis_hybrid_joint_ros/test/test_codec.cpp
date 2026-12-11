@@ -103,6 +103,19 @@ int main()
     }
     auto legacy = m;auto old = parse(m.model_json);
     old["numeric_contract"] = "bernstein5/unwrapped_yaw/quintic_time/v1";
+    for (auto key : {"start", "goal"}) {
+      auto & boundary = old["request"][key];
+      boundary["heading"].append(0.);
+      boundary["heading"].append(0.);
+      boundary["headings_constrained"].append(true);
+      boundary["headings_constrained"].append(true);
+    }
+    for (auto key : {"heading0", "heading1"}) {
+      old["phases"][0][key].append(0.);
+      old["phases"][0][key].append(0.);
+    }
+    old["phases"][0]["gear"].append(0);
+    old["phases"][0]["gear"].append(0);
     old["phases"][0].removeMember("cruise_ramp_fraction");
     legacy.model_json = json(old);legacy.model_sha256 = digest(legacy.model_json);
     if (decode(legacy, r.grid, &c).plan.phases[0].cruise_ramp_fraction != 0.) return 1;
@@ -153,7 +166,49 @@ int main()
     auto diagonal = plan;
     diagonal.phases[0].pieces[0].y = piece.x;
     if (route_satisfied({{.21, .22, .72, .73}}, diagonal, deadline)) {return 1;}
-    std::cout << "18 envelope/context fault cases rejected and ordered gate witnesses verified\n";
+
+    auto four = pair;
+    four.formation_id = "four_car";
+    four.ids = {1, 3, 8, 13};
+    four.request.vehicles = {{-.6, -.7, .838, .60}, {-.6, .7, .838, .60},
+      {.6, -.7, .838, .60}, {.6, .7, .838, .60}};
+    four.request.goal.heading[3] = .72;
+    four.request.goal.constrain_heading[3] = false;
+    plan.phases[0].gear.fill(1);
+    plan.phases[0].gear[3] = -1;
+    plan.phases[0].heading1[3] = .72;
+    auto four_wire = encode(four, plan, 1000000001);
+    const auto decoded_four = decode(four_wire, r.grid, &four);
+    if (decoded_four.context.ids != four.ids ||
+      decoded_four.context.request.goal.heading[3] != .72 ||
+      decoded_four.context.request.goal.constrain_heading[3] ||
+      decoded_four.plan.phases[0].gear[3] != -1 ||
+      decoded_four.plan.phases[0].heading1[3] != .72 ||
+      encode(decoded_four.context, decoded_four.plan, 1000000001).model_json != four_wire.model_json)
+    {
+      return 1;
+    }
+    display_samples(four_wire, four, plan);
+    if (four_wire.trajectory.trajectories.size() != four.ids.size() ||
+      four_wire.trajectory.trajectories.back().vehicle_id != 13 ||
+      four_wire.trajectory.trajectories.back().points.empty())
+    {
+      return 1;
+    }
+    for (auto field : {"gear", "heading0", "heading1"}) {
+      auto bad = four_wire;
+      auto payload = parse(bad.model_json);
+      payload["phases"][0][field].resize(3);
+      bad.model_json = json(payload);
+      bad.model_sha256 = digest(bad.model_json);
+      try {
+        decode(bad, r.grid, &four);
+        std::cerr << "accepted truncated four-car " << field << '\n';
+        return 1;
+      } catch (const std::invalid_argument &) {
+      }
+    }
+    std::cout << "Envelope faults rejected, ordered gates and one- through four-car wire models verified\n";
   } catch (const std::exception & e) {
     std::cerr << e.what() << '\n';
     return 1;

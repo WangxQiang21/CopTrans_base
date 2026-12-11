@@ -191,9 +191,9 @@ private:
   std::map<std::pair<std::array<double,3>,Headings>,bool> placements_;
 };
 void validate_stations(const Request& r,const std::vector<Station>& stations) {
-  if (!r.grid || !r.cargo || r.vehicles.size()<2 || r.vehicles.size()>3 ||
+  if (!r.grid || !r.cargo || r.vehicles.size()<2 || r.vehicles.size()>max_vehicle_count ||
       stations.size()<2 || stations.size()>2048 || !(r.limits.radius>0))
-    throw std::invalid_argument("MTCG requires a rigid pair or triple and 2 to 2048 stations");
+    throw std::invalid_argument("MTCG requires a supported rigid fleet and 2 to 2048 stations");
   for (const auto& s:stations)
     if (!std::isfinite(s.x) || !std::isfinite(s.y) || !std::isfinite(s.tangent) ||
         !std::isfinite(s.shift) || s.shift<0 || !std::isfinite(s.cargo_yaw) ||
@@ -364,9 +364,11 @@ Assessment analyze_joint(const Request& r,const std::vector<Station>& stations,b
 
 Result time_joint(const Request& r,const Plan& motions,Clock::time_point deadline,SeedGeometry& geometry) {
   Plan joined;
+  const auto count=r.vehicles.size();
   for(const auto& ph:motions.phases){
     if(ph.mode!=Mode::S && !joined.phases.empty() && joined.phases.back().mode==ph.mode &&
-       joined.phases.back().gear==ph.gear && (ph.mode!=Mode::O || ph.heading0==joined.phases.back().heading0)){
+       same_vehicle_values(joined.phases.back().gear,ph.gear,count) &&
+       (ph.mode!=Mode::O || same_vehicle_values(ph.heading0,joined.phases.back().heading0,count))){
       auto& drive=joined.phases.back();
       drive.pieces.insert(drive.pieces.end(),ph.pieces.begin(),ph.pieces.end());
       drive.duration+=ph.duration;
@@ -396,7 +398,7 @@ Result time_joint(const Request& r,const Plan& motions,Clock::time_point deadlin
 
 Connection connect(const Request& r, const Assessment& graph, std::size_t stations,
                    Clock::time_point deadline) {
-  struct Edge { std::size_t to, index; Mode mode; double seconds; };
+  struct Edge { std::size_t to, index; Mode mode; double seconds, reverse_seconds; };
   struct Vertex { std::size_t station; Pose2d pose; Headings heading; std::array<std::vector<Edge>,2> edges; };
   std::vector<Vertex> states;
   std::vector<std::vector<std::size_t>> groups(stations);
@@ -419,15 +421,16 @@ Connection connect(const Request& r, const Assessment& graph, std::size_t statio
     const auto& e=graph.trials[i];
     const auto a=evaluate_geometry(r,e.motion,0.), b=evaluate_geometry(r,e.motion,1.);
     const auto left=intern(e.from,a), right=intern(e.to,b);
-    double seconds=0.;
+    double seconds=0., reverse_seconds=0.;
     for(std::size_t j=0;j<r.vehicles.size();++j){
       const auto& p=a.bodies[j].pose;const auto& q=b.bodies[j].pose;
       const auto estimate=e.motion.mode==Mode::S?std::abs(angle(p.yaw-q.yaw))/r.limits.spin_speed:
         std::hypot(p.x-q.x,p.y-q.y)/r.limits.speed;
       seconds=std::max(seconds,estimate);
+      if(e.motion.mode==Mode::A && e.motion.gear[j]<0) reverse_seconds=std::max(reverse_seconds,estimate);
     }
-    states[left].edges[0].push_back({right,i,e.motion.mode,seconds});
-    states[right].edges[1].push_back({left,i,e.motion.mode,seconds});
+    states[left].edges[0].push_back({right,i,e.motion.mode,seconds,reverse_seconds});
+    states[right].edges[1].push_back({left,i,e.motion.mode,seconds,reverse_seconds});
   }
   const auto matches=[&](const Vertex& v,const Boundary& task) {
     if (!near_xy(v.pose,task.reference) ||
@@ -439,7 +442,10 @@ Connection connect(const Request& r, const Assessment& graph, std::size_t statio
   // The reverse frontier traverses the transpose of the certified directed
   // graph. A meeting requires the same cargo pose and every chassis heading.
   // Keep the incoming/outgoing modes to charge the switch at the meeting once.
-  using Cost=std::tuple<int,int,double,double,std::size_t>;
+  // A sustained reverse cruise should not win merely by saving one stationary
+  // switch. Charge its duration in units of a half-turn and two preparations.
+  const double reversal_time=pi/r.limits.spin_speed+2.*r.limits.prepare_time;
+  using Cost=std::tuple<int,double,double,double,std::size_t>;
   using Label=std::pair<Cost,std::size_t>;
   const auto absent=std::numeric_limits<std::size_t>::max();
   const auto add=[](Cost a,Cost b,int change){
@@ -496,7 +502,8 @@ Connection connect(const Request& r, const Assessment& graph, std::size_t statio
     join(key,cost);
     for(const auto& e:states[idx].edges[side]){
       const auto m=static_cast<std::size_t>(e.mode),next=4*e.to+m;
-      const auto proposed=add(cost,Cost{0,0,e.mode==Mode::O?e.seconds:0.,e.seconds,1},switch_at(key%4,m));
+      const auto proposed=add(cost,Cost{0,e.reverse_seconds/reversal_time,
+                              e.mode==Mode::O?e.seconds:0.,e.seconds,1},switch_at(key%4,m));
       if(f.dist[next] && *f.dist[next]<=proposed)continue;
       f.dist[next]=proposed;f.trace[next]={key,e.index};
       f.open.push({proposed,next});join(next,proposed);
@@ -526,7 +533,7 @@ Plan join_cruises(const Request& r, const Plan& raw, Clock::time_point deadline)
     std::size_t end=i+1;
     if (translating(raw.phases[i]))
       while (end<raw.phases.size() && translating(raw.phases[end]) &&
-             raw.phases[end].gear==raw.phases[i].gear) ++end;
+             same_vehicle_values(raw.phases[end].gear,raw.phases[i].gear,r.vehicles.size())) ++end;
     if (end==i+1) { joined.phases.push_back(raw.phases[i++]); continue; }
     std::vector<double> arc{0.};
     std::vector<Pose2d> poses{evaluate_geometry(r,raw.phases[i],0).reference};

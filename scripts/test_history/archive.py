@@ -93,6 +93,11 @@ def paper_cases():
                                    variant=scene["scene_variant"], direction=tail.replace("_", " → ")))
     for scene, title in read_object(CONFIG / "blade_paper_routes.yaml").items():
         result.append(dict(id=scene, area=title, task="double", scenario=scene, variant=None))
+    v41 = CONFIG / "cts_paper_v41_routes.yaml"
+    if v41.is_file():
+        for case_id, case in read_object(v41).items():
+            result.append(dict(id=case_id, area=case["name"], task="multi", scenario=case["scenario"],
+                               variant="default", suite="v41"))
     return result
 
 
@@ -181,6 +186,11 @@ class ArchiveIndex:
                 warnings.append(f"{folder} · {error.strerror}")
                 return
             errors = []
+            if "protocol.json" in names:
+                protocol = self.load(folder, "protocol.json", errors)
+                for trial in self.thesis_trials(folder, root, protocol):
+                    runs[trial.record["id"]] = trial
+                return
             if names & {"experiment.json", "result.yaml", "resolved_config.yaml"}:
                 run = self.loop(folder, root, errors)
                 runs[run.record["id"]] = run
@@ -223,6 +233,37 @@ class ArchiveIndex:
         for root in self.roots:
             walk(root, root, 0)
         self.runs, self.warnings = runs, warnings
+
+    def thesis_trials(self, batch, root, protocol):
+        for section in ("assembly", "planning"):
+            for case, variant in mapping(protocol.get("cases")).get(section, []):
+                if not all(isinstance(s, str) and re.fullmatch(r"[A-Za-z0-9_-]+", s) for s in (case, variant)):
+                    continue
+                receipt = within(batch, f"{section}/{case}/{variant}/result.json")
+                if not receipt:
+                    continue
+                folder, warnings = receipt.parent, []
+                row = self.load(folder, receipt.name, warnings)
+                manifest = dict(started_at=protocol.get("started_at"), build_sha256=protocol.get("build"),
+                                git_commit=mapping(protocol.get("baselines")).get(variant, protocol.get("commit")),
+                                case_id=case, task="multi", scenario=row.get("map"), planner_backend=variant)
+                config = dict(assembly_only=section=="assembly", assembly_strategy=variant if section=="assembly" else None)
+                metrics = offline_metrics({})
+                if section == "planning":
+                    artifact = row.get("artifact")
+                    if isinstance(artifact, str):
+                        model = within(batch, artifact + "/transport.json.gz")
+                        if model and model.is_relative_to(folder):
+                            manifest["model_artifact"] = str(model.relative_to(folder))
+                    manifest["transport_only"] = True
+                    metrics.update(planner_s=number(row.get("planning_s")), plan_s=number(row.get("planned_s")),
+                                   switches=number(row.get("switches")))
+                else:
+                    metrics["assembly_s"] = number(row.get("planning_s"))
+                run = self.base(folder, batch, root, manifest, row, config, {}, "offline", metrics, warnings)
+                run.record.update(paper_batch=batch.name, paper_section=section, paper_variant=variant,
+                                  vehicle_count=row.get("vehicle_count") or len(row.get("vehicle_starts", [])) or None)
+                yield run
 
     @staticmethod
     def load(folder, name, warnings):
@@ -298,19 +339,28 @@ class ArchiveIndex:
         kind = "closed_loop" if (manifest.get("test_type") == "closed_loop" or config.get("mode") == "sim"
             or config.get("gazebo_gui") is not None
             or any(key in raw for key in ("last_ground_truth_step_m", "controller_status", "admitted"))) else "unknown"
-        return self.base(folder, folder, root, manifest, raw, config, notes, kind,
-                         loop_metrics(raw) if kind == "closed_loop" else offline_metrics(raw), warnings)
+        run = self.base(folder, folder, root, manifest, raw, config, notes, kind,
+                        loop_metrics(raw) if kind == "closed_loop" else offline_metrics(raw), warnings)
+        if kind == "closed_loop":
+            ids = mapping(config.get("transport_task")).get("vehicle_ids")
+            if isinstance(ids, list) and ids:
+                run.record["vehicle_count"] = len(ids)
+            run.record["joint_gui"] = (bool(config["gazebo_gui"] and config["rviz_gui"])
+                                       if "gazebo_gui" in config and "rviz_gui" in config else None)
+        return run
 
     def offline(self, folder, batch, root, summary, raw, warnings):
         manifest = dict(summary, batch_id=summary.get("batch_id") or str(batch), task="multi")
         manifest.pop("results", None)
         notes = self.load(batch, NOTE_FILE, warnings)
-        return self.base(folder, batch, root, manifest, raw, {}, notes, "offline", offline_metrics(raw), warnings)
+        config = mapping(raw.get("assembly_config"))
+        return self.base(folder, batch, root, manifest, raw, config, notes, "offline", offline_metrics(raw), warnings)
 
     def blade(self, folder, root, offline, warnings, planned_path):
         raw = self.load(folder, "result.json", warnings) if planned_path else offline
         manifest = dict(offline, task="double", planner_backend=first(offline.get("planner_backend"),
-                                                                       offline.get("planner"), "blade"))
+                                                                       offline.get("planner"), "blade"),
+                        offline_status=offline.get("status"))
         scenario = first(raw.get("scene"), offline.get("scene"), folder.name)
         if any(case["task"] == "double" and case["id"] == scenario for case in self.cases):
             manifest["case_id"] = scenario
@@ -327,6 +377,8 @@ class ArchiveIndex:
             sequence = data["mode_sequence"]
             data["mode_sequence"] = "".join(modes[mode] for mode in sequence) if all(mode in modes for mode in sequence) else None
         data["switches"] = number(offline.get("mode_switches"))
+        data["body_gap_m"] = number(tracking.get("min_vehicle_footprint_gap_m"))
+        data["spacing_m"] = number(tracking.get("max_pairwise_spacing_error_m"))
         if planned_path:
             completed = tracking.get("status") in ("passed", "success") or tracking.get("passed") is True
             data.update(plan_s=number(first(tracking.get("planned_duration_s"), data["plan_s"])),
@@ -350,10 +402,14 @@ class ArchiveIndex:
 
     def batches(self):
         grouped = {}
-        paper = {case["id"]: case["task"] for case in self.cases}
+        paper = {case["id"]: case for case in self.cases}
         for run in self.runs.values():
             row = run.record
-            task = paper.get(row["case_id"])
+            if row.get("paper_section"):
+                continue
+            case = paper.get(row["case_id"], {})
+            task = case.get("task")
+            suite = case.get("suite", "legacy")
             if task is None or task == "double" and row["task"] != "double":
                 continue
             explicit = bool(row["batch_id"])
@@ -361,14 +417,18 @@ class ArchiveIndex:
                 continue
             version = first(row["build_sha256"], row["commit"], row["id"])
             planner = row["planner"] if task == "multi" else task
+            if suite == "v41":
+                planner = run.config.get("planner_backend") or planner
             key = (row["root"], row["kind"], row["batch_id"], version, row["speed_profile"], planner)
+            if suite != "legacy":
+                key += (suite,)
             if row["transport_control"]:
                 key += (row["transport_control"],)
             if not explicit and row["git_dirty"] in (True, "true") and not row["build_sha256"]:
                 key += (row["id"],)
             batch_id = blake2s(repr(key).encode(), digest_size=10).hexdigest()
             batch = grouped.setdefault(batch_id, dict(id=batch_id, explicit=explicit, task=task,
-                                                      kind=row["kind"], members={}))
+                                                      kind=row["kind"], suite=suite, members={}))
             members = batch["members"]
             previous = self.runs.get(members.get(row["case_id"]))
             if previous is None or (row["started_at"] or "", row["id"]) > (

@@ -31,9 +31,17 @@ class SceneMap(Node):
         self.map.header.frame_id = "map"
         self.map.info.height, self.map.info.width = grid.shape
         self.map.info.resolution = metadata["resolution"]
+        self.map.info.origin.position.x, self.map.info.origin.position.y, _ = metadata["origin"]
         self.map.info.origin.orientation.w = 1.
         self.map.data = array("b", grid.tobytes())
         self.scene = scene
+        self.payload_face = []
+        outline = scene.get("cargo", {}).get("outline_xy_m") if scene.get("cargo") else None
+        if outline:
+            import shapely as sg
+            for triangle in sg.constrained_delaunay_triangles(sg.Polygon(outline)).geoms:
+                ring = sg.orient_polygons(triangle).exterior
+                self.payload_face.extend(Point(x=x, y=y) for x, y in list(ring.coords)[:3])
         live = self.declare_parameter("live_cargo", False).value
         now = self.get_clock().now().to_msg()
         self.map.header.stamp = self.map.info.map_load_time = now
@@ -41,8 +49,10 @@ class SceneMap(Node):
         self.get_logger().info(
             f"Published {self.map.info.width} × {self.map.info.height} cells on /map")
         if scene["task"] == "formation":
-            self.cargo_pose = tuple(scene["experiments"]["formation"]["start"])
-            self.publish_payload(self.cargo_pose, now)
+            visible = scene["cargo"].get("initially_visible", True)
+            self.cargo_pose = tuple(scene["experiments"]["formation"]["start"]) if visible else None
+            if visible:
+                self.publish_payload(self.cargo_pose, now)
             if live:
                 from gz.transport13 import Node as TransportNode
                 self.transport = TransportNode()
@@ -58,14 +68,16 @@ class SceneMap(Node):
         yaw = 2 * math.atan2(q.z, q.w)
         if odom.header.frame_id != "map" or not all(map(math.isfinite, (p.x, p.y, yaw))):
             return
-        if (math.hypot(p.x - self.cargo_pose[0], p.y - self.cargo_pose[1]) < .0001
+        if (self.cargo_pose is not None and math.hypot(p.x - self.cargo_pose[0], p.y - self.cargo_pose[1]) < .0001
                 and abs(math.remainder(yaw - self.cargo_pose[2], math.tau)) < .0001):
             return
         reference = (p.x, p.y, yaw)
         self.publish_payload(reference, odom.header.stamp)
         # Only the visual assembly moves here. Each vehicle is driven by its Twist.
         request = Pose(name=self.scene["cargo"]["id"])
-        request.position.x, request.position.y, request.position.z = p.x, p.y, self.scene["cargo"]["bottom_m"]
+        cargo = self.scene["cargo"]
+        request.position.x, request.position.y = p.x, p.y
+        request.position.z = cargo.get("visual_z_m", cargo["bottom_m"])
         request.orientation.z, request.orientation.w = q.z, q.w
         succeeded, applied = self.transport.request(
             f'/world/{self.scene["scenario"]}/set_pose/blocking', request, Pose, Boolean, 200)
@@ -87,14 +99,23 @@ class SceneMap(Node):
         box.scale.x, box.scale.y, box.scale.z = size
         box.color.r, box.color.g, box.color.b, box.color.a = .36, .56, .61, cargo["opacity"]
         outline = cargo.get("outline_xy_m")
+        markers = []
         if outline:
             box.type = Marker.LINE_STRIP
             box.pose.position.x, box.pose.position.y, yaw = reference
             box.pose.orientation.z, box.pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
             box.pose.position.z = cargo["bottom_m"] + size[2]
-            box.scale.x = .025
+            box.scale.x = .055
             box.points = [Point(x=px, y=py) for px, py in (*outline, outline[0])]
-        markers = [box]
+            face = Marker(ns="cargo_surface", type=Marker.TRIANGLE_LIST, header=box.header, pose=box.pose)
+            face.scale.x = face.scale.y = face.scale.z = 1.
+            face.color.r, face.color.g, face.color.b, face.color.a = .10, .48, .62, .36
+            face.points = self.payload_face
+            markers.append(face)
+        else:
+            # Solid payloads can cover the vehicles in RViz's top-down view.
+            box.color.a = min(cargo["opacity"], .30)
+        markers.append(box)
         for index, offset in enumerate(scene["formation_offsets_m"], 1):
             x, y, _yaw = local_pose(reference, offset)
             mount = Marker(ns="cargo_mounts", id=index, type=Marker.CYLINDER)

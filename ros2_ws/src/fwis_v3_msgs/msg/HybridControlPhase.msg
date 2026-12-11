@@ -17,5 +17,6 @@ float64 alpha
 float64 release_s
 float64 release_phase
 float64 request_s
-uint32[3] vehicle_ids
-float64[6] correction_xy
+# Task order matches FormationPlanRequest. Each ID owns two XY entries.
+uint32[<=8] vehicle_ids
+float64[<=16] correction_xy

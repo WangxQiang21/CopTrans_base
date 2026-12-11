@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <functional>
@@ -7,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <vector>
+#include "fwis_hybrid_joint/vehicle_storage.hpp"
 #include "fwis_planning_core/collision.hpp"
 
 namespace fwis_hybrid_joint {
@@ -17,8 +19,19 @@ using CargoPolygon = std::vector<fwis_planning_core::Point2d>;
 using Clock = std::chrono::steady_clock;
 enum class Mode { A, O, S };
 enum class Kind { Motion, Prepare, Hold };
-using Headings = std::array<double, 3>;
-using Gears = std::array<int, 3>;
+template<typename T> using VehicleSlots = std::array<T, max_vehicle_count>;
+using Headings = VehicleSlots<double>;
+using Gears = VehicleSlots<int>;
+template<typename T>
+VehicleSlots<T> uniform_vehicle_slots(T value) {
+  VehicleSlots<T> slots;
+  slots.fill(value);
+  return slots;
+}
+template<typename T>
+bool same_vehicle_values(const VehicleSlots<T>& a, const VehicleSlots<T>& b, std::size_t count) {
+  return std::equal(a.begin(), a.begin() + count, b.begin());
+}
 using Quintic = std::array<double, 6>; // Bernstein coefficients at degree 5
 struct Piece { Quintic x{}, y{}, yaw{}; }; // unwrapped formation-reference yaw
 // Shortest to longest normalized ramp of the symmetric cubic-velocity cruise law.
@@ -30,7 +43,7 @@ inline constexpr bool supported_cruise_ramp(double width) {
 struct Phase {
   Kind kind{Kind::Motion};
   Mode mode{Mode::A};
-  Gears gear{1,1,1};
+  Gears gear = uniform_vehicle_slots(1);
   double duration{};
   std::vector<Piece> pieces; // equal spans of normalized station
   Headings heading0{}, heading1{}; // S endpoints or O/Hold constant headings
@@ -40,7 +53,7 @@ struct Boundary {
   Pose2d reference{};
   Headings heading{};
   bool constrain_reference_yaw{true};
-  std::array<bool,3> constrain_heading{true,true,true};
+  VehicleSlots<bool> constrain_heading = uniform_vehicle_slots(true);
 };
 struct Limits {
   double radius{0.90}, speed{0.5}, acceleration{0.45}, jerk{2.0}, lateral_acceleration{2.0};
@@ -56,7 +69,7 @@ struct Limits {
 };
 struct Request {
   std::shared_ptr<const GridSnapshot> grid;
-  std::vector<Footprint> vehicles; // size 1 at offset (0,0), or 2–3 rigidly positioned mounts
+  std::vector<Footprint> vehicles; // one at (0,0), or up to max_vehicle_count rigidly positioned mounts
   std::optional<Footprint> cargo;
   Boundary start, goal;
   Limits limits;
@@ -75,7 +88,7 @@ struct Body {
 };
 struct Sample {
   Pose2d reference{};
-  std::array<Body,3> bodies{};
+  VehicleSlots<Body> bodies{};
   Mode mode{Mode::A};
   Kind kind{Kind::Motion};
 };
@@ -131,6 +144,7 @@ struct SolveOptions {
   std::vector<fwis_planning_core::Point2d> reference_seed; // soft world-frame route
   std::vector<double> reference_seed_yaw; // optional unwrapped or wrapped formation headings
   std::function<bool(const Plan&,Clock::time_point,const Cancel&)> accept_route;
+  bool single_passage{false};
 };
 Result solve(const Request&, Clock::time_point deadline, const Cancel& cancel = {},
              const SolveOptions& options = {});

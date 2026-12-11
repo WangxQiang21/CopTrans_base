@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import re
+import xml.etree.ElementTree as ET
 
 import numpy as np
 import yaml
@@ -16,15 +17,16 @@ from ranger_mini_gz.scene_geometry import (
     Obstacle, clearance, interpolate, local_pose, positive, rasterize, rectangle, transform, vector,
 )
 from ranger_mini_gz.scene_world import STYLE_COLORS, write_gui_config, write_world
+from ranger_mini_gz.scenario_catalog import FACTORY_LAYOUT, FACTORY_SCENE, TRANSPORT_MAPS, single_sites
 from ranger_mini_gz.transport_task import Cargo, TransportTask, load_transport_task, read_yaml, restore_transport_task
+from ranger_mini_gz.v41_scene import V41_SCENARIOS
 
 
-SCENARIOS = ("factory_indoor_01", "port_01", "factory_outdoor_01", "paper_yard")
-QUALIFICATION_SCENARIOS = ("v3_multibend", "v3_auxiliary")
+SCENARIOS = tuple(TRANSPORT_MAPS)
 BLADE_SCENES = ("blade_mountain_01", "blade_right_angle_01", "blade_roundabout_01")
 BLADE_HARD_SCENES = ("blade_mountain_hard", "blade_right_angle_hard", "blade_roundabout_hard")
 ALL_BLADE_SCENES = (*BLADE_SCENES, *BLADE_HARD_SCENES)
-SCENE_VARIANTS = ("auto", "default", "west_single_lane", "wide", "critical", "too_narrow", "cts_assembly", "paper_cts")
+SCENE_VARIANTS = ("auto", "default", FACTORY_LAYOUT)
 TASKS = ("single", "formation")
 WALL_THICKNESS = .15
 
@@ -45,12 +47,20 @@ class Scene:
     vehicle_ids: tuple
     offsets: tuple
     formation_id: str
-    cargo: Cargo
+    cargo: Cargo | None
     pinch_width: float | None
     initial_body_yaw_offsets: tuple = (0., 0., 0.)
     assembly_starts: tuple = ()
     blade_site: object = None
     transport_task: TransportTask | None = None
+    frozen_key: str | None = None
+    frozen_geometry_sha256: str | None = None
+    frozen_visuals: tuple = ()
+    allowed_domain: object = None
+    design_margin: float = 0.
+    frozen_work_pads: tuple = ()
+    source_map: Path | None = None
+    map_origin: tuple = (0., 0., 0.)
 
     def spawn_poses(self, task):
         start = self.experiments[task]["start"]
@@ -95,6 +105,12 @@ def load_scene(name, variant=None, resolution=None, paths=None, *, transport=Non
         if name == transport.map_name:
             variant = variant or transport.map_variant
             resolution = resolution if resolution is not None else transport.map_resolution
+    if name in V41_SCENARIOS:
+        from ranger_mini_gz.v41_scene import load
+        return load(name, variant, resolution, paths, transport)
+    if path := single_sites(sim / "scenarios").get(name):
+        from ranger_mini_gz.single_scene import load
+        return load(path, paths, variant, resolution, transport)
     if not name or not re.fullmatch(r"[A-Za-z0-9_-]+", name) or not (sim / "scenarios" / f"{name}.yaml").is_file():
         raise ValueError(f"unknown scene {name!r}")
     raw = read_yaml(sim / "scenarios" / f"{name}.yaml")
@@ -117,6 +133,8 @@ def load_scene(name, variant=None, resolution=None, paths=None, *, transport=Non
 
     if variant in (None, "auto"):
         variant = raw.get("default_variant", "default")
+    if name == FACTORY_SCENE and variant != FACTORY_LAYOUT:
+        raise ValueError(f"{name}: only {FACTORY_LAYOUT} is available")
     obstacle_rows = raw["obstacles"]
     pinch = raw.get("pinch")
     variant_rows = raw.get("obstacle_variants", {})
@@ -233,8 +251,11 @@ def clearance_summary(scene, task, references):
     results = {}
     for reference, vehicles in references:
         for name, polygon in model_footprints(scene, task, reference, vehicles):
-            if scene.blade_site is None:
-                distance, obstacle = clearance(polygon, scene.obstacles, scene.size)
+            if scene.frozen_key:
+                from ranger_mini_gz.v41_scene import environment_clearance
+                distance, obstacle = environment_clearance(scene, polygon)
+            elif scene.blade_site is None:
+                distance, obstacle = clearance(polygon, scene.obstacles, scene.size, scene.map_origin[:2])
             else:
                 from shapely import Polygon
                 body = Polygon(polygon)
@@ -265,11 +286,13 @@ def scene_audit(scene):
         if "geometric_reference" in scene.blade_site.config:
             report["street_witness"] = street_witness(scene)
         return report
-    for task in TASKS:
+    for task in scene.experiments:
         report[task] = {
             key: clearance_summary(scene, task, [(scene.experiments[task][key], None)])
             for key in ("start", "goal")
         }
+    if scene.frozen_key or scene.source_map is not None:
+        return report
     experiment = scene.experiments["formation"]
     route = (experiment["start"], *experiment["waypoints"], experiment["goal"])
     report["reference_route"] = {
@@ -286,19 +309,33 @@ def scene_audit(scene):
     return report
 
 
-def write_map(scene, directory, stem, resolution):
-    grid = (scene.blade_site.occupied(scene.size, resolution) if scene.blade_site is not None
-            else rasterize(scene.obstacles, scene.size, resolution))
+def write_map(scene, directory, stem, resolution, *, physical=False):
+    if scene.source_map is not None:
+        _, source_cells = read_map(scene.source_map)
+        grid = source_cells != 0
+    elif scene.frozen_key and not physical:
+        from ranger_mini_gz.v41_scene import planning_grid
+        grid = planning_grid(scene, resolution)
+    else:
+        grid = (scene.blade_site.occupied(scene.size, resolution) if scene.blade_site is not None
+                else rasterize(scene.obstacles, scene.size, resolution))
+        if scene.allowed_domain is not None:
+            from ranger_mini_gz.v41_scene import occupy_domain
+            occupy_domain(grid, scene.allowed_domain, resolution)
     height, width = grid.shape
     image = np.where(np.flipud(grid), 0, 254).astype(np.uint8)
     pgm = f"P5\n{width} {height}\n255\n".encode() + image.tobytes()
     (directory / f"{stem}.pgm").write_bytes(pgm)
     (directory / f"{stem}.yaml").write_text(yaml.safe_dump({
         "image": f"{stem}.pgm", "mode": "trinary", "resolution": resolution,
-        "origin": [0.0, 0.0, 0.0], "negate": 0, "occupied_thresh": .65, "free_thresh": .196,
+        "origin": list(scene.map_origin), "negate": 0, "occupied_thresh": .65, "free_thresh": .196,
     }, sort_keys=False))
-    return {"resolution": resolution, "width": width, "height": height,
-            "occupied_cells": int(grid.sum()), "raster_tolerance_m": math.sqrt(2) * resolution}
+    metadata = {"resolution": resolution, "width": width, "height": height,
+                "occupied_cells": int(grid.sum()), "raster_tolerance_m": math.sqrt(2) * resolution}
+    if scene.frozen_key:
+        metadata.update(environment_margin_m=0. if physical else scene.design_margin,
+                        occupancy_source="frozen_physical" if physical else "frozen_buffered_once")
+    return metadata
 
 
 def read_map(yaml_path):
@@ -313,11 +350,11 @@ def read_map(yaml_path):
 
 
 def generate_scene(scene, directory, task, gui_template, *, audit=True, spawn_poses=None, placement="start",
-                   blade_plant=None, blade_body_yaws=None, blade_real_time_factor=1.):
+                   blade_plant=None, blade_body_yaws=None, blade_real_time_factor=1., show_payload=True):
     if task not in scene.experiments:
         raise ValueError(f"unsupported task {task!r}")
-    if task != "blade_pair" and placement != "start":
-        raise ValueError("static placement is only available for blade scenes")
+    if task != "blade_pair" and not scene.frozen_key and placement != "start":
+        raise ValueError("static placement is only available for blade or frozen scenes")
     if placement not in scene.experiments[task]:
         raise ValueError(f"placement {placement!r} is not available for {scene.name}")
     if blade_plant is not None:
@@ -325,30 +362,59 @@ def generate_scene(scene, directory, task, gui_template, *, audit=True, spawn_po
             raise ValueError("blade simulation requires a blade scene, plant configuration and positive real-time factor")
     directory.mkdir(parents=True, exist_ok=True)
     maps = {"map": write_map(scene, directory, "map", scene.resolution)}
+    if scene.frozen_key:
+        maps["map_physical"] = write_map(scene, directory, "map_physical", scene.resolution, physical=True)
     if scene.comparison_resolution is not None and scene.comparison_resolution != scene.resolution:
         maps["map_0025"] = write_map(scene, directory, "map_0025", scene.comparison_resolution)
     payload_pose = scene.experiments[task][placement]
-    world_checks = write_world(scene, directory / "world.sdf", task, placement=payload_pose,
+    world_path = directory / "world.sdf"
+    world_checks = write_world(scene, world_path, task, placement=payload_pose,
                                blade_plant=blade_plant, blade_body_yaws=blade_body_yaws,
-                               blade_real_time_factor=blade_real_time_factor)
+                               blade_real_time_factor=blade_real_time_factor, show_payload=show_payload)
     if task == "formation":
-        write_world(scene, directory / "world_single.sdf", "single")
+        single_path = directory / "world_single.sdf"
+        if scene.blade_site is None:
+            write_world(scene, single_path, "single")
+        else:
+            # Both worlds share the same road meshes. Only the payload differs.
+            root = ET.parse(world_path)
+            world = root.find("world")
+            cargo = next(model for model in world.findall("model") if model.get("name") == scene.cargo.name)
+            world.remove(cargo)
+            root.write(single_path, encoding="utf-8", xml_declaration=True)
     if task != "blade_pair":
         write_gui_config(scene, gui_template, directory / "gui.config")
     spawns = scene.spawn_poses(task) if spawn_poses is None else spawn_poses
     metadata = {"scenario": scene.name, "variant": scene.variant, "task": task, "frame": "map",
-                "size_m": list(scene.size), "map_origin": [0., 0., 0.], "maps": maps,
+                "size_m": list(scene.size), "map_origin": list(scene.map_origin), "maps": maps,
                 "pinch_width_m": None if scene.pinch_width is None else round(scene.pinch_width, 6),
                 "spawn_poses": {f"robot{i}": list(pose) for i, pose in spawns.items()},
                 "experiments": scene.experiments, "formation_offsets_m": scene.offsets,
-                "cargo": {"id": scene.cargo.name, "size_m": scene.cargo.size, "offset_m": scene.cargo.offset,
-                          "bottom_m": scene.cargo.bottom, "opacity": scene.cargo.opacity,
-                          "mount_height_m": scene.cargo.mount_height,
-                          "mount_diameter_m": scene.cargo.mount_diameter},
                 "environment_obstacles": [obstacle.name for obstacle in scene.obstacles if obstacle.map_obstacle]}
+    if scene.cargo is not None:
+        metadata["cargo"] = {"id": scene.cargo.name, "size_m": scene.cargo.size, "offset_m": scene.cargo.offset,
+                             "bottom_m": scene.cargo.bottom, "opacity": scene.cargo.opacity,
+                             "mount_height_m": scene.cargo.mount_height, "mount_diameter_m": scene.cargo.mount_diameter}
     if scene.assembly_starts:
         metadata["assembly_starts"] = {f"robot{i}": list(pose) for i, pose in zip(
             scene.vehicle_ids, scene.assembly_starts, strict=True)}
+    if scene.frozen_key:
+        from ranger_mini_gz.v41_scene import camera_views
+        cameras = camera_views(scene)
+        for view, camera in cameras.items():
+            if view != "overview":
+                write_gui_config(scene, gui_template, directory / f"gui_{view}.config", **camera)
+        metadata.update(frozen_geometry_sha256=scene.frozen_geometry_sha256, environment_geometry=world_checks,
+                        obstacle_semantics=dict(zip((o.name for o in scene.obstacles), scene.frozen_visuals, strict=True)),
+                        cameras=cameras)
+        metadata["cargo"].update(visual_z_m=0., initially_visible=show_payload and task == "formation")
+    if scene.blade_site is not None:
+        metadata["environment_geometry"] = world_checks
+        metadata["environment_obstacles"] = [*world_checks]
+        if scene.blade_site.island is not None:
+            metadata["environment_obstacles"].append("central_island")
+        if task == "formation":
+            metadata["cargo"]["initially_visible"] = show_payload
     if task == "blade_pair":
         from ranger_mini_gz.blade_world import camera_views
         cameras = camera_views(scene, placement)
@@ -358,13 +424,9 @@ def generate_scene(scene, directory, task, gui_template, *, audit=True, spawn_po
         headings = [payload_pose[2]]*2 if blade_body_yaws is None else blade_body_yaws
         metadata.update(placement=placement, payload_pose=list(payload_pose), static_placement=blade_plant is None,
                         cameras=cameras,
-                        environment_geometry=world_checks,
                         spawn_poses={f"robot{i}": [*local_pose(payload_pose, o)[:2], float(yaw)]
                                      for i, o, yaw in zip(scene.vehicle_ids, scene.offsets, headings, strict=True)})
-        metadata["environment_obstacles"] = [*world_checks]
-        if scene.blade_site.island is not None:
-            metadata["environment_obstacles"].append("central_island")
-    if scene.cargo.outline:
+    if scene.cargo is not None and scene.cargo.outline:
         metadata["cargo"]["outline_xy_m"] = list(map(list, scene.cargo.outline))
     if audit:
         metadata["clearance"] = scene_audit(scene)
@@ -373,23 +435,30 @@ def generate_scene(scene, directory, task, gui_template, *, audit=True, spawn_po
     files = [item for name in files for item in ((name + ".pgm", name + ".yaml") if name in maps else (name,))]
     if task == "formation":
         files.append("world_single.sdf")
-    if task == "blade_pair":
-        files += ["gui_top.config", "gui_detail.config", "gui_supports.config",
-                  *(p.relative_to(directory).as_posix() for p in sorted((directory / "assets").iterdir()) if p.is_file())]
+    if scene.blade_site is not None:
+        if task == "blade_pair":
+            files += ["gui_top.config", "gui_detail.config", "gui_supports.config"]
+        files += [p.relative_to(directory).as_posix() for p in sorted((directory / "assets").iterdir()) if p.is_file()]
+    elif scene.frozen_key:
+        files += [*(f"gui_{view}.config" for view in cameras if view != "overview"),
+                  *(p.relative_to(directory).as_posix() for p in sorted((directory / "assets").rglob("*")) if p.is_file())]
     manifest = {name: hashlib.sha256((directory / name).read_bytes()).hexdigest() for name in files}
     (directory / "manifest.yaml").write_text(yaml.safe_dump({"schema": 1, "sha256": manifest}, sort_keys=False))
     return metadata
 
 
 def main():
+    from ranger_mini_gz.v41_scene import F_V51
+
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("scenario", choices=(*SCENARIOS, *ALL_BLADE_SCENES))
+    parser.add_argument("scenario")
     parser.add_argument("output", type=Path)
     parser.add_argument("--variant", choices=SCENE_VARIANTS, default="auto")
     parser.add_argument("--resolution", type=float)
     parser.add_argument("--task", choices=(*TASKS, "blade_pair"))
     parser.add_argument("--placement", choices=("start", "goal", "key_pose", "second_bend"), default="start")
-    parser.add_argument("--view", choices=("overview", "top", "detail", "supports"), default="overview")
+    trunk_views = ("street", "roundabout", "hairpin", "terminal")
+    parser.add_argument("--view", choices=("overview", "top", "detail", "supports", *trunk_views), default="overview")
     parser.add_argument("--scene-package-dir", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--gazebo", dest="gazebo", action="store_true")
     parser.add_argument("--generate-only", dest="gazebo", action="store_false")
@@ -398,14 +467,18 @@ def main():
     paths = installed_paths()
     if args.scene_package_dir is not None:
         paths = (args.scene_package_dir, *paths[1:])
+    if args.scenario not in (*SCENARIOS, *single_sites(paths[0] / "scenarios")):
+        parser.error(f"unavailable scenario {args.scenario!r}")
     scene = load_scene(args.scenario, args.variant, args.resolution, paths)
-    task = args.task or ("blade_pair" if scene.blade_site is not None else "formation")
+    task = args.task or ("single" if scene.source_map is not None else "formation")
     if task not in scene.experiments:
         parser.error(f"task {task!r} is not available for {args.scenario}")
     if args.placement not in scene.experiments[task]:
         parser.error(f"placement {args.placement!r} is not available for {args.scenario}")
-    if args.view != "overview" and task != "blade_pair":
-        parser.error("the selected view requires a blade scene")
+    if args.view != "overview" and task != "blade_pair" and not scene.frozen_key:
+        parser.error("the selected view requires a blade or frozen scene")
+    if args.view in trunk_views and scene.name != F_V51:
+        parser.error("the selected view requires the F V5.1 trunk scene")
     metadata = generate_scene(scene, args.output, task, paths[0] / "config" / "ranger.gui.config",
                               placement=args.placement)
     print(json.dumps({"scenario": metadata["scenario"], "variant": metadata["variant"],

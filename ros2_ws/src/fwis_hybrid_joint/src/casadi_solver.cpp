@@ -308,6 +308,8 @@ private:
 };
 void Problem::run(){
   const auto build_start=std::chrono::steady_clock::now();
+  if (p.bodies < 1 || p.bodies > static_cast<int>(hj_max_vehicles))
+    throw std::invalid_argument("invalid number of NLP vehicle mounts");
   const bool multi=p.bodies>1;
   const double t0=p.radius/p.speed;
   // Fixed-mode NLP uses differentiable collocation surrogates and spatial
@@ -315,8 +317,9 @@ void Problem::run(){
   // candidate on the physical model independently of these local graph nodes.
   const double smooth_scale=.1*t0;
   SX x=parameter(p.start[0]),y=parameter(p.start[1]),yaw=parameter(p.start[2]),tau_sum=0;
-  std::array<SX,3> h{SX(p.start[3]),SX(p.start[4]),SX(p.start[5])};
-  std::array<std::array<SX,4>,3> prior{};
+  std::vector<SX> h(p.bodies);
+  for (int v=0; v<p.bodies; ++v) h[v]=SX(p.start[3+v]);
+  std::vector<std::array<SX,4>> prior(p.bodies);
   for(auto& row:prior)row.fill(SX(0));
   int last_xy=-1,last_a=-1;
   for(int k=0;k<p.count;++k) {
@@ -345,7 +348,7 @@ void Problem::run(){
     const SX tau=time_scale*variable(ph.tau/time_scale,std::max(.04,p.min_motion_duration)/time_scale,p.duration_cap/time_scale);
     tau_sum+=tau;
     outputs.push_back(tau);
-    std::array<SX,3> h0=h;
+    const auto h0=h;
     auto entry=prior,exit=prior;
     SX endx=x,endy=y,endpsi=yaw;
     if(ph.mode<2) {
@@ -657,8 +660,8 @@ void Problem::run(){
   std::size_t o=0;
   for(int k=0;k<p.count;++k){
     auto& ph=p.phase[k];ph.tau=coefficients[o++];
-    for(auto& h:ph.h0) h=coefficients[o++];
-    for(auto& h:ph.h1) h=coefficients[o++];
+    for (int v=0; v<p.bodies; ++v) ph.h0[v]=coefficients[o++];
+    for (int v=0; v<p.bodies; ++v) ph.h1[v]=coefficients[o++];
     for(int j=0;j<ph.spans;++j)for(auto& axis:ph.coefficient[j])for(double& c:axis)c=coefficients[o++];
     if (!converged) restore_joins(ph);
   }

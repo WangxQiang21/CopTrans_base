@@ -1,7 +1,10 @@
 import gzip
 import json
+from math import pi
 
-from archive import ArchiveIndex, NOTE_FILE, within
+import pytest
+
+from archive import ArchiveIndex, NOTE_FILE, PROJECT, within
 from replay import map_payload, recorded_completion_clock, run_detail
 
 
@@ -34,7 +37,10 @@ def test_index_defers_payload_and_distinguishes_offline(tmp_path):
     (case / "transport.json.gz").write_bytes(b"not gzip")
     index = ArchiveIndex([tmp_path, batch])
     index.scan()
-    assert sum(case["task"] == "multi" for case in index.cases) == 12
+    assert sum(case["task"] == "multi" and case.get("suite", "legacy") == "legacy"
+               for case in index.cases) == 12
+    assert sum(case["task"] == "multi" and case.get("suite") == "v41"
+               for case in index.cases) == 12
     assert [case["id"] for case in index.cases if case["task"] == "double"] == [
         "blade_mountain_hard", "blade_right_angle_hard", "blade_roundabout_hard",
     ]
@@ -137,10 +143,88 @@ def test_closed_loop_simulation_clock_and_missing_values(tmp_path):
     assert detail["status"] == "failed"
     assert detail["release_s"] == 10.
     assert detail["metrics"]["execution_s"] == 5.
+    assert detail["evaluation"]["transport"]["execution_s"] is None
     assert detail["metrics"]["spacing_m"] is None
     assert detail["actual_count"] == 5
     assert detail["gaps"] == [(10.2,13.8)]
     assert detail["actual_frames"][1]["modes"] == {"1":"O"}
+
+
+def test_assembly_evaluation_survives_later_transport_failure(tmp_path):
+    run = tmp_path / "20261204_013000_test"
+    write(run / "experiment.json", {"test_type": "closed_loop", "request_submitted": True})
+    write(run / "resolved_config.yaml", {"mode": "sim", "task": "multi", "cts_case": "INDOOR_E_S2"})
+    write(run / "result.yaml", {
+        "status": "failed", "plan_received": False, "assembly_status": "passed", "docked": 3,
+        "assembly_elapsed_s": 1.5, "assembly_duration_s": 5.1,
+        "assembly_vehicle_timing_s": {str(car): {"docked_s": 2.2*car} for car in (1, 2, 3)},
+        "assembly_min_measured_pair_gap_m": .12,
+    })
+    phases = [dict(kind=kind, mode=mode, duration=duration) for kind, mode, duration in
+              [("motion", "A", 1.), ("hold", "A", 1.), ("prepare", "S", .6), ("motion", "S", 1.)]]
+    write(run / "trajectories/assembly_1.json", {"status": "passed", "tracks": {
+        str(car): {"length_m": car*.5, "plan": phases, "delay_s": car*.5, "duration_s": 3.6}
+        for car in (1, 2, 3)
+    }})
+    index = ArchiveIndex([tmp_path])
+    index.scan()
+    data = run_detail(next(iter(index.runs.values())), full=False)["evaluation"]
+    assembly, transport = data["assembly"], data["transport"]
+    assert [assembly[key] for key in ("plan_status", "execution_status", "planner_s", "plan_s")] == [
+        "passed", "passed", 1.5, 5.1,
+    ]
+    assert assembly["execution_s"] == pytest.approx(6.6)
+    assert assembly["path_m"] == 3. and assembly["switches"] == 3
+    assert assembly["body_gap_m"] == .12 and assembly["body_gap_basis"] == "SAT 下界"
+    assert assembly["vehicles"]["2"]["plan_s"] == 4.6
+    assert transport["plan_status"] == "failed"
+    assert transport["execution_status"] is None
+
+
+def test_transport_length_follows_offset_cargo_center(tmp_path):
+    batch = tmp_path / "native"
+    write(batch / "summary.json", {"transport_only": True, "results": [
+        dict(case="INDOOR_E_S2", status="passed", transport_s=.72, transport_duration_s=5.),
+    ]})
+    write(batch / "INDOOR_E_S2/transport.json", {
+        "request": {"vehicles": [[0., 0., .7, .5]], "cargo": [2., 0., 3., 4.]},
+        "result": {"plan": [{
+            "mode": "A", "kind": "motion", "duration": 5., "gear": [1], "heading0": [0.], "heading1": [pi/2],
+            "pieces": [[[0.]*6, [0.]*6, [pi*i/10 for i in range(6)]]],
+        }]},
+    })
+    index = ArchiveIndex([tmp_path])
+    index.scan()
+    data = run_detail(next(iter(index.runs.values())), full=False)["evaluation"]
+    assert data["transport"]["path_m"] == pytest.approx(pi)
+    assert data["transport"]["switches"] == 0
+    assert data["transport"]["prepare_s"] == 0.
+    assert data["transport"]["execution_s"] is None
+    assert data["transport"]["body_gap_m"] is None
+    assert data["assembly"]["plan_status"] is None
+
+
+def test_legacy_blade_uses_measured_poses_and_unpadded_footprints(tmp_path, monkeypatch):
+    np = pytest.importorskip("numpy")
+    sg = pytest.importorskip("shapely")
+    if not hasattr(sg, "polygons"):
+        pytest.skip("requires the Gazebo blade geometry dependency")
+    monkeypatch.syspath_prepend(str(PROJECT / "ros2_ws/src/ranger_mini_gz"))
+    case = tmp_path / "paired" / "blade_roundabout_hard"
+    trial = case / "gazebo_test"
+    write(case / "offline.json", {"scene": case.name, "status": "passed",
+                                  "shared_core_used": True, "limits": {"clearance": .1}})
+    write(case / "native_model.json", {"request": {"vehicles": [[-2,0,1.2,.8],[2,0,1.2,.8]]}})
+    write(trial / "result.json", {"passed": True, "tracking": {"status": "passed", "transport_duration_s": 6.}})
+    np.savez_compressed(trial / "tracking.npz", vehicles=[[[0,0,0],[4,0,0]], [[0,0,0],[5,0,0]]])
+    index = ArchiveIndex([tmp_path])
+    index.scan()
+    run = next(run for run in index.runs.values() if run.folder == trial)
+    data = run_detail(run, full=False)["evaluation"]
+    assert not data["assembly"]["applicable"]
+    assert data["transport"]["execution_s"] == 6.
+    assert data["transport"]["body_gap_m"] == pytest.approx(3.)
+    assert data["transport"]["spacing_m"] == pytest.approx(1.)
 
 
 def test_map_origin_and_directory_confinement(tmp_path):
@@ -161,3 +245,34 @@ def test_map_origin_and_directory_confinement(tmp_path):
     assert info["origin"] == [-2.,3.,.2]
     assert (info["width"],info["height"]) == (2,2)
     assert image.startswith(b"\x89PNG\r\n\x1a\n")
+
+
+def test_single_distance_shares_keep_reverse_and_stationary_turns_separate():
+    from server import single_plan_summary
+
+    def phase(mode, gear, x0, x1, y0, y1):
+        return dict(kind="motion", mode=mode, gear=[gear], heading0=[0.], duration=1.,
+                    pieces=[[[x0 + i*(x1-x0)/5 for i in range(6)],
+                             [y0 + i*(y1-y0)/5 for i in range(6)], [0.]*6]])
+
+    model = {"ids": ["1"], "phases": [phase("A", 1, 0, 3, 0, 0), phase("A", -1, 3, 2, 0, 0),
+                                      phase("S", 1, 2, 2, 0, 0), phase("O", 1, 2, 2, 0, 2)]}
+    stats = single_plan_summary(model)
+    assert stats["path_m"] == pytest.approx(6)
+    assert stats["forward_ackermann_m"] == pytest.approx(3)
+    assert stats["forward_share_pct"] == pytest.approx(50)
+    assert stats["reverse_ackermann_m"] == pytest.approx(1)
+    assert stats["oblique_m"] == pytest.approx(2)
+    assert stats["switches"] == 2
+    assert stats["same_gear_a_stops"] == 0
+    assert stats["longitudinal_reverse_m"] == pytest.approx(1)
+    first = phase("A", 1, 0, 1, 0, 0)
+    second = phase("A", 1, 1, 2, 0, 0)
+    prep = dict(phase("A", 1, 1, 1, 0, 0), kind="prepare", duration=1.3)
+    stats = single_plan_summary({"ids": ["1"], "phases": [first, prep, second]})
+    assert stats["same_gear_a_stops"] == 1
+    assert stats["same_gear_a_prepare_s"] == pytest.approx(1.3)
+    assert stats["switches"] == 0
+    stats = single_plan_summary({"ids": ["1"], "phases": [phase("O", -1, 1, 0, 0, .2)]})
+    assert stats["reverse_ackermann_m"] == 0
+    assert stats["longitudinal_reverse_m"] == pytest.approx(1)
