@@ -980,6 +980,91 @@ function noteForm(data) {
     data.kind==="offline" && data.task==="multi" ? small("此备注随同一离线批次一起保存。") : null,form],"panel details-panel");
 }
 
+async function pairedReplay(version, groups, current, url, aliases, num, modes) {
+  const back = element("a","返回结果表","button");
+  back.href = url();
+  const nav = element("div", [...groups.keys()].map(id=>{
+    const link=element("a",id,"button");
+    link.href=url(id);
+    if(id===current)link.setAttribute("aria-current","page");
+    return link;
+  }),"fields");
+  const grid=element("div",null,"pair-grid");
+  const sync=element("div","加载回放…","panel panel-pad pair-sync");
+  view.replaceChildren(heading(current+" · 双算法对比","按各自出发时刻对齐，先到达的一侧停在终点。",back),nav,sync,grid);
+  window.scrollTo(0,0);
+  let frame=0,last=0;
+  const dispose=[];
+  const play=button("同步播放",()=>frame ? pause() : start(),"primary");
+  function pause(){
+    cancelAnimationFrame(frame);
+    frame=last=0;
+    play.textContent="同步播放";
+  }
+  replayCleanup=()=>{pause();dispose.forEach(stop=>stop());};
+  const entries=groups.get(current);
+  const players=await Promise.all(entries.map(async ({row:r,run})=>{
+    const plot=element("div"), state=element("div");
+    const details=element("details",[element("summary","车辆状态与跟踪误差"),state]);
+    const title=element("div",[element("h2",aliases[r.variant]||r.variant),
+      run ? detailsLink(run,"单独查看",url(current).split("?")[1]) : null],"panel-heading");
+    const card=element("section",[title,element("div",[
+      ["规划 s",num(r.planning_s)],["计划 s",num(r.planned_s)],["实测 s",num(r.actual_s)],
+      ["路径 m",num(r.path_m)],["停车",num(r.stop_events,0)],["换向",num(r.gear_changes,0)],
+      ["换模",num(r.switches,0)],["调轮 s",num(r.prepare_s)]
+    ].map(([k,v])=>element("div",[small(k),element("strong",v)])),"pair-stats"),
+    element("p",modes(r),"muted"),plot,details],"panel pair-card");
+    grid.append(card);
+    if(!run){plot.append(empty(r.reason||"暂无回放"));return;}
+    try {
+      const data=await get("/api/run/"+run.id);
+      if(version!==routeVersion)return;
+      if(!data.plan_model && !data.plan_frames?.length && !data.actual_frames?.length){
+        plot.append(empty(r.reason||"没有可播放的轨迹"));return;
+      }
+      dispose.push(mountReplay(plot,state,data,4));
+      const slider=plot.querySelector('input[type="range"]');
+      const origin=+slider.value;
+      const end=Math.min(+slider.max-origin,Number.isFinite(r.actual_s)?r.actual_s:Infinity);
+      if(end<=0)return;
+      return {slider,origin,end};
+    }catch(e){plot.append(empty(e.message));}
+  }));
+  if(version!==routeVersion)return;
+  if(players.length!==2 || !players.every(Boolean)){
+    sync.textContent="缺少成对轨迹，可单独查看已有记录。";
+    return;
+  }
+  const time=element("input"), elapsed=element("output");
+  time.type="range";time.step=".001";time.min=0;time.max=Math.max(...players.map(p=>p.end));
+  time.setAttribute("aria-label","同步回放进度");
+  const rate=select([.5,1,2,4,8].map(x=>[x,x+"×"]),4);
+  rate.setAttribute("aria-label","同步播放速度");
+  function seek(t){
+    time.value=t;
+    elapsed.textContent=num(+time.value)+" / "+num(+time.max)+" s";
+    for(const {slider,origin,end} of players){
+      slider.value=origin+Math.min(end,+time.value);
+      slider.dispatchEvent(new Event("input"));
+    }
+  }
+  function tick(now){
+    if(last)seek(+time.value+(now-last)*rate.value/1000);
+    last=now;
+    if(+time.value>=+time.max-.0005)pause();
+    else frame=requestAnimationFrame(tick);
+  }
+  function start(){
+    if(+time.value>=+time.max-.0005)seek(0);
+    play.textContent="暂停同步";
+    frame=requestAnimationFrame(tick);
+  }
+  time.oninput=()=>{pause();seek(+time.value);};
+  sync.replaceChildren(play,button("回到起点",()=>{pause();seek(0);}),rate,time,elapsed);
+  grid.classList.add("paired");
+  seek(0);
+}
+
 async function thesisView(version, params) {
   const sections = {single:"3.3.2　单车通行", assembly:"3.4.3　多车集结", planning:"3.6　协同运输规划", control:"第 4 章　协同控制"};
   const special = {"control-b":"基础跟踪","control-g":"同步换模","control-d":"构型与响应差异"};
@@ -1045,6 +1130,15 @@ async function thesisView(version, params) {
       /^A{2,}$/.test(row.mode_sequence) ? "全程 A（"+row.mode_sequence.length+" 段）" :
       /^[AOS]+$/.test(row.mode_sequence) ? [...row.mode_sequence].join(" → ") : row.mode_sequence || "未测";
     const reverse = (t,m) => element("div",[num(t),Number.isFinite(m)?small(num(m)+" m"):null]);
+    const paired=data.single_upgrade && section==="single";
+    const groups=new Map();
+    const pairUrl=id=>{
+      const q=new URLSearchParams(params);
+      q.set("batch",data.batch);
+      q.set("section","single");
+      if(id)q.set("pair",id);else q.delete("pair");
+      return "#paper?"+q;
+    };
     const shown = displayed.map(r=>{
       const run = index.runs.find(item=>r.archive ? item.experiment_id===r.archive :
         item.paper_batch===data.batch && item.paper_section===section && item.case_id===r.case && item.paper_variant===r.variant);
@@ -1089,7 +1183,10 @@ async function thesisView(version, params) {
       if (section==="control-d") result.push(num(r.recovery_s,2),num(r.correction_peak_mps,4));
       const reason=r.reason==="HYBRID_ASTAR_OPEN_EMPTY"?"待扩展节点耗尽":r.reason||"";
       if (r.status!=="passed" && reason) result[2]=element("div",[result[2],small(reason)]);
-      if (run) result[0]=element("div",[r.case,detailsLink(run,r.status==="passed"?"回放":"记录",
+      if(paired){
+        if(!groups.has(r.case))groups.set(r.case,[]);
+        groups.get(r.case).push({row:r,run});
+      }else if (run) result[0]=element("div",[r.case,detailsLink(run,r.status==="passed"?"回放":"记录",
         section==="single"?params.toString():null)],"case-replay");
       return result;
     });
@@ -1289,7 +1386,27 @@ async function thesisView(version, params) {
         table(["用例","调度","结果","计划放行 (s)","首次运动 (s)","首次平移 (s)","实际挂接 (s)","回放"],fieldRows));
     }
     if(comparisons[section]?.length)panel.append(element("h3","逐用例结果与回放"));
-    panel.append(table(headers,shown,"paper-results"));
+    const current=params.get("pair");
+    if(paired && groups.has(current)){
+      await pairedReplay(version,groups,current,pairUrl,aliases,num,modes);
+      return;
+    }
+    const results=table(headers,shown,"paper-results");
+    if(paired){
+      results.classList.add("paired-results");
+      const trs=results.querySelectorAll("tbody tr");
+      let i=0;
+      for(const [id,items] of groups){
+        const cell=trs[i].cells[0];
+        const link=element("a",[id,element("span","对比回放")],"pair-link");
+        link.href=pairUrl(id);
+        cell.replaceChildren(link);
+        cell.rowSpan=items.length;
+        for(let j=1;j<items.length;j++)trs[i+j].cells[0].remove();
+        i+=items.length;
+      }
+    }
+    panel.append(results);
     view.replaceChildren(title,element("div",[choose,...tabs],"fields"),summary,panel);
   } catch(error) {if(version===routeVersion)view.replaceChildren(empty(error.message));}
 }
