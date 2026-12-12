@@ -258,3 +258,19 @@ td .delta-regressed { color: #982b26; font-weight: 650; }
   .chart-line { grid-template-columns: minmax(0,1fr) 62px; }
   .chart-row { grid-template-columns: 98px minmax(0,1fr); }
 }
+
+/* The case and its replay stay together when the metrics overflow. */
+.workspace.paper-wide { max-width: none; padding-inline: clamp(10px, 1.2vw, 24px); }
+.paper-wide :is(th,td) { padding-inline: clamp(6px, .55vw, 12px); }
+.paper-results :is(th,td):first-child {
+  position: sticky; left: 0; z-index: 1; white-space: nowrap;
+  box-shadow: 1px 0 var(--line);
+}
+.paper-results td:first-child { background: white; }
+.paper-results tr:hover td:first-child { background: #f4f9f9; }
+.paper-results td:nth-child(2) { min-width: 8em; }
+.paper-results td:nth-child(3) { overflow-wrap: anywhere; }
+.case-replay a { display: block; width: fit-content; margin-top: 4px; padding: 3px 10px;
+  background: #e3f3ee; color: #095c4d; font-weight: 650; border-radius: 5px; }
+.case-replay a:hover { background: #c9e9de; }
+.paper-replays td { white-space: nowrap; }

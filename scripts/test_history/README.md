@@ -14,7 +14,7 @@ bash test --history
 
 3.4.3 页下方列出与本批次构建、地图和集结输入匹配的现场联调，并保留原现场回放入口。计划放行、首次运动、首次平移和实际挂接均以同一个集结起始时刻为零点。首次平移取里程计线速度达到 0.05 m/s 的时刻。点「本次实测」可查看逐车计时和轨迹。
 
-用 `bash test --paper list` 核对正式实验清单。用 `bash test --paper all --output reports/runs/thesis_my_trial` 运行完整批次，同一目录支持续测。规划耗时按计算机墙钟计，计划时间取认证轨迹时长，实际时间取仿真时钟。单车闭环和控制闭环逐条启动 Gazebo 和 RViz。地图 11 的两条手选路线可单独用 `bash test --case V41_C_FIELD_1` 和 `bash test --case V41_C_FIELD_2` 运行集结、挂接和运输。
+用 `bash test --paper list` 核对正式实验清单。用 `bash test --paper all --output reports/runs/thesis_my_trial` 运行完整批次，同一冻结构建支持续测。规划耗时按计算机墙钟计，计划时间取认证轨迹时长，实际时间取仿真时钟。论文闭环逐条启动 Gazebo 服务进程。工作台展示各工况的通过次数及通过运行的中位数。常规联调使用 Gazebo 和 RViz。地图 11 的两条手选路线可单独用 `bash test --case V41_C_FIELD_1` 和 `bash test --case V41_C_FIELD_2` 运行集结、挂接和运输。
 
 各章节的「回放」可打开对应的轨迹。集结回放在同一时间轴上展示每辆车的出发延迟、行驶及到位，运输规划回放展示整组车与货物，闭环回放另有实测轨迹。「历史论文批次」保留早期的三车 CTS 和双车收窄版归档。在「版本对比」选择车辆类型、离线规划或 Gazebo + RViz 闭环，再选基线和对比批次。集结和运输评价表均可展开「改善、回退与缺失统计」。
 

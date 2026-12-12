@@ -18,7 +18,7 @@ from fwis_bringup.experiment_log import read_config
 from ranger_mini_gz.model_launch import body_bridges, model_actions
 from ranger_mini_gz.rviz_layout import rviz_config
 from ranger_mini_gz.scene_generator import (
-    SCENARIOS, TASKS, generate_scene, installed_paths,
+    SCENARIOS, TASKS, experiment_spawns, generate_scene, installed_paths,
     load_experiment_scene, load_scene,
 )
 
@@ -36,6 +36,7 @@ def setup(context):
     show_corridor = interactive = assembly = workbench = False
     show_cargo_trace = True
     experiment_id = ""
+    config = {}
     if args["experiment_file"]:
         experiment_path = Path(args["experiment_file"])
         config = read_config(experiment_path)
@@ -68,7 +69,7 @@ def setup(context):
             on_shutdown=[OpaqueFunction(function=lambda _context: temporary.cleanup())])))
     template = paths[0] / "config" / "ranger.gui.config"
     spawns = (dict(zip(scene.vehicle_ids, scene.assembly_starts, strict=True)) if assembly and scene.assembly_starts else
-              scene.spawn_poses(task))
+              experiment_spawns(scene, task, config))
     generate_scene(scene, directory, task, template, audit=False, spawn_poses=spawns, show_payload=not assembly)
     body_settings = None
     if body_twist:
@@ -77,6 +78,8 @@ def setup(context):
         if plant_data is None:
             plant_data = yaml.safe_load(plant_source.read_text())
             plant_data["plant"].update(plant_overrides)
+        if fixture := config.get("paper_special"):
+            plant_data["paper_robot2"] = fixture["robot2"]
         plant_config = directory / "body_twist_parameters.yaml"
         plant_config.write_text(yaml.safe_dump(plant_data, sort_keys=False))
         body_settings = str(plant_config)
@@ -116,7 +119,8 @@ def setup(context):
         remaps.append(remap)
         if body_twist:
             actions.append(Node(package="ros_gz_bridge", executable="parameter_bridge",
-                                name=f"{robot}_body_bridge", arguments=body_bridges(robot, transport_sync=transport_sync),
+                                name=f"{robot}_body_bridge", arguments=body_bridges(
+                                    robot, transport_sync=transport_sync or os.environ.get("COPTRANS_PAPER_BATCH") == "1"),
                                 additional_env=bridge_environment, output="screen"))
     actions.extend([
         Node(package="ros_gz_bridge", executable="parameter_bridge", name="scene_bridge",

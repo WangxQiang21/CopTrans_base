@@ -78,21 +78,56 @@ bash test --all-v41
 
 | 章节 | 命令 | 测试条件 |
 | --- | --- | --- |
-| 3.3.2 单车通行 | `bash test --paper single` | 6 张单车图各做一次 Gazebo + RViz 闭环 |
-| 3.4.3 多车集结 | `bash test --paper assembly` | 工厂 5 组，另外 4 图各 1 组。原调度和空间优先时序调度分别做连续认证 |
-| 3.6 运输规划 | `bash test --paper planning` | 15 组，PPS、JMPS、MTCG 各一次，同地图、同初末位姿、同速度和预算 |
-| 第 4 章 协同控制 | `bash test --paper control --output 路径` | 指向已完成规划对照的批次。B0、SEC、SCCC 分别在 Gazebo + RViz 中跟踪同一组已认证轨迹 |
+| 3.3 单车通行 | `bash test --paper single` | 6 个工况，前后阿克曼 Hybrid A* 和 AOS 各重复 3 次 |
+| 3.3 单车执行 | `bash test --paper single-exe` | 每方法每工况执行首条通过认证的轨迹，使用同一 B0 |
+| 3.4 多车集结 | `bash test --paper assembly` | 9 个工况，Full、Lazy、SpatialST 各重复 3 次 |
+| 3.6 运输规划 | `bash test --paper planning` | 15 个工况，PPS、JMPS、MTCG 各重复 3 次 |
+| 第 4 章 专项控制 | `bash test --paper control-b`、`control-g`、`control-d` | 基础跟踪、同步换模、构型与底盘响应差异，使用 Gazebo 车体模型 |
+| 第 4 章 工程闭环 | `bash test --paper control` | 同一工况用 B0、SEC、SCCC 执行同一条认证参考 |
 
-整套实验、断点续跑和重试均使用同一入口。每个 GUI 用例结束后再启动下一个。
+论文批次按冻结配置串行运行。离线对照关闭仿真，闭环使用 Gazebo 服务进程及仿真时钟。日常联调仍通过本页开头的 Gazebo 和 RViz 入口。
 
 ```bash
 bash test --paper list
-bash test --paper all --output reports/runs/thesis_my_trial
-bash test --paper all --output reports/runs/thesis_my_trial --retry-failed
+bash test --paper preflight --output reports/runs/thesis_my_trial
+bash test --paper offline --output reports/runs/thesis_my_trial
+bash test --paper preflight --preflight-mode closed-loop --output reports/runs/thesis_my_trial
+bash test --paper closed-loop --output reports/runs/thesis_my_trial
 bash test --history
 ```
 
-历史工作台的「论文用例」可按章节查看结果及回放。规划耗时按求解墙钟，实际执行时间按仿真时钟。每个控制用例核对实际轨迹的几何、模式和相位时长摘要。规划未通过时，该用例的实测指标显示为「未测」。v3、v4 的二、三车对照沿用原固定二进制，四车对照复用对应提交的 PPS/JMPS，只扩展第四个挂点的存储、约束和认证。
+同一冻结协议可使用相同 `--output` 续跑。设施故障最多追加两次尝试，算法超时、无解与保护停止原样归档。每个槽位和尝试的状态见 `progress.json`。用 `--case` 或 `--method` 可在同一批次补测指定槽位。闭环对照按 MTCG、JMPS、PPS 的顺序为每个工况选参考，同方法按重复编号取首条认证轨迹。v3、v4 的四车对照使用独立的四挂点兼容构建。汇总和论文图表通过 `python3 scripts/paper_report.py 批次路径 --latex 论文仓库路径` 生成。
+
+闭环入口改动后，可在新控制批次通过 `--offline-reference` 使用已完成的离线批次。程序核对同一地图、任务和冻结参考。合并结果时向出图脚本传入 `--control-batch`。论文闭环轨迹记录的单次归档容量为 32 MB。
+
+### 单车求解时限复核
+
+主实验仍用 8 s。补充实验使用单独目录，两种方法都在六图上以 30 s 时限各跑三次。第二步只将前后阿克曼 Hybrid A* 的位置、航向和动作步长减半，在归档目录单独编译驱动，复用原配时库及认证程序。最后一步核对六图的请求、可执行文件和每轮返回值，生成汇总、局部对位图及论文数据。三步均为离线实验。
+
+```bash
+study=reports/runs/thesis_single_30s
+bash test --paper single --single-budget-s 30 --output "$study"
+source /opt/ros/humble/setup.bash
+source ros2_ws/install/setup.bash
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python3 scripts/paper_single_resolution.py "$study"
+python3 scripts/paper_single_evidence.py "$study" --baseline reports/runs/thesis_20261212_v21
+```
+
+在本地历史的「论文用例」中选择补充批次。表内单列每次求解耗时的中位数和扩展数，包含失败。待扩展节点耗尽与求解超时分开统计。对应的正文数据可用生成脚本的 `--latex` 参数导出到论文仓库的 `experiment_data/<批次>`。
+
+对同一批冻结请求，还可取消纯阿克曼规划器的求解时限及外层超时，复核原单向搜索与双向加权 Hybrid A*。两种搜索均允许前进和倒车，保留 300 s 的轨迹时长上限和原认证器。每组共 18 次离线求解。双向搜索取得首条认证解后再做同向段优化，不保证时间最优。下列命令在仓库根目录运行，`study` 指向上一步的 30 s 归档。
+
+```bash
+source /opt/ros/humble/setup.bash
+source ros2_ws/install/setup.bash
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+study=reports/runs/thesis_20261212_single_30s
+out=reports/runs/thesis_single_unbounded_recheck
+python3 scripts/paper_single_unbounded.py "$study" "$out/original" --original
+python3 scripts/paper_single_unbounded.py "$study" "$out/enhanced"
+```
+
+已归档的对照可从 `bash test --history` 的「论文用例」选择 `thesis_20261212_single_exhaustive` 查看。该批次沿用主实验的 AOS 参考与闭环记录，另列双向纯 A 的闭环结果。离线求解用独立驱动，日常 `bash test` 的算法和时限不变。
 
 ## 规划版本与控制对比
 

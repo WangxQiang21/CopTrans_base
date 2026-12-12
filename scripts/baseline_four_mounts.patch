@@ -68,11 +68,42 @@
    std::optional<Mode> last_mode;
 --- a/src/search.cpp
 +++ b/src/search.cpp
-@@ -558,3 +558,3 @@
-   std::array<std::array<double,4>,3> prior{};
+@@ -313,7 +313,7 @@
+   double psi=p.start[2];
+   for(int k=0;k<p.count;++k){
+     auto& ph=p.phase[k];ph.mode=static_cast<int>(seed.seq[k]);ph.spans=1;
+-    std::fill_n(ph.gear,3,1);
++    std::fill_n(ph.gear,p.bodies,1);
+     auto fraction=[&](int index){
+       if(seed.curved_oblique && moving==2 && index==1)return seed.switch_station;
+       return index/double(std::max(1,moving));
+@@ -439,7 +439,8 @@
+   for(int k=0;k<graph.count&&!run.stop();++k){
+     const auto& a=graph.phase[k];if(a.mode==2 || (witness && witness->phase!=k))continue;
+     Phase phase;phase.mode=static_cast<Mode>(a.mode);phase.duration=1;
+-    std::copy_n(a.h0,3,phase.heading0.begin());std::copy_n(a.gear,3,phase.gear.begin());
++    std::copy_n(a.h0,graph.bodies,phase.heading0.begin());
++    std::copy_n(a.gear,graph.bodies,phase.gear.begin());
+     for(int j=0;j<a.spans;++j) {
+       Piece q;std::copy_n(a.coefficient[j][0],6,q.x.begin());std::copy_n(a.coefficient[j][1],6,q.y.begin());
+       std::copy_n(a.coefficient[j][2],6,q.yaw.begin());phase.pieces.push_back(q);
+@@ -556,12 +557,12 @@
+ Plan expand(const Request& r,const HJProblem& p) {
+   Plan plan;
+-  std::array<std::array<double,4>,3> prior{};
++  std::array<std::array<double,4>,transport_slots> prior{};
 -  Mode prev=Mode::A;Gears gear{1,1,1};
 +  Mode prev=Mode::A;Gears gear{1,1,1,1};
    for(int k=0;k<p.count;++k) {
+     const auto& a=p.phase[k];
+     Phase ph; ph.mode=static_cast<Mode>(a.mode);ph.duration=std::max(a.tau,r.limits.min_motion_duration);ph.cruise_ramp_fraction=a.cruise_ramp_fraction;
+-    std::copy_n(a.h0,3,ph.heading0.begin());std::copy_n(a.h1,3,ph.heading1.begin());
+-    std::copy_n(a.gear,3,ph.gear.begin());
++    std::copy_n(a.h0,p.bodies,ph.heading0.begin());std::copy_n(a.h1,p.bodies,ph.heading1.begin());
++    std::copy_n(a.gear,p.bodies,ph.gear.begin());
+     for(int j=0;j<a.spans;++j){Piece piece;
+       std::copy_n(a.coefficient[j][0],6,piece.x.begin());std::copy_n(a.coefficient[j][1],6,piece.y.begin());
+       std::copy_n(a.coefficient[j][2],6,piece.yaw.begin());ph.pieces.push_back(piece);}
 @@ -684,3 +684,3 @@
    const auto previous=last==plan.phases.rend()?Sample{}:evaluate_phase(r,*last,last->duration);
 -  const auto previous_gear=last==plan.phases.rend()?Gears{1,1,1}:last->gear;

@@ -231,6 +231,14 @@ def transport_clock(frames):
                    (end.get("plan_id") is None or row.get("plan_id") == end.get("plan_id"))), {})
     epoch = number(permit.get("start_ns"))
     end_ns = number(end.get("ros_time_ns"))
+    # The controller completes before the run logger finishes. Match the
+    # admitted plan and its epoch so a previous replan cannot end this run.
+    if epoch is not None and end_ns is not None:
+        end_ns = next((stamp for row in reversed(frames)
+                       if row.get("phase") == "COMPLETE" and row.get("plan_id") == permit.get("plan_id")
+                       and number(row.get("start_ns")) == epoch
+                       and (stamp := number(row.get("ros_time_ns"))) is not None
+                       and epoch <= stamp <= end_ns), end_ns)
     actual = (end_ns - epoch) * 1e-9 if epoch is not None and end_ns is not None and end_ns >= epoch else None
     return epoch * 1e-9 if epoch is not None else None, actual
 
@@ -557,7 +565,8 @@ def run_detail(run, *, full=True):
     if not actual and run.record["kind"] == "closed_loop":
         warnings.append("未归档可用的闭环运动样本")
     if not plan_rows and model is None and not (run.config.get("assembly_only") and assembly):
-        warnings.append("未归档可用的规划轨迹")
+        warnings.append("待扩展节点耗尽，未生成可回放的几何路径。" if
+                        row.get("reason")=="HYBRID_ASTAR_OPEN_EMPTY" else "未归档可用的规划轨迹")
     if not cargo and row["task"] in ("multi", "double"):
         warnings.append("缺少归档货物轮廓")
     facts = {}

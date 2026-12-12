@@ -215,7 +215,18 @@ def load_experiment_scene(config, paths=None):
     name, variant = config["scenario"], config.get("scene_variant", "default")
     if task is not None and (task.map_name != name or task.map_variant != variant):
         raise ValueError("resolved task and experiment select different maps")
-    return load_scene(name, variant, paths=paths, transport=task)
+    scene = load_scene(name, variant, paths=paths, transport=task)
+    if config.get("paper_special"):
+        scene = replace(scene, obstacles=tuple(o for o in scene.obstacles if o.name.startswith("boundary_")))
+    return scene
+
+
+def experiment_spawns(scene, task, config):
+    poses = scene.spawn_poses(task)
+    if fixture := config.get("paper_special"):
+        return {i: tuple(a+b for a,b in zip(pose, delta, strict=True))
+                for (i,pose),delta in zip(poses.items(), fixture["spawn_offsets"], strict=True)}
+    return poses
 
 
 def with_trial_road(scene, road_path):

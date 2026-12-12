@@ -22,7 +22,7 @@ def hybrid_call(operation, request, budget, *, solver=None, **fields):
         return dict(status="native_unavailable", reason=str(error))
 
 
-def solve_mtcg(request, options, budget):
+def solve_mtcg(request, options, budget, *, audit=True):
     from ament_index_python.packages import PackageNotFoundError, get_package_prefix
 
     try:
@@ -37,14 +37,13 @@ def solve_mtcg(request, options, budget):
         return dict(status="mtcg_error", reason=str(error))
     reason = output.get("reason") or ("MTCG_SECTION_DISCONNECTED" if output.get("connected") is False else output["status"])
     response = dict(witness, actual_backend="formation_mtcg_v5", reason=witness.get("reason", reason))
-    if not witness:
-        response["search"] = {key: output[key] for key in ("earliest", "furthest", "connected", "rejections") if key in output}
-    if response.get("plan"):
+    response["search"] = {key: value for key, value in output.items() if key != "witness"}
+    if response.get("plan") and audit:
         response["audit"] = hybrid_call("certify", request, 18., plan=response["plan"], options=options)
     return response
 
 
-def solve_transport(request, options, budget, version, *, ackermann_only=False):
+def solve_transport(request, options, budget, version, *, ackermann_only=False, audit=True):
     if version in ("v3", "v4"):
         count = len(request["vehicles"])
         slots = 4 if count == 4 else 3
@@ -62,5 +61,5 @@ def solve_transport(request, options, budget, version, *, ackermann_only=False):
         result["actual_backend"] = {"v3": "formation_pps_v3", "v4": "formation_jmps_v4"}[version]
         return result
     if version == "v5" and not ackermann_only:
-        return solve_mtcg(request, options, budget)
+        return solve_mtcg(request, options, budget, audit=audit)
     return hybrid_call("solve", request, budget, options=options)

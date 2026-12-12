@@ -21,6 +21,7 @@ class PlantSettings:
     max_yaw_rate: float = .55
     switch_radius: float = .47644
     switch_delay: float = .10
+    spin_to_oblique_delay: float = 0.
     command_timeout: float = .25
     stopped_speed: float = .010
     stopped_yaw_rate: float = .016
@@ -30,8 +31,11 @@ class PlantSettings:
     track: float = .364
 
     def __post_init__(self):
-        if not all(math.isfinite(x) and x > 0 for name, x in vars(self).items() if name != "high_steer_speed"):
+        if not all(math.isfinite(x) and x > 0 for name, x in vars(self).items()
+                   if name not in ("high_steer_speed", "spin_to_oblique_delay")):
             raise ValueError("plant settings must be finite and positive")
+        if not 0. <= self.spin_to_oblique_delay <= 1.:
+            raise ValueError("invalid added spin-to-oblique delay")
         if not 0 <= self.high_steer_speed <= self.max_speed or self.high_steer_angle >= math.pi / 2:
             raise ValueError("invalid plant steering speed envelope")
 
@@ -86,7 +90,8 @@ class Response:
                 self.pending_mode = self.pending_since = None
             elif self.pending_mode != request:
                 self.pending_mode, self.pending_since = request, time
-            elif time - self.pending_since + 1e-9 >= self.settings.switch_delay:
+            elif time - self.pending_since + 1e-9 >= self.settings.switch_delay + (
+                    self.settings.spin_to_oblique_delay if (self.mode,request)==(SPIN,OBLIQUE) else 0.):
                 self.mode = request
                 self.velocity = ZERO
                 self.pending_mode = self.pending_since = None

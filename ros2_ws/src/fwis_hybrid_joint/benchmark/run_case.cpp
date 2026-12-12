@@ -7,6 +7,7 @@
 #include "fwis_hybrid_joint/formation_collision.hpp"
 #include "../src/mtcg_sections.hpp"
 #include "../src/search_internal.hpp"
+#include "ackermann_hybrid_astar.hpp"
 #include <json/json.h>
 #include <algorithm>
 #include <cmath>
@@ -753,7 +754,7 @@ Value run(const Value& input) {
   if (!polygon.empty() && operation!="solve" && operation!="retime_geometry")
     throw std::invalid_argument("only coupled transport planning supports a polygonal payload");
   if ((operation!="solve" && operation!="docking" && operation!="docking_graph" &&
-       operation!="assembly_approach" && operation!="retime_geometry") ||
+       operation!="assembly_approach" && operation!="retime_geometry" && operation!="hybrid_astar_a") ||
       input.isMember("plan") || (input.isMember("motion") && operation!="retime_geometry"))
     throw std::invalid_argument("unrecognized or non-blind solve");
   hj::SolveOptions options;
@@ -780,7 +781,10 @@ Value run(const Value& input) {
       options.reference_seed_yaw.push_back(heading.asDouble());
     }
   }
-  auto solution=operation=="retime_geometry"?hj::retime_geometry(r,plan(input["motion"],r.vehicles.size()),deadline):
+  std::optional<hj::benchmark::AckermannResult> ackermann;
+  if (operation=="hybrid_astar_a") ackermann=hj::benchmark::hybrid_astar_a(r,deadline);
+  auto solution=ackermann?std::move(ackermann->timed):
+    operation=="retime_geometry"?hj::retime_geometry(r,plan(input["motion"],r.vehicles.size()),deadline):
     operation=="docking_graph"?hj::solve_docking_graph(r,deadline):
     operation=="assembly_approach"?hj::solve_assembly_approach(r,deadline,{},options):
     operation=="docking"?hj::solve_docking(r,deadline):hj::solve(r,deadline,{},options);
@@ -798,6 +802,20 @@ Value run(const Value& input) {
   out["trace"]=json_array(solution.trace);
   out["stage_times"]["seed_s"]=solution.seed_seconds;
   out["stage_times"]["edit_s"]=solution.edit_seconds;
+  if (ackermann) {
+    auto& times=out["stage_times"];
+    times["search_s"]=ackermann->search_s;
+    times["geometry_s"]=ackermann->geometry_s;
+    times["retime_s"]=ackermann->retime_s;
+    out["expansions"]=Json::UInt64(ackermann->expansions);
+    out["geometry"]=encode(ackermann->geometry,1);
+    out["arcs"]=Value(Json::arrayValue);
+    for (const auto& arc : ackermann->arcs)
+      out["arcs"].append(json_array(std::array{arc.travel,arc.curvature}));
+    out["geometry_waypoints"]=Value(Json::arrayValue);
+    for (const auto& pose : ackermann->waypoints)
+      out["geometry_waypoints"].append(json_array(std::array{pose.x,pose.y,pose.yaw}));
+  }
   out["stage_times"]["attempts"]=Value(Json::arrayValue);
   for(const auto& a:solution.attempts) {
     Value x;
@@ -834,7 +852,8 @@ Value run(const Value& input) {
     out["metrics"]["mode_sequence"]=mode_sequence(*solution.plan);
     out["audit"]=audit(proof);
   }
-  out["actual_backend"]=r.vehicles.size()==1?"single_hybrid_joint_cpp":"formation_hybrid_joint_cpp";
+  out["actual_backend"]=ackermann?"hybrid_astar_a":
+    r.vehicles.size()==1?"single_hybrid_joint_cpp":"formation_hybrid_joint_cpp";
   return out;
 }
 }

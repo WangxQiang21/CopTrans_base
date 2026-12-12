@@ -5,12 +5,21 @@ from math import pi
 import pytest
 
 from archive import ArchiveIndex, NOTE_FILE, PROJECT, within
-from replay import map_payload, recorded_completion_clock, run_detail
+from replay import map_payload, recorded_completion_clock, run_detail, transport_clock
 
 
 def write(path, data):
     path.parent.mkdir(exist_ok=True, parents=True)
     path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def test_execution_clock_uses_controller_completion_for_the_admitted_plan():
+    permit = dict(event="permit_enabled", plan_id=2, start_ns=10**9)
+    done = dict(phase="COMPLETE", plan_id=2, start_ns=10**9, ros_time_ns=3*10**9)
+    finish = dict(event="finish", plan_id=2, ros_time_ns=3_028_000_000)
+    other = [dict(done, plan_id=1), dict(done, start_ns=0), dict(done, ros_time_ns=4*10**9)]
+    assert transport_clock([permit, done, *other, finish]) == (1., 2.)
+    assert transport_clock([permit, *other, finish]) == pytest.approx((1., 2.028))
 
 
 def test_completed_plan_keeps_simulation_time_when_timing_trace_is_missing():
@@ -276,3 +285,24 @@ def test_single_distance_shares_keep_reverse_and_stationary_turns_separate():
     stats = single_plan_summary({"ids": ["1"], "phases": [phase("O", -1, 1, 0, 0, .2)]})
     assert stats["reverse_ackermann_m"] == 0
     assert stats["longitudinal_reverse_m"] == pytest.approx(1)
+
+
+def test_offline_budget_study_keeps_exhaustion_and_omits_execution(tmp_path):
+    from server import thesis_v21_rows
+    batch = tmp_path / "thesis_budget"
+    case, method = "single_map05", "hybrid_astar_a"
+    path = f"single/{case}/{method}/result.json"
+    write(batch / "protocol.json", {"schema": "thesis-v2.1/1", "cases": {"single": [[case, method]]}})
+    write(batch / path, dict(case=case, variant=method, status="no_solution",
+                             reason="HYBRID_ASTAR_OPEN_EMPTY", planning_s=.012, solve_wall_s=.006))
+    write(batch / "summary/cases.json", {"single": {case: {method: {
+        "passed_n": 0, "planned_n": 3, "status_counts": {"no_solution": 3}}}}})
+    write(batch / "summary/progress.json", {"slots": [dict(section="single", case=case, method=method,
+                                                           source_batch=batch.name, result_path=path)]})
+    index = ArchiveIndex([tmp_path])
+    index.scan()
+    record = next(iter(index.runs.values())).record
+    assert record["status"] == "failed" and record["metrics"]["planner_s"] == .006
+    row = thesis_v21_rows(batch)["single"][0]
+    assert row["status"] == "no_solution" and row["reason"] == "HYBRID_ASTAR_OPEN_EMPTY"
+    assert row["measurement"] == "offline" and row["actual_s"] is None

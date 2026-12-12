@@ -41,7 +41,7 @@ from fwis_backends.multi_4wis.formation_playback import PLAYBACK_PLAN_BACKEND
 from fwis_control.config import load
 from fwis_control.model import Mode, Pose, between, wrap
 from fwis_control.ros_state import planar_pose, stamp_ns
-from ranger_mini_gz.scene_generator import installed_paths, load_experiment_scene, read_map
+from ranger_mini_gz.scene_generator import experiment_spawns, installed_paths, load_experiment_scene, read_map
 from ranger_mini_gz.scene_geometry import local_pose
 from ranger_mini_gz.transport_task import transport_request
 
@@ -105,7 +105,8 @@ class RunExperiment(Node):
             scene = replace(scene, assembly_starts=tuple(map(tuple, self.config["assembly_starts"])))
         experiment = {key: tuple(self.config[key]) for key in ("start", "goal", "waypoints")}
         self.scene = replace(scene, experiments={**scene.experiments, self.task: experiment})
-        self.spawns = self.scene.spawn_poses(self.task)
+        self.nominal_spawns = self.scene.spawn_poses(self.task)
+        self.spawns = experiment_spawns(self.scene, self.task, self.config)
         if self.config.get("assembly") and scene.assembly_starts:
             self.spawns = dict(zip(scene.vehicle_ids, scene.assembly_starts, strict=True))
         self.timing = load(self.declare_parameter("controller_config", "").value).timing
@@ -134,6 +135,7 @@ class RunExperiment(Node):
         self.cargo_plan_times = ()
         self.job = {}
         self.goals, self.planner_status, self.controller_status = {}, {}, {}
+        self.spin_only_vehicles = set()
         self.planner_source = None
         self.plan_started = self.plan_wall = self.duration = self.end_wall = None
         self.admitted, self.complete, self.moved = set(), set(), set()
@@ -147,7 +149,8 @@ class RunExperiment(Node):
             from fwis_bringup.assembly_execution import AssemblyExecution
             self.assembly = AssemblyExecution(self, (map_metadata, cells))
         self.planner_log = (self.directory / "planner.log").open("w", buffering=1)
-        self.controller_log = ControllerLog(self.directory, compact=self.archive is not None)
+        self.controller_log = ControllerLog(self.directory, compact=self.archive is not None
+                                            and not self.config.get("paper_batch"))
 
         self.create_subscription(OccupancyGrid, "/map", self.on_map, DURABLE)
         for index in self.spawns:
@@ -469,7 +472,7 @@ class RunExperiment(Node):
                 self.finish("failed", f"robot{i}_spawn_pose_mismatch")
                 return
         self.initial = poses
-        if self.scene.frozen_key:
+        if self.scene.frozen_key or self.config.get("paper_special"):
             self.reference = tuple(self.config["start"])
         else:
             self.reference = (fit_reference(self.scene.offsets, [poses[i] for i in self.spawns])
@@ -554,9 +557,12 @@ class RunExperiment(Node):
                 self.ui("planning", detail="正在生成并认证单车轨迹")
             self.goal_pub.publish(goal)
             return
+        starts = self.native_mount_starts if self.assembly else self.initial
+        if self.config.get("paper_special"):
+            starts = self.nominal_spawns
         request = transport_request(self.scene.transport_task, self.reference, self.config["goal"],
                                     offsets=dict(zip(self.spawns, self.scene.offsets, strict=True)),
-                                    starts=self.native_mount_starts if self.assembly else self.initial)
+                                    starts=starts)
         self.request = formation_message(request, goal.header, self.transport_plan_id)
         self.trace("request_publish", formation_start=self.reference, formation_goal=self.config["goal"],
                    vehicles=[{"id": v.vehicle_id, "offset": (v.offset_in_formation.x, v.offset_in_formation.y),
@@ -720,6 +726,7 @@ class RunExperiment(Node):
             self.plan_wall = monotonic() - self.plan_started
         self.plan_keys = {i: (route.plan_id, stamp_ns(route.header.stamp)) for i, route in routes.items()}
         self.duration = stamp_ns(next(iter(routes.values())).points[-1].time_from_start) / NSEC
+        self.spin_only_vehicles.clear()
         path = self.directory / "trajectories"
         if not self.multi:
             (path / "planner.cdr").write_bytes(serialize_message(msg))
@@ -728,6 +735,10 @@ class RunExperiment(Node):
                 (path / f"robot{i}.cdr").write_bytes(serialize_message(route))
             last = route.points[-1].center_pose
             self.goals[i] = (last.x, last.y, last.theta)
+            first = route.points[0].center_pose
+            if (all(hypot(p.center_pose.x-first.x,p.center_pose.y-first.y)<.001 for p in route.points)
+                    and abs(wrap(last.theta-first.theta))>.01):
+                self.spin_only_vehicles.add(i)
 
     def on_planner(self, topic, msg):
         self.planner_log.write(json.dumps({"topic": topic, "wall_s": monotonic() - self.boot_wall,
@@ -839,8 +850,9 @@ class RunExperiment(Node):
                 self.finish("stopped", reason, detail=contact)
                 return
         monitor_formation = self.interactive and self.placing is None and now > 0.
+        measure_period = .04 if self.config.get("paper_batch") else .1
         if (can_measure and self.phase != "workbench_placing" and (self.initial or monitor_formation)
-                and wall - self.measure_wall >= .1):
+                and wall - self.measure_wall >= measure_period):
             record = self.initial is not None and (not self.interactive or self.result is None)
             self.measurement(now, record=record and (not self.workbench or self.phase in ("arming", "running")))
             self.measure_wall = wall
@@ -1044,11 +1056,17 @@ class RunExperiment(Node):
         self.measurement(self.now())
         limits = self.config["acceptance"]
         summary = self.summary()
-        errors = summary["vehicles"].values()
+        errors = summary["vehicles"]
+        # A certified stationary spin demonstrates motion by its measured
+        # heading change. Retain the translation criterion for other routes.
+        def traveled(vehicle, row):
+            if vehicle in self.spin_only_vehicles:
+                return abs(wrap(self.truth[vehicle][1][2]-self.initial[vehicle][2]))>=.01
+            return row["travel_from_spawn_m"]>=.01
         if (self.moved != self.spawns.keys() or any(
             r["terminal_position_error_m"] > limits["terminal_position_m"]
             or r["terminal_yaw_error_deg"] > degrees(limits["terminal_yaw_rad"])
-            or r["travel_from_spawn_m"] < .01 for r in errors
+            or not traveled(int(i),r) for i,r in errors.items()
         )):
             self.finish("failed", "terminal_tracking_error_or_no_motion")
         elif any(row["m"] <= 0. for row in summary["min_environment_clearance"].values()):

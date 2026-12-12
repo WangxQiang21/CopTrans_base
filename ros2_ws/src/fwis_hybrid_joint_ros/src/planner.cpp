@@ -390,6 +390,11 @@ private:
               return route_satisfied(context.gates, plan, until, cancelled);
             };
         }
+        if (!settings.multi && std::getenv("COPTRANS_PAPER_BATCH") &&
+          std::getenv("COPTRANS_CONTROL_REFERENCE"))
+        {
+          return solve_transport_process(context, deadline, [this] {return cancel.load();}, options, {});
+        }
         if (settings.multi && !version.empty()) {
           if ((version == "v3" || version == "v4") && baseline_solver.empty()) {
             throw std::runtime_error("missing pinned transport solver");

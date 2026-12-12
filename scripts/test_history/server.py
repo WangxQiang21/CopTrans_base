@@ -11,7 +11,7 @@ from secrets import compare_digest, token_urlsafe
 from threading import RLock
 from urllib.parse import parse_qs, urlsplit
 
-from archive import ArchiveIndex, PROJECT, mapping, number
+from archive import ArchiveIndex, PROJECT, mapping, number, within
 from evaluation import QUADRATURE, bernstein, cargo_length, phase_counts
 from replay import endpoints, map_payload, maps, motion, plan, run_detail, trace, transport_clock
 
@@ -31,6 +31,75 @@ def thesis_rows(protocol, stage, cells):
         rows.append(json.loads(file.read_text()) if file.is_file() else
                     dict(case=case, variant=variant, status="pending"))
     return rows
+
+
+def thesis_v21_rows(batch):
+    summary=batch/"summary"
+    groups=json.loads((summary/"cases.json").read_text())
+    progress=json.loads((summary/"progress.json").read_text())["slots"]
+    receipts={}
+    for slot in progress:
+        source=slot.get("result_path")
+        if not source:
+            continue
+        name=slot["source_batch"]
+        if not isinstance(name,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,120}",name):
+            continue
+        root=batch.parent/name
+        if root.is_symlink():
+            continue
+        target=Path(source)
+        if target.is_absolute() and not target.is_relative_to(root):
+            continue
+        path=within(root, str(target.relative_to(root) if target.is_absolute() else target))
+        if path is None:
+            continue
+        row=json.loads(path.read_text())
+        key=slot["section"],slot["case"],slot["method"]
+        if key not in receipts or row["status"]=="passed" and receipts[key]["status"]!="passed":
+            receipts[key]=row
+    sections={}
+    for stage,cases in groups.items():
+        if stage=="single-exe":
+            continue
+        rows=[]
+        for case,methods in cases.items():
+            for method,result in methods.items():
+                raw=receipts.get((stage,case,method),{})
+                status=result["status_counts"]
+                best=("passed" if result["passed_n"] else max(status,key=status.get,default="pending"))
+                data=raw | result | dict(status=best,variant=method)
+                data.update(case=case,planning_s=result.get("planning_s") if stage=="planning" else
+                            result.get("solve_wall_s",result.get("planning_s")),
+                            planned_s=result.get("planned_s"),switches=result.get("switches"))
+                if stage=="single":
+                    actual=groups.get("single-exe",{}).get(case,{}).get(method,{})
+                    observed=receipts.get(("single-exe",case,method),{})
+                    path=result.get("path_length_m")
+                    forward=result.get("a_forward_m")
+                    data.update(path_m=path,forward_ackermann_m=forward,
+                                forward_share_pct=100.*forward/path if forward is not None and path else None,
+                                oblique_m=result.get("o_m"),reverse_ackermann_m=result.get("a_reverse_m"),
+                                actual_reverse_ackermann_m=actual.get("actual_reverse_m"),actual_s=actual.get("actual_s"),
+                                actual_reverse_ackermann_s=actual.get("actual_reverse_ackermann_s"),
+                                actual_longitudinal_reverse_m=actual.get("actual_longitudinal_reverse_m"),
+                                measurement="headless" if observed.get("archive") else "offline",
+                                archive=observed.get("archive"),execution_status=observed.get("status"),
+                                execution_reason=observed.get("reason"))
+                if stage=="assembly":
+                    cars=raw.get("per_vehicle",{})
+                    data.update(delays={v:t["release_delay_s"] for v,t in cars.items()},
+                                extensions={v:t["motion_extension_s"] for v,t in cars.items()})
+                metrics=data.get("metrics",{}).copy()
+                metrics.update({k:v for k,v in result.items() if k.endswith(("_s","_m","_rad","_mps"))})
+                if stage.startswith("control"):
+                    metrics["rmse_m"]=result.get("tracking_position_rmse_m",metrics.get("rmse_m"))
+                    data.update(actual_s=result.get("actual_s"),max_pairwise_spacing_error_m=result.get("spacing_peak_m"),
+                                max_mount_error_m=result.get("mount_fit_peak_m"))
+                data["metrics"]=metrics
+                rows.append(data)
+        sections[stage]=rows
+    return sections
 
 
 def thesis_offline_baseline(settings, protocols):
@@ -256,10 +325,25 @@ class HistoryHandler(BaseHTTPRequestHandler):
             batches = [p.parent.name for p in protocols]
             choice = parse_qs(route.query).get("batch", [None])[0]
             chosen = next((p for p in protocols if choice is None or p.parent.name == choice), None)
+            if chosen and choice is None and json.loads(chosen.read_text()).get("study") in ("single_budget_sensitivity","single_unbounded"):
+                # A supplementary offline study should not replace the main matrix landing page.
+                chosen=next((p for p in protocols if (p.parent/"summary/cases.json").exists()
+                             and "planning" in json.loads(p.read_text()).get("cases",{})),chosen)
             if not chosen:
                 self.json(dict(batches=batches, sections={}))
                 return
             protocol = json.loads(chosen.read_text())
+            if protocol.get("schema")=="thesis-v2.1/1" and (chosen.parent/"summary/cases.json").exists():
+                comparison=chosen.parent/"summary/budget_comparison.json"
+                sensitivity=json.loads(comparison.read_text()) if comparison.is_file() else None
+                extra=chosen.parent/"summary/unbounded.json"
+                unbounded=json.loads(extra.read_text()) if protocol.get("study")=="single_unbounded" and extra.is_file() else None
+                self.json(dict(batches=batches,batch=chosen.parent.name,build=protocol["build"],v21=True,
+                               sensitivity=sensitivity,unbounded=unbounded,single_budget_s=protocol.get("single_budget_s"),
+                               sections=thesis_v21_rows(chosen.parent),started_at=protocol["started_at"],
+                               single_labels={"aos":"AOS","hybrid_astar_a":"前后阿克曼 Hybrid A*",
+                                              "bidirectional_a":"双向 Hybrid A*（纯 A）"}))
+                return
             sections = {}
             for stage, cells in protocol["cases"].items():
                 if stage not in ("single", "assembly", "planning", "control"):

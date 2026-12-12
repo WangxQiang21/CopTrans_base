@@ -17,6 +17,7 @@ NOTE_FILE = "development_notes.json"
 STATUS = {
     "passed": "passed", "success": "passed", "failed": "failed",
     "launch_failed": "failed", "stopped": "failed", "rejected": "failed",
+    "no_solution": "failed", "certification_failed": "failed",
     "timed_out": "timed_out", "timeout": "timed_out", "cancelled": "cancelled",
     "started": "running", "running": "running",
 }
@@ -235,7 +236,8 @@ class ArchiveIndex:
         self.runs, self.warnings = runs, warnings
 
     def thesis_trials(self, batch, root, protocol):
-        for section in ("assembly", "planning"):
+        sections = ("single", "assembly", "planning") if protocol.get("schema")=="thesis-v2.1/1" else ("assembly", "planning")
+        for section in sections:
             for case, variant in mapping(protocol.get("cases")).get(section, []):
                 if not all(isinstance(s, str) and re.fullmatch(r"[A-Za-z0-9_-]+", s) for s in (case, variant)):
                     continue
@@ -246,17 +248,20 @@ class ArchiveIndex:
                 row = self.load(folder, receipt.name, warnings)
                 manifest = dict(started_at=protocol.get("started_at"), build_sha256=protocol.get("build"),
                                 git_commit=mapping(protocol.get("baselines")).get(variant, protocol.get("commit")),
-                                case_id=case, task="multi", scenario=row.get("map"), planner_backend=variant)
+                                case_id=case, task="single" if section=="single" else "multi",
+                                scenario=row.get("map"), planner_backend=variant)
                 config = dict(assembly_only=section=="assembly", assembly_strategy=variant if section=="assembly" else None)
                 metrics = offline_metrics({})
-                if section == "planning":
+                if section in ("single", "planning"):
                     artifact = row.get("artifact")
                     if isinstance(artifact, str):
-                        model = within(batch, artifact + "/transport.json.gz")
+                        filename = "single.json.gz" if section=="single" else "transport.json.gz"
+                        model = within(batch, artifact + "/" + filename)
                         if model and model.is_relative_to(folder):
                             manifest["model_artifact"] = str(model.relative_to(folder))
-                    manifest["transport_only"] = True
-                    metrics.update(planner_s=number(row.get("planning_s")), plan_s=number(row.get("planned_s")),
+                    manifest["transport_only"] = section=="planning"
+                    clock="solve_wall_s" if section=="single" and "solve_wall_s" in row else "planning_s"
+                    metrics.update(planner_s=number(row.get(clock)), plan_s=number(row.get("planned_s")),
                                    switches=number(row.get("switches")))
                 else:
                     metrics["assembly_s"] = number(row.get("planning_s"))

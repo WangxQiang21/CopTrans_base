@@ -61,11 +61,11 @@ def cruise_metrics(plan):
                 prepare_s=sum(p["duration"] for p in plan if p["kind"] == "prepare"))
 
 
-def run_case(config, scene, grid, executable, directory, *, transport_only=False):
+def run_case(config, scene, grid, executable, directory, *, transport_only=False, paper_protocol=False):
     directory.mkdir()
     assignment = config.get("dock_assignment")
     fixed = dict(zip(scene.vehicle_ids, assignment, strict=True)) if assignment else None
-    recorded = config.get("archived_docking")
+    recorded = None if paper_protocol else config.get("archived_docking")
     if recorded and (assignment is None or assignment == recorded["assignment"]):
         assignments = dict(zip(scene.vehicle_ids, recorded["assignment"], strict=True))
         docks = dict(zip(scene.vehicle_ids, recorded["observed_poses"], strict=True))
@@ -101,12 +101,17 @@ def run_case(config, scene, grid, executable, directory, *, transport_only=False
     if version is None and (executable.parent / "mtcg_plan").is_file():
         version = "v5"
     begin = perf_counter()
-    result = solve_transport(request, {}, solve_budget, version)
+    if paper_protocol:
+        save(directory / "request.json.gz", request, compress=True)
+    result = solve_transport(request, {}, solve_budget, version, audit=not paper_protocol)
     elapsed = perf_counter() - begin
     audit = result.get("audit", {})
+    audit_s = None
     if result.get("plan"):
-        if "audit" not in result or version in ("v3", "v4"):
+        if paper_protocol or "audit" not in result or version in ("v3", "v4"):
+            audit_started = perf_counter()
             audit = native_call(executable, "certify", request, 8., plan=result["plan"])
+            audit_s = perf_counter() - audit_started
         row["transport_cruise"] = cruise_metrics(result["plan"])
         metrics = result.get("metrics")
         if metrics:
@@ -118,7 +123,8 @@ def run_case(config, scene, grid, executable, directory, *, transport_only=False
     passed = bool(plan and audit.get("executable") is True)
     return dict(row, status="passed" if passed else "failed", reason=result.get("reason"),
                 planner_backend=result.get("actual_backend", config["planner_backend"]),
-                transport_status=result.get("status"), transport_s=elapsed, first_certified_s=result.get("first_certified_s"),
+                transport_status=result.get("status"), transport_s=elapsed, audit_wall_s=audit_s,
+                first_certified_s=result.get("first_certified_s"),
                 transport_duration_s=sum(phase["duration"] for phase in plan) if plan else None,
                 mode_sequence=row.get("transport_cruise", {}).get("mode_sequence"),
                 terminal_alignment=result.get("terminal_alignment"), certificate=audit.get("reason"))

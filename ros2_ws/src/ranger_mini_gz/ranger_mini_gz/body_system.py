@@ -1,4 +1,5 @@
 """Harmonic system bridging independent Twist input to a static model's body."""
+from collections import deque
 import os
 from pathlib import Path
 from threading import Lock
@@ -19,9 +20,15 @@ from ranger_mini_gz.plant_timing import PlantTiming
 class BodyTwistSystem:
     def configure(self, entity, sdf, ecm, _event_manager):
         config = yaml.safe_load(Path(sdf.get_string("settings")).read_text())
-        settings = PlantSettings(**config["plant"])
-        self.body = GazeboBody(entity, ecm, settings, sdf.get_bool("managed_switching"))
         self.name = Model(entity).name(ecm)
+        perturbation = config.get("paper_robot2", {}) if self.name == "robot2" else {}
+        policy = dict(perturbation)
+        self.command_delay = policy.pop("command_delay_s", 0.)
+        if not 0. <= self.command_delay <= .20:
+            raise ValueError("invalid paper command delay")
+        self.commands = deque()
+        settings = PlantSettings(**(config["plant"] | policy))
+        self.body = GazeboBody(entity, ecm, settings, sdf.get_bool("managed_switching"))
         self.timeout = settings.command_timeout
         self.lock = Lock()
         self.command = ZERO
@@ -42,9 +49,12 @@ class BodyTwistSystem:
     def on_twist(self, message):
         received_ns = time.monotonic_ns() if self.timing else 0
         with self.lock:
-            self.command = (message.linear.x, message.linear.y, message.angular.z)
-            self.command_time = self.sim_time
-            self.command_wall = time.monotonic()
+            command = (message.linear.x, message.linear.y, message.angular.z)
+            stamp = time.monotonic()
+            if self.command_delay:
+                self.commands.append((self.sim_time,stamp,command))
+            else:
+                self.command_time, self.command_wall, self.command = self.sim_time,stamp,command
             if self.timing:
                 self.timing.sequence += 1
                 self.command_received_ns = received_ns
@@ -63,6 +73,8 @@ class BodyTwistSystem:
         capture = None
         with self.lock:
             self.sim_time = now
+            while self.commands and now - self.commands[0][0] + 1e-9 >= self.command_delay:
+                self.command_time, self.command_wall, self.command = self.commands.popleft()
             fresh = (0. <= now - self.command_time <= self.timeout
                      and time.monotonic() - self.command_wall <= self.timeout)
             command = self.command if fresh else ZERO

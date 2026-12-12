@@ -13,7 +13,7 @@ if [[ ${1:-} == --paper ]]; then
     if (($#)); then shift; fi
     if [[ $stage != list ]]; then
         bash "$root/test" --version v5 --build-only
-        if [[ $stage == all || $stage == planning || $stage == control ]]; then
+        if [[ $stage == all || $stage == planning || $stage == offline || $stage == preflight ]]; then
             bash "$root/test" --version v3 --build-only
             bash "$root/test" --version v4 --build-only
         fi
@@ -293,7 +293,10 @@ fi
 for argument in "$@"; do
     case "$argument" in
         -h|--help) usage; exit 0 ;;
-        --headless|--headless=*|--gui|--gui=*)
+        --headless)
+            [[ ${COPTRANS_PAPER_BATCH:-} == 1 ]] ||
+                case_error '无窗口运行仅用于 bash test --paper 的固定论文批次。' ;;
+        --headless=*|--gui|--gui=*)
             case_error 'bash test 统一使用 Gazebo 和 RViz。请去掉只开一个窗口或关闭窗口的选项。' ;;
     esac
 done
@@ -696,7 +699,9 @@ PY
 then
     fail 'CopTrans package paths do not match the selected install. Open a fresh shell and rerun without --no-build.' overlay_package_mismatch
 fi
-for package in ros_gz_bridge rviz2; do
+runtime_packages=(ros_gz_bridge)
+if [[ ${config[7]} == True ]]; then runtime_packages+=(rviz2); fi
+for package in "${runtime_packages[@]}"; do
     ros2 pkg prefix "$package" >/dev/null || fail "ROS package $package is unavailable." ros_package_missing
 done
 if [[ ${config[4]} == on ]]; then

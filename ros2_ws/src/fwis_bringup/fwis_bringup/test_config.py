@@ -472,6 +472,18 @@ def resolve(argv, config_directory, scenario_directory, output, *, include_quali
         if "archived_docking" in selected_case:
             config["archived_docking"] = selected_case["archived_docking"]
     config.update(route)
+    if os.environ.get("COPTRANS_PAPER_BATCH") == "1":
+        config["paper_batch"] = True
+        if fixture := os.environ.get("COPTRANS_PAPER_FIXTURE"):
+            if not args.headless or args.v41_stage != "transport" or args.case != "INDOOR_S1_E":
+                parser.error("Paper control fixtures require the fixed headless three-car transport entry")
+            data = json.loads(Path(fixture).read_text())
+            config.update(paper_special=data, start=data["start"], goal=data["goal"], waypoints=[])
+            config.pop("required_map_sha256", None)
+            config["transport_task"]["goal_heading_free"] = True
+            config["transport_task"]["offsets"] = data["support_offsets"]
+            config["planner_overrides"].pop("align_terminal_chassis", None)
+            config["planner_overrides"]["timing_limits"].update(data["limits"])
     write_config(output, config, args.dry_run)
 
 

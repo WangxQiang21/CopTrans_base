@@ -194,8 +194,10 @@ struct Status
   double callback_interval_s{};
   std::optional<ControlTiming> timing;
   std::optional<sccc::Observation> synchronized_observation;
+  std::optional<std::array<double, 3>> correction_world;
   std::optional<double> phase_rate;
   uint64_t gate{};
+  bool paper_telemetry{};
 };
 
 void json_number(std::ostream & stream, double value)
@@ -271,6 +273,13 @@ std_msgs::msg::String status_message(const Status & row, const std::string & alg
     json_mode(stream, out.reference ? std::optional<Mode>(out.reference->mode) : std::nullopt);
     stream << ",\"feedback_mode\":";
     json_mode(stream, row.feedback_mode);
+    if (row.paper_telemetry && out.reference) {
+      const auto & ref = *out.reference;
+      stream << ",\"reference_pose\":";
+      json_vec(stream, {ref.pose.x, ref.pose.y, ref.pose.yaw});
+      stream << ",\"reference_feedforward\":";
+      json_vec(stream, {ref.twist.vx, ref.twist.vy, ref.twist.wz});
+    }
     stream << ",\"requested_mode\":";
     json_mode(stream, out.requested_mode);
     stream << ",\"body_error\":";
@@ -305,6 +314,10 @@ std_msgs::msg::String status_message(const Status & row, const std::string & alg
              << ",\"commanded_stop\":" << (obs.commanded_stop ? "true" : "false") << '}';
       stream << ",\"sccc_gate\":" << row.gate;
       if (row.phase_rate) {stream << ",\"sccc_alpha\":" << *row.phase_rate;}
+      if (row.correction_world) {
+        stream << ",\"sccc_correction_world\":";
+        json_vec(stream, *row.correction_world);
+      }
       if (out.coupling_requested) {
         const auto & delta = *out.coupling_requested;
         stream << ",\"sccc_requested_correction\":";
@@ -359,6 +372,7 @@ public:
     permit_topic_(declare_parameter("permit_topic", std::string{})),
     future_window_(declare_parameter("future_start_window_s", 0.)),
     timing_enabled_(declare_parameter("timing_telemetry", timing_directory_configured())),
+    paper_telemetry_(std::getenv("COPTRANS_PAPER_BATCH") != nullptr),
     engine_(config_, algorithm_ == "pid")
   {
     if (algorithm_ != "nonlinear" && algorithm_ != "pid") {
@@ -436,6 +450,8 @@ public:
           if (phase_ && phase->start == phase_->start && phase->tick_seq <= phase_->tick_seq) {return;}
           phase_ = std::move(phase);
         }, control_options);
+    }
+    if (transport_control_ != "baseline" || paper_telemetry_) {
       sccc_mode_sub_ = create_subscription<std_msgs::msg::String>("sccc_mode_state", 5,
         [this](const std_msgs::msg::String & msg) {
           Actuator state;
@@ -718,6 +734,7 @@ private:
     row.model_sha256 = plan_->model_sha256;
     row.now = ros_now;
     row.output = output;
+    row.paper_telemetry = paper_telemetry_;
     // Re-announce successful preflight during the stationary, pre-epoch wait.
     // DDS discovery may complete after this tracker's one-shot admission event.
     row.native_ready_to_start = plan_->model_sample && engine_.active() && output.phase == Phase::WaitStart;
@@ -726,7 +743,7 @@ private:
       if (output.reference) {
         row.body_error = state->pose.error_to(output.reference->pose);
       }
-      if (transport_control_ != "baseline" && plan_->vehicle_ids.size() > 1 && actuator_) {
+      if ((paper_telemetry_ || (transport_control_ != "baseline" && plan_->vehicle_ids.size() > 1)) && actuator_) {
         row.synchronized_observation = sccc::Observation{
           {state->pose.x, state->pose.y, state->pose.yaw}, {state->twist.vx, state->twist.vy, state->twist.wz},
           state->stamp, seconds(actuator_->stamp_ns), seconds(actuator_->request_ns), actuator_->mode,
@@ -734,6 +751,7 @@ private:
         if (const auto shared = shared_phase(ros_now)) {
           row.phase_rate = shared->rate;
           row.gate = shared->gate;
+          if (paper_telemetry_) {row.correction_world = shared->correction_world[0];}
         }
       }
     }
@@ -881,7 +899,7 @@ private:
   const Configuration config_;
   const std::string algorithm_, transport_control_, permit_topic_;
   const double future_window_;
-  const bool timing_enabled_;
+  const bool timing_enabled_, paper_telemetry_;
   std::string expected_frame_;
   Execution engine_;
   rclcpp::CallbackGroup::SharedPtr control_group_;

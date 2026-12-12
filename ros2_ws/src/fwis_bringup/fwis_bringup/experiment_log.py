@@ -16,7 +16,9 @@ import yaml
 
 
 TOTAL_BUDGET = 5_000_000_000
-RUN_BUDGET = 4_000_000
+PAPER_TELEMETRY = os.environ.get("COPTRANS_PAPER_BATCH") == "1"
+RUN_BUDGET = 32_000_000 if PAPER_TELEMETRY else 4_000_000
+ARTIFACT_LIMIT = 256_000_000 if PAPER_TELEMETRY else 24_000_000
 BLOCK_SIZE = 4096
 METADATA_HEADROOM = 32_768
 SCHEMA = 1
@@ -103,7 +105,7 @@ def collect(spool, destination, *, final=False):
         if not source.is_file():
             return False
         archived_name = name + (".gz" if compressed else "")
-        if essential or source.stat().st_size <= 24_000_000:
+        if essential or source.stat().st_size <= ARTIFACT_LIMIT:
             data = source.read_bytes()
             if compressed:
                 data = gzip.compress(data, compresslevel=5, mtime=0)
