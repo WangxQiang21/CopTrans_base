@@ -501,7 +501,7 @@ std::optional<Plan> fit_passage(
 
 } // namespace
 
-void refine_passage_junctions(const Request & r, Plan & plan, const Run & run)
+static void refine_junctions(const Request & r, Plan & plan, const Run & run, bool standalone)
 {
   if(run.stop() || !r.grid || r.vehicles.size()!=1 || r.cargo ||
      std::any_of(plan.phases.begin(),plan.phases.end(),[](const Phase& p){return p.kind==Kind::Hold;}))return;
@@ -513,14 +513,14 @@ void refine_passage_junctions(const Request & r, Plan & plan, const Run & run)
   std::vector<Phase> motions;
   for(const auto& p:plan.phases)if(p.kind==Kind::Motion)motions.push_back(p);
   const auto drive=[](const Phase& p){return p.mode==Mode::A;};
-  if(std::count_if(motions.begin(),motions.end(),drive)<2 || fit.stop())return;
+  if((standalone?motions.size()<2:std::count_if(motions.begin(),motions.end(),drive)<2) || fit.stop())return;
   BodySweep map(r,fit);
   if(!map.ready)return;
   const NearbyGaps nearby=[&](Pose2d p,double pad,std::vector<FootprintGap>& gaps){map.gaps(p,pad,gaps);};
   const auto join=[&](std::size_t first,std::size_t last){
     Route guide;
     for(std::size_t i=first;i<=last;++i){
-      if(!drive(motions[i]))continue;
+      if(!drive(motions[i]) && !(standalone && motions[i].mode==Mode::O))continue;
       const auto& motion=motions[i];
       for(std::size_t span=0;span<motion.pieces.size();++span){
         const auto& piece=motion.pieces[span];
@@ -552,7 +552,7 @@ void refine_passage_junctions(const Request & r, Plan & plan, const Run & run)
       for(std::size_t i=0;i<first;++i)append_motion(r,candidate,motions[i]);
       append_motion(r,candidate,solved.plan->phases.back());
       for(std::size_t i=last+1;i<motions.size();++i)append_motion(r,candidate,motions[i]);
-      if(duration(candidate)<=duration(plan)+1e-7 && prefer_single_passage(candidate,plan) &&
+      if(duration(candidate)<=duration(plan)+1e-7 && (standalone || prefer_single_passage(candidate,plan)) &&
          (!best || duration(candidate)<duration(*best)) &&
          certify(r,candidate,fit.end,fit.cancel).executable)best=std::move(candidate);
     }
@@ -568,6 +568,28 @@ void refine_passage_junctions(const Request & r, Plan & plan, const Run & run)
     std::size_t end=i+1;
     while(end<motions.size() && drive(motions[end]) && motions[end].gear[0]==motions[i].gear[0])++end;
     for(std::size_t j=end;j-- >i+1 && !fit.stop();)if(join(i,j))break;
+  }
+  if(standalone){
+    // A near-longitudinal oblique leg may fit into an adjacent rolling A
+    // phase. Replace both shapes, never splice unmatched wheel boundaries.
+    for(std::size_t i=0;i+1<motions.size() && !fit.stop();++i){
+      const auto& a=motions[i];
+      const auto& b=motions[i+1];
+      if(a.gear[0]!=b.gear[0] || !((drive(a)&&b.mode==Mode::O)||(drive(b)&&a.mode==Mode::O)))continue;
+      const auto& oblique=drive(a)?b:a;
+      if(std::abs(evaluate_geometry(r,oblique,.5).bodies[0].oblique_angle)<.45)
+        join(i,i+1);
+    }
+    // A very short backtrack may be replaced by a different, single-gear
+    // spline. A failed full sweep or clock proof leaves both real stops.
+    for(std::size_t i=1;i+1<motions.size() && !fit.stop();++i){
+      const auto& middle=motions[i];
+      if(!drive(middle)||!drive(motions[i-1])||!drive(motions[i+1])||
+        motions[i-1].gear[0]!=motions[i+1].gear[0]||middle.gear[0]==motions[i-1].gear[0])continue;
+      const auto a=evaluate_geometry(r,middle,0.).reference;
+      const auto b=evaluate_geometry(r,middle,1.).reference;
+      if(std::hypot(a.x-b.x,a.y-b.y)<.4*r.limits.radius)join(i-1,i+1);
+    }
   }
   // Resolve the smallest heading discontinuities first, preserving both
   // endpoint poses, necessary gear handoffs and real lateral parking motions.
@@ -588,6 +610,16 @@ void refine_passage_junctions(const Request & r, Plan & plan, const Run & run)
     }
     if(!joined)break;
   }
+}
+
+void refine_passage_junctions(const Request& r,Plan& plan,const Run& run)
+{
+  refine_junctions(r,plan,run,false);
+}
+
+void refine_standalone_junctions(const Request& r,Plan& plan,const Run& run)
+{
+  refine_junctions(r,plan,run,true);
 }
 
 // Expand the same forward Ackermann primitives from both boundaries. The goal

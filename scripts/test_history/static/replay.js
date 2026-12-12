@@ -177,7 +177,7 @@ function phaseAt(model, phase, time) {
 
 // Only the display is sampled. The reference model and archived measures remain separate.
 export function analyticPlan(model) {
-  const frames = [], changes = [], ackermannStops = [];
+  const frames = [], changes = [], ackermannStops = [], reversals = [], spins = [];
   let start = 0, previous = null, lastAckermannGear = null;
   for (const phase of model.phases) {
     const steps = Math.max(1, Math.ceil(phase.duration/Math.max(.10, model.duration/10000)));
@@ -186,14 +186,17 @@ export function analyticPlan(model) {
       if (previous && previous !== phase.mode) {
         for (const id of model.ids) changes.push({t: start, vehicle: id, mode: phase.mode, pose: entry.poses[id]});
       }
-      if (model.ids.length === 1 && phase.mode === "A" && phase.gear[0] === lastAckermannGear) {
+      if (model.ids.length === 1 && phase.mode === "A" && lastAckermannGear !== null) {
         const id = model.ids[0];
-        ackermannStops.push({t:start, vehicle:id, pose:entry.poses[id]});
+        const marks = phase.gear[0] === lastAckermannGear ? ackermannStops : reversals;
+        marks.push({t:start, vehicle:id, pose:entry.poses[id]});
+      }
+      if (model.ids.length === 1 && phase.mode === "S") {
+        const id = model.ids[0];
+        spins.push({t:start, vehicle:id, pose:entry.poses[id]});
       }
       previous = phase.mode;
       lastAckermannGear = phase.mode === "A" ? phase.gear[0] : null;
-    } else if (phase.kind === "hold") {
-      lastAckermannGear = null;
     }
     for (let i = 0; i < steps; ++i) {
       const local = phase.duration*i/steps;
@@ -203,7 +206,7 @@ export function analyticPlan(model) {
   }
   const phase = model.phases.at(-1);
   frames.push({t: start, ...phaseAt(model, phase, phase.duration)});
-  return {frames, changes, ackermannStops};
+  return {frames, changes, ackermannStops, reversals, spins};
 }
 
 function firstAfter(frames, t) {
@@ -278,6 +281,17 @@ export function mountReplay(container, vehiclePanel, data, initialRate = 1) {
   const modesMeasured = actual.some(row => Object.values(row.modes || {}).some(Boolean));
   const aligned = both && finite(data.release_s);
   const gapList = data.gaps;
+  const solo = data.plan_model?.ids?.length === 1;
+  const plannedModes = new Set(data.plan_model?.phases.filter(p=>p.kind==="motion").map(p=>p.mode));
+  const plannedReversals = native?.reversals || [];
+  const plannedSpins = native?.spins || [];
+  const measuredEvents = !aligned || !solo ? [] : (data.actual_single_events || []).map(event=>{
+    const sample = sampleFrames(actual,event.begin_s+data.release_s,gapList);
+    const vehicle = data.plan_model.ids[0];
+    return {vehicle, pose:sample?.poses[vehicle], ...event};
+  }).filter(event=>event.pose);
+  const measuredStops = measuredEvents.filter(e=>e.event==="stop");
+  const measuredReversals = measuredEvents.filter(e=>e.event==="gear_reversal");
   let clock = hasActual ? "actual" : "plan";
   let platformOffset = 0;
   let lo = 0, hi = 0, now = 0, playing = false, rate = initialRate, tick = null, request = 0;
@@ -355,8 +369,14 @@ export function mountReplay(container, vehiclePanel, data, initialRate = 1) {
   const header = el("div", "", "panel-heading");
   header.append(el("h2", "车辆运动回放"), el("p", map ? "归档地图 · 米" : "坐标视图"));
   const legend = el("div", "", "map-legend");
-  for (const [text,style] of [[hasPlan ? "规划轨迹" : "", "planned"],[hasActual ? "实测轨迹" : "", "measured"],
-                             ["模式切换", "switch"],[ackermannStops.length ? "计划同向 A→A 停车" : "", "a-stop"]]) {
+  for (const [text,style] of [[solo ? (plannedModes.has("A") ? "计划 A" : "") : (hasPlan ? "规划轨迹" : ""), "planned"],
+                             [solo && plannedModes.has("O") ? "计划 O" : "", "oblique"],
+                             [plannedSpins.length ? "计划 S" : "", "spin"],
+                             [hasActual ? "实测轨迹" : "", "measured"],["模式切换", "switch"],
+                             [ackermannStops.length ? "计划同向 A→A 停车" : "", "a-stop"],
+                             [plannedReversals.length ? "计划换向" : "", "reverse"],
+                             [measuredStops.length ? "实测中途停车" : "", "measured-stop"],
+                             [measuredReversals.length ? "实测换向" : "", "measured-reverse"]]) {
     if (!text) continue;
     const chip = el("span", "", "legend-chip");
     chip.append(el("i","",style),text);
@@ -375,7 +395,7 @@ export function mountReplay(container, vehiclePanel, data, initialRate = 1) {
     toggle("实测", actualVisible, value => {actualVisible = value; draw();}, !hasActual),
     toggle("尾迹", tails, value => {tails = value; draw();}),
     toggle("编号", names, value => {names = value; draw();}),
-    toggle(ackermannStops.length ? "切换与停车点" : "切换点", switches, value => {switches = value; draw();}),
+    toggle(solo ? "换模、换向与停车点" : "切换点", switches, value => {switches = value; draw();}),
     ...ids.map(id => toggle("车 " + id, true, value => {if (value) vehicles.add(id); else vehicles.delete(id); draw();}))
   );
   const controls = el("div", "", "player");
@@ -471,6 +491,10 @@ export function mountReplay(container, vehiclePanel, data, initialRate = 1) {
   function path(rows, key, stroke, dashed, end, gaps = []) {
     ctx.beginPath();
     let down = false, previous = null, gapIndex = 0;
+    let mode = null;
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = dashed ? 1.65 : 1.9;
+    ctx.setLineDash(dashed ? [5,4] : []);
     for (const row of rows) {
       if (row.t > end) break;
       const pose = key === "cargo" ? row.cargo : row.poses[key];
@@ -482,12 +506,16 @@ export function mountReplay(container, vehiclePanel, data, initialRate = 1) {
       const [x,y] = pos(pose);
       if (down) ctx.lineTo(x,y);
       else ctx.moveTo(x,y);
+      if (solo && dashed && mode!==row.modes[key]) {
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(x,y);
+        mode = row.modes[key];
+        ctx.strokeStyle = mode==="O" ? "#b77913" : "#356baf";
+      }
       down = true;
       previous = row.t;
     }
-    ctx.strokeStyle = stroke;
-    ctx.lineWidth = dashed ? 1.65 : 1.9;
-    ctx.setLineDash(dashed ? [5,4] : []);
     ctx.stroke();
     ctx.setLineDash([]);
   }
@@ -598,12 +626,24 @@ export function mountReplay(container, vehiclePanel, data, initialRate = 1) {
     }
     if (planVisible) switchMarks(planChanges, true);
     if (actualVisible) switchMarks(data.actual_switches,false);
-    if (planVisible && switches) {
-      for (const stop of ackermannStops) {
-        if (!stop.pose || !vehicles.has(stop.vehicle)) continue;
-        const [x,y] = pos(stop.pose);
-        ctx.beginPath(); ctx.arc(x,y,5,0,2*Math.PI);
-        ctx.lineWidth = 2; ctx.strokeStyle = "#813b69"; ctx.stroke();
+    if (solo && switches) {
+      for (const [visible,events,shape,tone] of [
+        [planVisible,plannedSpins,"spin","#864fa4"],
+        [planVisible,ackermannStops,"circle","#813b69"],
+        [planVisible,plannedReversals,"box","#356baf"],
+        [actualVisible,measuredStops,"circle","#157b65"],
+        [actualVisible,measuredReversals,"dot","#157b65"]]) {
+        if (!visible) continue;
+        for (const mark of events) {
+          if (!mark.pose || !vehicles.has(mark.vehicle)) continue;
+          const [x,y] = pos(mark.pose);
+          ctx.beginPath();
+          if (shape==="circle") ctx.arc(x,y,events===measuredStops ? 7 : 5,0,2*Math.PI);
+          else if (shape==="spin") ctx.arc(x,y,10,-Math.PI*.3,Math.PI*1.37);
+          else if (shape==="box") ctx.rect(x-4,y-4,8,8);
+          else ctx.rect(x-1.5,y-1.5,3,3);
+          ctx.lineWidth = 1.8; ctx.strokeStyle = tone; ctx.stroke();
+        }
       }
     }
     endpoint(data.conditions.start,"起点","#116356");
@@ -626,6 +666,9 @@ export function mountReplay(container, vehiclePanel, data, initialRate = 1) {
       if (motion && phase) status.push("计划 " + (phase==="行驶" ? motion : phase+" "+motion));
       const mode = scene.actual?.modes?.[active], odom = scene.actual?.odom?.[active];
       if (mode) status.push("实测 "+mode);
+      if (measuredStops.some(e=>now>=e.begin_s+data.release_s && now<=e.end_s+data.release_s)) {
+        status.push("中途停车");
+      }
       if (odom && finite(odom[0]) && finite(odom[1])) {
         status.push("车速 "+Math.hypot(odom[0],odom[1]).toFixed(2)+" m/s");
       }

@@ -1,5 +1,6 @@
 #include "fwis_hybrid_joint_ros/inputs.hpp"
 #include "fwis_hybrid_joint/assembly_geometry.hpp"
+#include "fwis_hybrid_joint/single_planner.hpp"
 #include "cargo_footprint_trace.hpp"
 #include <nav_msgs/msg/path.hpp>
 #include <std_msgs/msg/u_int32.hpp>
@@ -14,8 +15,12 @@ class Planner final : public Inputs
 public:
   Planner()
   : Inputs("hybrid_joint_planner"), operator_confirmation(declare_parameter("operator_confirmation", false)),
-    assembly_approach(declare_parameter("assembly_approach", false))
+    assembly_approach(declare_parameter("assembly_approach", false)),
+    single_method(declare_parameter<std::string>("single_method", "aos"))
   {
+    if (single_method != "aos" && single_method != "hybrid_astar_a") {
+      throw std::invalid_argument("unknown single_method");
+    }
     output = create_publisher<Envelope>(model_topic(), durable());
     if (operator_confirmation) {
       preview_output = create_publisher<Envelope>("/hybrid_joint/preview", durable());
@@ -75,6 +80,7 @@ private:
   struct Preview {Work request;hj::Plan plan;};
   const bool operator_confirmation;
   const bool assembly_approach;
+  const std::string single_method;
   const std::string version = [] {
     const auto value = std::getenv("COPTRANS_TEST_VERSION");
     return value ? std::string(value) : std::string();
@@ -334,6 +340,7 @@ private:
       return;
     }
     if (!operator_confirmation) {publish_single_trajectory(envelope);}
+    if (!assembly_approach) {stages["single_method"] = single_method;}
     single_status(
       "success id=" + std::to_string(
         c.id) + " source=hybrid_joint schema=" + schema + " solver_build=" + build_digest() + " legacy_fallback=false speed_profile=" +
@@ -404,6 +411,10 @@ private:
         }
         if (!settings.multi && assembly_approach) {
           return hj::solve_assembly_approach(context.request, deadline, [this] {return cancel.load();}, options);
+        }
+        if (!settings.multi) {
+          return hj::solve_single(context.request, deadline, [this] {return cancel.load();},
+            single_method == "hybrid_astar_a");
         }
         return hj::solve(context.request, deadline, [this] {return cancel.load();}, options);
       });

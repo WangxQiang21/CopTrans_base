@@ -11,7 +11,7 @@ from secrets import compare_digest, token_urlsafe
 from threading import RLock
 from urllib.parse import parse_qs, urlsplit
 
-from archive import ArchiveIndex, PROJECT, mapping, number, within
+from archive import ArchiveIndex, PROJECT, mapping, number, paper_batch_id, within
 from evaluation import QUADRATURE, bernstein, cargo_length, phase_counts
 from replay import endpoints, map_payload, maps, motion, plan, run_detail, trace, transport_clock
 
@@ -77,7 +77,8 @@ def thesis_v21_rows(batch):
                     observed=receipts.get(("single-exe",case,method),{})
                     path=result.get("path_length_m")
                     forward=result.get("a_forward_m")
-                    data.update(path_m=path,forward_ackermann_m=forward,
+                    data.update(planning_s=result.get("planning_wall_all_s",data.get("planning_s")),
+                                path_m=path,forward_ackermann_m=forward,
                                 forward_share_pct=100.*forward/path if forward is not None and path else None,
                                 oblique_m=result.get("o_m"),reverse_ackermann_m=result.get("a_reverse_m"),
                                 actual_reverse_ackermann_m=actual.get("actual_reverse_m"),actual_s=actual.get("actual_s"),
@@ -92,6 +93,8 @@ def thesis_v21_rows(batch):
                                 extensions={v:t["motion_extension_s"] for v,t in cars.items()})
                 metrics=data.get("metrics",{}).copy()
                 metrics.update({k:v for k,v in result.items() if k.endswith(("_s","_m","_rad","_mps"))})
+                if stage=="single" and actual.get("tracking_position_rmse_m") is not None:
+                    metrics["rmse_m"]=actual["tracking_position_rmse_m"]
                 if stage.startswith("control"):
                     metrics["rmse_m"]=result.get("tracking_position_rmse_m",metrics.get("rmse_m"))
                     data.update(actual_s=result.get("actual_s"),max_pairwise_spacing_error_m=result.get("spacing_peak_m"),
@@ -319,16 +322,19 @@ class HistoryHandler(BaseHTTPRequestHandler):
             self.send((STATIC / name).read_bytes(), mime + "; charset=utf-8")
             return
         if route.path == "/api/thesis":
-            protocols = sorted({path for root in self.server.index.roots
-                                for path in root.glob("*/protocol.json")},
-                               key=lambda path: path.stat().st_mtime, reverse=True)
-            batches = [p.parent.name for p in protocols]
+            sources = {path for root in self.server.index.roots for path in root.glob("*/protocol.json")
+                       if not path.is_symlink() and not path.parent.is_symlink()}
+            extras = {path for source in sources if (path:=within(source.parent,"sensitivity/protocol.json"))
+                      and (path.parent/"summary/cases.json").exists()}
+            protocols = sorted(sources | extras,key=lambda path: path.stat().st_mtime, reverse=True)
+            batches = [paper_batch_id(p.parent) for p in protocols]
             choice = parse_qs(route.query).get("batch", [None])[0]
-            chosen = next((p for p in protocols if choice is None or p.parent.name == choice), None)
+            chosen = next((p for p in protocols if choice is None or paper_batch_id(p.parent) == choice), None)
             if chosen and choice is None and json.loads(chosen.read_text()).get("study") in ("single_budget_sensitivity","single_unbounded"):
                 # A supplementary offline study should not replace the main matrix landing page.
                 chosen=next((p for p in protocols if (p.parent/"summary/cases.json").exists()
-                             and "planning" in json.loads(p.read_text()).get("cases",{})),chosen)
+                             and json.loads(p.read_text()).get("study") not in
+                             ("single_budget_sensitivity","single_unbounded")),chosen)
             if not chosen:
                 self.json(dict(batches=batches, sections={}))
                 return
@@ -338,11 +344,13 @@ class HistoryHandler(BaseHTTPRequestHandler):
                 sensitivity=json.loads(comparison.read_text()) if comparison.is_file() else None
                 extra=chosen.parent/"summary/unbounded.json"
                 unbounded=json.loads(extra.read_text()) if protocol.get("study")=="single_unbounded" and extra.is_file() else None
-                self.json(dict(batches=batches,batch=chosen.parent.name,build=protocol["build"],v21=True,
+                self.json(dict(batches=batches,batch=paper_batch_id(chosen.parent),build=protocol["build"],v21=True,
+                               study=protocol.get("study"),single_upgrade=bool(protocol.get("single_labels")),
                                sensitivity=sensitivity,unbounded=unbounded,single_budget_s=protocol.get("single_budget_s"),
                                sections=thesis_v21_rows(chosen.parent),started_at=protocol["started_at"],
-                               single_labels={"aos":"AOS","hybrid_astar_a":"前后阿克曼 Hybrid A*",
-                                              "bidirectional_a":"双向 Hybrid A*（纯 A）"}))
+                               single_labels=protocol.get("single_labels") or {
+                                   "aos":"AOS","hybrid_astar_a":"前后阿克曼 Hybrid A*",
+                                   "bidirectional_a":"双向 Hybrid A*（纯 A）"}))
                 return
             sections = {}
             for stage, cells in protocol["cases"].items():

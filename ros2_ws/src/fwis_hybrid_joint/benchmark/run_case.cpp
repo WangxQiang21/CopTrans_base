@@ -7,7 +7,7 @@
 #include "fwis_hybrid_joint/formation_collision.hpp"
 #include "../src/mtcg_sections.hpp"
 #include "../src/search_internal.hpp"
-#include "ackermann_hybrid_astar.hpp"
+#include "fwis_hybrid_joint/single_planner.hpp"
 #include <json/json.h>
 #include <algorithm>
 #include <cmath>
@@ -781,9 +781,11 @@ Value run(const Value& input) {
       options.reference_seed_yaw.push_back(heading.asDouble());
     }
   }
-  std::optional<hj::benchmark::AckermannResult> ackermann;
-  if (operation=="hybrid_astar_a") ackermann=hj::benchmark::hybrid_astar_a(r,deadline);
-  auto solution=ackermann?std::move(ackermann->timed):
+  const bool ackermann=operation=="hybrid_astar_a";
+  const bool standalone=ackermann || (options.single_passage && !input.get("assembly_compact",false).asBool()
+    && options.initial_sequence.empty() && options.reference_seed.empty() && options.enable_edits);
+  hj::SingleStats stats;
+  auto solution=standalone?hj::solve_single(r,deadline,{},ackermann,&stats):
     operation=="retime_geometry"?hj::retime_geometry(r,plan(input["motion"],r.vehicles.size()),deadline):
     operation=="docking_graph"?hj::solve_docking_graph(r,deadline):
     operation=="assembly_approach"?hj::solve_assembly_approach(r,deadline,{},options):
@@ -802,19 +804,39 @@ Value run(const Value& input) {
   out["trace"]=json_array(solution.trace);
   out["stage_times"]["seed_s"]=solution.seed_seconds;
   out["stage_times"]["edit_s"]=solution.edit_seconds;
-  if (ackermann) {
+  if (standalone) {
     auto& times=out["stage_times"];
-    times["search_s"]=ackermann->search_s;
-    times["geometry_s"]=ackermann->geometry_s;
-    times["retime_s"]=ackermann->retime_s;
-    out["expansions"]=Json::UInt64(ackermann->expansions);
-    out["geometry"]=encode(ackermann->geometry,1);
-    out["arcs"]=Value(Json::arrayValue);
-    for (const auto& arc : ackermann->arcs)
-      out["arcs"].append(json_array(std::array{arc.travel,arc.curvature}));
-    out["geometry_waypoints"]=Value(Json::arrayValue);
-    for (const auto& pose : ackermann->waypoints)
-      out["geometry_waypoints"].append(json_array(std::array{pose.x,pose.y,pose.yaw}));
+    times["search_s"]=stats.search_s;
+    times["geometry_s"]=stats.geometry_s;
+    times["retime_s"]=stats.retime_s;
+    times["internal_certify_s"]=stats.internal_certify_s;
+    out["expansions"]=out["expanded_nodes"]=Json::UInt64(stats.expanded_nodes);
+    out["collision_queries"]=Json::UInt64(stats.collision_queries);
+    out["analytic_attempts"]=Json::UInt64(stats.analytic_attempts);
+    out["accepted_shortcuts"]=Json::UInt64(stats.accepted_shortcuts);
+    out["feasible_candidates"]=Json::UInt64(stats.feasible_candidates);
+    out["rejected_candidates"]=Json::UInt64(stats.rejected_candidates);
+    if(stats.feasible_candidates)out["minimum_duration_s"]=stats.minimum_s;
+    if(stats.clock_parent_plan)out["clock_parent_plan"]=encode(*stats.clock_parent_plan,1);
+    auto& trace=out["candidate_trace"];
+    trace=Value(Json::arrayValue);
+    for(const auto& row:stats.candidates){
+      Value item;
+      item["source"]=row.source;
+      item["reason"]=row.reason;
+      item["elapsed_s"]=row.elapsed;
+      item["selected"]=row.selected;
+      if(row.parent_index>=0)item["parent_index"]=row.parent_index;
+      if(row.seconds>0.)item["pure_a"]=row.pure_a;
+      if(row.seconds>0.){
+        item["duration_s"]=row.seconds;
+        item["length_m"]=row.length;
+        item["switches"]=row.switches;
+        item["stops"]=row.stops;
+        item["reversals"]=row.reversals;
+      }
+      trace.append(item);
+    }
   }
   out["stage_times"]["attempts"]=Value(Json::arrayValue);
   for(const auto& a:solution.attempts) {

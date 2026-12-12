@@ -998,6 +998,7 @@ async function thesisView(version, params) {
       Object.assign(aliases,{lazy:"Lazy",spatial_st:"SpatialST"});
     }
     const study=data.unbounded;
+    const mainSingle=data.study==="single_planner_upgrade";
     const section = data.single_budget_s || study ? "single" :
       Object.hasOwn(sections,params.get("section")) ? params.get("section") : "planning";
     const isControl=section.startsWith("control");
@@ -1007,6 +1008,8 @@ async function thesisView(version, params) {
     const budget=data.sensitivity;
     const title = study ? heading("单车规划 · 纯阿克曼不限求解时间",
       "原版与双向 Hybrid A* 各 18 次 · AOS 复用 8 秒主实验 · 任务时限均为 300 秒",previous) :
+      mainSingle ? heading("单车规划 · 8 秒预算",
+      "六张地图 · 每种方法每图三次离线规划 · Gazebo 以 B0 跟踪首条通过认证的参考",previous) :
       data.single_budget_s ? heading("单车规划 · "+data.single_budget_s+" 秒预算",
       "离线补充实验 · 六张地图 · 每种方法每图三次 · 计划时长与实际执行分开记录",previous) :
       heading("论文实验","固定地图、车辆起点和货物位姿",previous);
@@ -1064,7 +1067,10 @@ async function thesisView(version, params) {
         const execution=element("div",[num(r.actual_s),r.execution_status && r.execution_status!=="passed" ?
           small(states[r.execution_status] || r.execution_status) : Number.isFinite(r.metrics?.rmse_m)?
           small("位置 RMSE "+num(r.metrics.rmse_m,3)+" m"):null]);
-        result.push(execution,num(r.path_m,2),element("div",[num(r.forward_ackermann_m),
+        if(data.single_upgrade) {
+          result.push(execution,num(r.path_m,2),num(r.first_certified_s),num(r.switches,0),num(r.gear_changes,0),
+            num(r.stop_events,0),num(r.prepare_s),num(r.min_clearance_m,3),modes(r));
+        } else result.push(execution,num(r.path_m,2),element("div",[num(r.forward_ackermann_m),
           Number.isFinite(r.forward_share_pct)?small(num(r.forward_share_pct,1)+"%"):null]),num(r.oblique_m),num(r.switches,0),num(r.prepare_s),modes(r),
           reverse(r.reverse_ackermann_s,r.reverse_ackermann_m),
           reverse(r.actual_reverse_ackermann_s,r.actual_reverse_ackermann_m),num(r.actual_longitudinal_reverse_m));
@@ -1089,7 +1095,9 @@ async function thesisView(version, params) {
     });
     const headers=["用例","算法","结果",isControl?"参考轨迹规划 (s)":"规划耗时 (s)","计划执行 (s)"];
     if(section==="single") {
-      headers.push("实际执行 (s)","路径 (m)","前进 A (m)","O 平移 (m)","切换 (次)","Prepare (s)","计划运动模式","计划 A 倒车 (s)","实测 A 倒车 (s)","实测纵向后退 (m)");
+      if(data.single_upgrade) headers.push("实际执行 (s)","路径 (m)","首条认证 (s)","换模 (次)","换向 (次)",
+        "停车 (次)","调轮 (s)","采样净空 (m)","首条计划模式");
+      else headers.push("实际执行 (s)","路径 (m)","前进 A (m)","O 平移 (m)","切换 (次)","Prepare (s)","计划运动模式","计划 A 倒车 (s)","实测 A 倒车 (s)","实测纵向后退 (m)");
     }
     if(isControl)headers.push("联调接收及认证 (s)");
     if(section==="planning")headers.push("切换次数","倒车 A (s)");
@@ -1108,6 +1116,7 @@ async function thesisView(version, params) {
       "control-b":"B0 分别执行四种参考，表中分开列出名义初态和偏差初态。",
       "control-g":"同步换模使用同一条参考，逐组改变第二辆车的模式完成延迟。",
       "control-d":"同一斜行参考下改变初始偏差或第二辆车的响应，其他车辆维持名义设置。"});
+    if(data.single_upgrade) explanations.single="规划耗时取全部有效返回的中位数，含超时。路径、换模、中途停车、前后换向和调轮时间取通过认证的计划中位数。采样净空采用实体车身，独立连续认证另行检查。回放取首条通过认证的计划。";
     if(data.selection?.selected) {
       const winner=data.selection.selected, total=new Set(data.sections.planning.map(row=>row.case)).size;
       explanations.control+=" 本批次选用 "+(aliases[winner]||winner)+"，规划通过 "+data.selection.passed[winner]+"/"+total+" 例。";
@@ -1121,6 +1130,11 @@ async function thesisView(version, params) {
     });
     const panel=element("section",[element("h2",sections[section]),element("p",explanations[section],"muted"),
                                   variants.length>1?element("p",coverage.join("　　")):null],"panel");
+    if(mainSingle && data.batches.includes(data.batch+"/sensitivity")) {
+      const more=element("a","查看 30 秒离线补充实验","button");
+      more.href="#paper?"+new URLSearchParams({batch:data.batch+"/sensitivity",section:"single"});
+      panel.append(more);
+    }
     if(study){
       const link=element("a","查看原始主实验与闭环记录","button");
       link.href="#paper?"+new URLSearchParams({batch:study.main,section:"single"});
@@ -1212,12 +1226,18 @@ async function thesisView(version, params) {
         ["计划 A 倒车 (s)","reverse_ackermann_s"],["计划 A 倒车 (m)","reverse_ackermann_m"],
         ["实测 A 倒车 (s)","actual_reverse_ackermann_s"],["实测 A 倒车 (m)","actual_reverse_ackermann_m"],
         ["计划纵向后退 (m)","longitudinal_reverse_m"],["实测纵向后退 (m)","actual_longitudinal_reverse_m"]);
+      if(data.single_upgrade && section==="single") {
+        fields.splice(2,fields.length,["首条认证 (s)","first_certified_s"],["计划路径 (m)","path_m"],
+          ["计划前后换向 (次)","gear_changes"],["计划中途停车 (次)","stop_events"],["计划调轮 (s)","prepare_s"]);
+        if(mainSingle) fields.splice(2,0,["实际执行 (s)","actual_s"]);
+      }
       const pairs = rows.filter(r=>r.variant===newer).map(current=>{
         const base=rows.find(r=>r.case===current.case && r.variant===old);
         const match=section==="single" && !data.v21?checkedConditions(current,base):{ok:true,labels:[]};
         const comparableExecution=match.ok && base?.measurement==="closed_loop" &&
           current.measurement==="closed_loop" && same(base.execution_conditions,current.execution_conditions)
-          || data.v21 && base?.measurement==="headless" && current.measurement==="headless";
+          || data.v21 && base?.measurement==="headless" && current.measurement==="headless"
+          && base.execution_status==="passed" && current.execution_status==="passed";
         return {current,base,match,comparableExecution};
       });
       const changes=fields.map(([label,key])=>{
@@ -1236,7 +1256,7 @@ async function thesisView(version, params) {
       });
       panel.append(element("h3","同用例比较"),choices.length>1?field("比较算法",selector):element("p",(aliases[newer]||newer)+" 对比 "+(aliases[old]||old)),
         table(["指标","改善","回退","持平","未能对比","回退用例和差值"],changes));
-      if(section==="single") {
+      if(section==="single" && !data.single_upgrade) {
         const values = pairs.map(({current,base,match,comparableExecution})=>{
           const comparison = study && newer==="aos" ? "同输入，求解时限不同" : match.ok ? (comparableExecution ? "规划与实测条件一致" :
             base?.measurement==="closed_loop" && current.measurement==="closed_loop" ?

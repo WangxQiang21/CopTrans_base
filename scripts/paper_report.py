@@ -25,7 +25,7 @@ GLOSSARY={"pending":"待运行","running":"进行中","not_run":"未执行","uns
           "timeout":"超时","no_solution":"未求得解","certification_failed":"认证未通过","safety_stop":"保护停止",
           "collision":"碰撞","terminal_error":"终态超差","infra_error":"设施异常","passed":"通过"}
 METRICS=("""
-planning_s solve_wall_s audit_wall_s first_certified_s planned_s actual_s a_s o_s s_s prepare_s hold_s
+planning_s solve_wall_s audit_wall_s first_certified_s stop_events planned_s actual_s a_s o_s s_s prepare_s hold_s
 path_length_m a_forward_m a_reverse_m o_m switches enroute_spins gear_changes prepare_count same_mode_stops
 min_clearance_m min_cargo_clearance_m min_pair_clearance_m cargo_center_length_m min_environment_sample_m
 min_pair_gap_certified_m dock_pair_queries route_search_calls schedule_calls distinct_assignments_evaluated
@@ -105,7 +105,7 @@ def tex(path,text):
 
 
 class Archive:
-    def __init__(self,batch,control_batch=None):
+    def __init__(self,batch,control_batch=None,*,history_only=False):
         self.batch=batch
         self.protocol=read(batch/"protocol.json")
         self.progress=read(batch/"progress.json")
@@ -144,6 +144,8 @@ class Archive:
                     attempt.update(recorded_status=attempt["status"],status=status)
                 if attempt.get("phases"):
                     attempt["phase_count"]=len(attempt["phases"])
+                    if attempt["section"]=="single":
+                        attempt["stop_events"]=max(0,sum(p["kind"]=="motion" for p in attempt["phases"])-1)
                 if attempt["section"]=="planning" and status=="passed":
                     attempt["first_certified_return_s"]=attempt["planning_s"]
                 if attempt["section"]=="assembly" and status=="passed":
@@ -195,19 +197,26 @@ class Archive:
                     if numbers:
                         row.update({metric:median(numbers),metric+"_min":min(numbers),
                                     metric+"_max":max(numbers),metric+"_n":len(numbers)})
+                if stage=="single" and self.protocol.get("single_labels"):
+                    walls=[r["solve_wall_s"] for r in sample
+                           if r.get("solve_wall_s") is not None and r["status"]!="infra_error"]
+                    if walls:
+                        row["planning_wall_all_s"]=median(walls)
                 rows.setdefault(case,{})[method]=row
             self.sections[stage]=rows
         summary=batch/"summary"
+        write(summary/"cases.json",self.sections)
+        write(summary/"progress.json",dict(offline_protocol_sha256=self.protocol["protocol_sha256"],
+              control_protocol_sha256=self.control_protocol["protocol_sha256"] if self.control_protocol else None,
+              counts=dict(Counter(row["final_status"] for row in self.slots)),slots=self.slots))
+        if history_only:
+            return
         export_csv(summary/"runs.csv",self.slots)
         export_csv(summary/"metrics_by_run.csv",self.trials)
         export_csv(summary/"metrics_by_case.csv",[r for ss in self.sections.values() for mm in ss.values() for r in mm.values()])
         export_csv(summary/"failures.csv",self.failures)
         export_csv(summary/"raw_archives.csv",self.raw_archives)
         self.summary_hash=digest(summary/"metrics_by_case.csv")
-        write(summary/"cases.json",self.sections)
-        write(summary/"progress.json",dict(offline_protocol_sha256=self.protocol["protocol_sha256"],
-              control_protocol_sha256=self.control_protocol["protocol_sha256"] if self.control_protocol else None,
-              counts=dict(Counter(row["final_status"] for row in self.slots)),slots=self.slots))
         mismatch=[]
         for stage,cases in self.sections.items():
             for c,models in cases.items():

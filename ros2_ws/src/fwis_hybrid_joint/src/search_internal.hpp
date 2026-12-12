@@ -33,6 +33,7 @@ std::optional<Plan> single_corridor_cruise(const Request&,const Route& guide,con
 std::optional<Plan> forward_trees(const Request&,const Run&,const std::function<double(Pose2d,bool)>&);
 std::optional<Plan> single_channel_motion(const Request&,const Route&,const Run&);
 std::optional<Plan> single_channel_motion(const Request&,const Plan&,const Run&);
+void refine_standalone_junctions(const Request&,Plan&,const Run&);
 void refine_passage_junctions(const Request&,Plan&,const Run&);
 std::optional<Plan> single_forward_fit(const Request&,const Route&,const Run&);
 std::optional<Plan> single_narrow_docking(const Request&,const Route& guide,const Run&);

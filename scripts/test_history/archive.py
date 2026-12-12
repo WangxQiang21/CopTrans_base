@@ -166,6 +166,12 @@ class Run:
         return None
 
 
+def paper_batch_id(folder):
+    if folder.name == "sensitivity" and (folder.parent / "protocol.json").is_file():
+        return folder.parent.name + "/sensitivity"
+    return folder.name
+
+
 class ArchiveIndex:
     def __init__(self, roots):
         self.roots = tuple(dict.fromkeys(path.expanduser().resolve() for path in roots))
@@ -191,6 +197,8 @@ class ArchiveIndex:
                 protocol = self.load(folder, "protocol.json", errors)
                 for trial in self.thesis_trials(folder, root, protocol):
                     runs[trial.record["id"]] = trial
+                if protocol.get("study") == "single_planner_upgrade" and within(folder,"sensitivity/protocol.json"):
+                    walk(folder / "sensitivity",root,depth+1)
                 return
             if names & {"experiment.json", "result.yaml", "resolved_config.yaml"}:
                 run = self.loop(folder, root, errors)
@@ -266,7 +274,9 @@ class ArchiveIndex:
                 else:
                     metrics["assembly_s"] = number(row.get("planning_s"))
                 run = self.base(folder, batch, root, manifest, row, config, {}, "offline", metrics, warnings)
-                run.record.update(paper_batch=batch.name, paper_section=section, paper_variant=variant,
+                if section=="single" and protocol.get("single_labels"):
+                    run.record["planner"] = mapping(protocol["single_labels"]).get(variant,variant)
+                run.record.update(paper_batch=paper_batch_id(batch), paper_section=section, paper_variant=variant,
                                   vehicle_count=row.get("vehicle_count") or len(row.get("vehicle_starts", [])) or None)
                 yield run
 
@@ -347,6 +357,9 @@ class ArchiveIndex:
         run = self.base(folder, folder, root, manifest, raw, config, notes, kind,
                         loop_metrics(raw) if kind == "closed_loop" else offline_metrics(raw), warnings)
         if kind == "closed_loop":
+            method = mapping(config.get("planner_overrides")).get("single_method")
+            if method in ("aos","hybrid_astar_a") and config.get("task")=="single":
+                run.record["planner"] = "AOS Planner" if method=="aos" else "Hybrid A*"
             ids = mapping(config.get("transport_task")).get("vehicle_ids")
             if isinstance(ids, list) and ids:
                 run.record["vehicle_count"] = len(ids)

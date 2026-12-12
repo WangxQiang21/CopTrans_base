@@ -93,6 +93,8 @@ def parse_arguments(argv, scenarios, registry, experiments):
                         help="Select a named layout of the scenario for a new experiment")
     parser.add_argument("--transport-task", help="Select a task from transport_tasks.yaml")
     parser.add_argument("--planner-backend", help="Planner alias or ROS 2 backend ID")
+    parser.add_argument("--method", choices=("aos", "hybrid_astar_a"),
+                        help="Single vehicle only: AOS Planner (default) or Hybrid A*")
     parser.add_argument("--controller-backend", default="auto", help="auto, pid, nonlinear_feedback")
     parser.add_argument("--transport-control", type=str.lower, choices=("baseline", "sec", "sccc"),
                         help="B0 baseline, B1 SEC, or SCCC with cross-coupled feedback")
@@ -194,7 +196,12 @@ def parse_arguments(argv, scenarios, registry, experiments):
                      "For an automatic run, specify --experiment full_route without --interactive.")
     if args.interactive and args.headless:
         parser.error("--headless requires a fixed experiment or CTS case")
+    if args.method and (args.task != "single" or args.replay):
+        parser.error("--method selects the planner for a new single-vehicle run or --retest")
     planners = registry["planners"][args.task]
+    if args.task == "single" and not args.replay:
+        # Old replay configs resolve their archived ROS backend separately.
+        planners = {"hybrid_joint": planners["hybrid_joint"]}
     planner_default = defaults["planners"][args.task]
     if args.architecture_profile == "baseline":
         planner_default = defaults.get("baseline_planners", {}).get(args.task, planner_default)
@@ -236,6 +243,10 @@ def resolve(argv, config_directory, scenario_directory, output, *, include_quali
     if args.list_backends:
         for task, planners in registry["planners"].items():
             print(f"{task} planners")
+            if task == "single":
+                print("  aos -> AOS Planner (default)")
+                print("  hybrid_astar_a -> Hybrid A*")
+                continue
             for name, backend_id in planners.items():
                 print(f"  {name} -> {backend_id}")
         print("controllers (both tasks)")
@@ -381,7 +392,8 @@ def resolve(argv, config_directory, scenario_directory, output, *, include_quali
     speeds = speed_profile.get(args.task, {}) | native_speed.get(args.task, {})
     if scene_task == "single":
         quality = overrides["quality"]
-        overrides = dict(overrides, quality=dict(quality, limits=quality["limits"] | speeds))
+        overrides = dict(overrides, quality=dict(quality, limits=quality["limits"] | speeds),
+                         single_method=args.method or "aos")
     else:
         overrides = dict(overrides, timing_limits=overrides["timing_limits"] | speeds)
     if alias == "hybrid_joint":

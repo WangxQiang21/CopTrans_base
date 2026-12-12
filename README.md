@@ -28,7 +28,8 @@ bash test --list-maps
 
 ```bash
 bash test single single_map04
-bash test --version v5 single single_map08 --experiment full_route
+bash test single single_map08 --method aos --experiment full_route
+bash test single single_map08 --method hybrid_astar_a --experiment full_route
 bash test double f_v5_1_trunk_transport --manual
 bash test double v4_d_rocket_hard
 bash test multi factory_indoor_01/paper_cts
@@ -36,7 +37,9 @@ bash test multi v4_a_jacket_hard --manual
 bash test --version v5 multi v4_c_launcher_hard --manual
 ```
 
-单车命令加 `--experiment full_route` 会直接执行该地图保存的起终点。v5 优先用前进 A 穿行，局部横移和原地调头分别用 O、S。历史页面按平移里程计算前进 A 占比，并用里程计单列实际向车尾行驶的距离。
+单车默认使用 **AOS Planner**（`--method aos`），在认证通过的阿克曼转向、斜行和原地转向组合中按计划行驶时间选优。**Hybrid A\***（`--method hybrid_astar_a`）只用前后阿克曼转向，允许停稳后换向。两种方法共用车辆参数、连续认证和 B0 控制器。v3、v4、v5 选择协同运输规划版本，独立单车规划在单车地图菜单后单独选择。
+
+单车命令省略 `--experiment full_route` 时可在 RViz 重新标点，加上该选项时使用该地图保存的起终点。加 `--dry-run` 可核对 `planner_overrides.single_method`、起终位姿和预算。
 
 `bash test single`、`bash test double` 和 `bash test multi` 直接打开对应地图菜单。双车和冻结场景直接写地图名时运行预设路线，加 `--manual` 后手动选点。固定地图可加 `--v41-stage assembly` 只执行集结，或加 `--v41-stage transport` 从预挂接点开始运输。
 
@@ -78,7 +81,7 @@ bash test --all-v41
 
 | 章节 | 命令 | 测试条件 |
 | --- | --- | --- |
-| 3.3 单车通行 | `bash test --paper single` | 6 个工况，前后阿克曼 Hybrid A* 和 AOS 各重复 3 次 |
+| 3.3 单车通行 | `bash test --paper single` | 6 个工况，Hybrid A* 和 AOS Planner 各重复 3 次 |
 | 3.3 单车执行 | `bash test --paper single-exe` | 每方法每工况执行首条通过认证的轨迹，使用同一 B0 |
 | 3.4 多车集结 | `bash test --paper assembly` | 9 个工况，Full、Lazy、SpatialST 各重复 3 次 |
 | 3.6 运输规划 | `bash test --paper planning` | 15 个工况，PPS、JMPS、MTCG 各重复 3 次 |
@@ -100,34 +103,25 @@ bash test --history
 
 闭环入口改动后，可在新控制批次通过 `--offline-reference` 使用已完成的离线批次。程序核对同一地图、任务和冻结参考。合并结果时向出图脚本传入 `--control-batch`。论文闭环轨迹记录的单次归档容量为 32 MB。
 
-### 单车求解时限复核
+### 仅运行单车实验
 
-主实验仍用 8 s。补充实验使用单独目录，两种方法都在六图上以 30 s 时限各跑三次。第二步只将前后阿克曼 Hybrid A* 的位置、航向和动作步长减半，在归档目录单独编译驱动，复用原配时库及认证程序。最后一步核对六图的请求、可执行文件和每轮返回值，生成汇总、局部对位图及论文数据。三步均为离线实验。
-
-```bash
-study=reports/runs/thesis_single_30s
-bash test --paper single --single-budget-s 30 --output "$study"
-source /opt/ros/humble/setup.bash
-source ros2_ws/install/setup.bash
-OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python3 scripts/paper_single_resolution.py "$study"
-python3 scripts/paper_single_evidence.py "$study" --baseline reports/runs/thesis_20261212_v21
-```
-
-在本地历史的「论文用例」中选择补充批次。表内单列每次求解耗时的中位数和扩展数，包含失败。待扩展节点耗尽与求解超时分开统计。对应的正文数据可用生成脚本的 `--latex` 参数导出到论文仓库的 `experiment_data/<批次>`。
-
-对同一批冻结请求，还可取消纯阿克曼规划器的求解时限及外层超时，复核原单向搜索与双向加权 Hybrid A*。两种搜索均允许前进和倒车，保留 300 s 的轨迹时长上限和原认证器。每组共 18 次离线求解。双向搜索取得首条认证解后再做同向段优化，不保证时间最优。下列命令在仓库根目录运行，`study` 指向上一步的 30 s 归档。
+在新目录中先做单车预检，再做 8 s 离线规划和 Gazebo 闭环，最后单独测试两种方法的 30 s 求解预算。预检及主批次均不启动集结、运输和协同控制实验。每种方法的离线重复按工况交替执行。每次调用从冷启动进程独立求解。车辆计划时长上限为 300 s。
 
 ```bash
+study="reports/runs/single_$(date +%Y%m%d_%H%M%S)"
+bash test --paper preflight --preflight-mode single --output "$study"
+bash test --paper single --output "$study"
+bash test --paper single-exe --output "$study"
+bash test --paper single --single-budget-s 30 --output "$study/sensitivity"
 source /opt/ros/humble/setup.bash
 source ros2_ws/install/setup.bash
-export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
-study=reports/runs/thesis_20261212_single_30s
-out=reports/runs/thesis_single_unbounded_recheck
-python3 scripts/paper_single_unbounded.py "$study" "$out/original" --original
-python3 scripts/paper_single_unbounded.py "$study" "$out/enhanced"
+python3 scripts/single_upgrade_metrics.py "$study"
+bash test --history
 ```
 
-已归档的对照可从 `bash test --history` 的「论文用例」选择 `thesis_20261212_single_exhaustive` 查看。该批次沿用主实验的 AOS 参考与闭环记录，另列双向纯 A 的闭环结果。离线求解用独立驱动，日常 `bash test` 的算法和时限不变。
+8 s 主批次包含 36 次离线规划和 12 个闭环槽位。指定相同的 `--output` 可续跑。对每个工况、每种方法，闭环按重复编号采用首条独立认证通过的 8 s 参考。没有合格参考的槽位标为未执行。每次只启动一套 Gazebo，不重新规划。30 s 补充批次只有 36 次离线规划。
+
+历史工作台在「论文用例」分开显示两个预算。规划耗时采用原生求解器计时，独立复核与外部进程时间另存。计划行驶时间包括调轮和停稳，实际行驶时间依据仿真时钟统计。统计脚本把逐次指标、失败清单和实测停车、换向记录写入 `$study/summary`。先前的单向搜索及不限时双向搜索归档仍可按历史批次读取。
 
 ## 规划版本与控制对比
 

@@ -5,7 +5,7 @@ from math import pi
 import pytest
 
 from archive import ArchiveIndex, NOTE_FILE, PROJECT, within
-from replay import map_payload, recorded_completion_clock, run_detail, transport_clock
+from replay import map_payload, recorded_completion_clock, run_detail, single_events, transport_clock
 
 
 def write(path, data):
@@ -20,6 +20,32 @@ def test_execution_clock_uses_controller_completion_for_the_admitted_plan():
     other = [dict(done, plan_id=1), dict(done, start_ns=0), dict(done, ros_time_ns=4*10**9)]
     assert transport_clock([permit, done, *other, finish]) == (1., 2.)
     assert transport_clock([permit, *other, finish]) == pytest.approx((1., 2.028))
+
+
+def test_single_replay_separates_budgets_and_ignores_stale_simulation_events(tmp_path):
+    batch = tmp_path / "single_upgrade"
+    case, method = "single_map05", "aos"
+    for root, study in ((batch, "single_planner_upgrade"), (batch/"sensitivity", "single_budget_sensitivity")):
+        write(root / "protocol.json", dict(schema="thesis-v2.1/1", study=study,
+              cases=dict(single=[[case, method]]), single_labels={method: "AOS Planner"}))
+        write(root / "single" / case / method / "result.json", dict(status="passed", case=case))
+    key = f"single-exe/{case}/{method}/01"
+    attempts = [f"{key}/{run}/result.json" for run in ("old", "latest")]
+    write(batch / "progress.json", dict(slots={key:dict(attempts=attempts)}))
+    stop = dict(event="stop", begin_s=1., end_s=1.5)
+    write(batch / "summary" / "events" / case / "aos.json", [dict(event="initial_rest",begin_s=0.), stop])
+    for name, receipt in zip(("old", "latest"), attempts):
+        write(batch / receipt, dict(archive=name))
+        write(tmp_path / name / "experiment.json", dict(batch_id=batch.name, test_type="closed_loop"))
+        write(tmp_path / name / "resolved_config.yaml", dict(task="single", scenario=case,
+              planner_overrides=dict(single_method=method)))
+        write(tmp_path / name / "result.yaml", dict(status="passed"))
+    index = ArchiveIndex([tmp_path])
+    index.scan()
+    assert {run.record["paper_batch"] for run in index.runs.values() if run.record["kind"]=="offline"} == {
+        "single_upgrade", "single_upgrade/sensitivity"}
+    assert {run.folder.name:single_events(run, []) for run in index.runs.values()
+            if run.record["kind"]=="closed_loop"} == {"old":[], "latest":[stop]}
 
 
 def test_completed_plan_keeps_simulation_time_when_timing_trace_is_missing():

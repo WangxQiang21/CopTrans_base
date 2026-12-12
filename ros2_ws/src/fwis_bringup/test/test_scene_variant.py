@@ -51,6 +51,11 @@ def test_new_experiments_use_qualified_backend_with_explicit_rollback(task, scen
     current = dry_run("--task", task, "--scenario", scenario)
     rollback = dry_run("--task", task, "--scenario", scenario, "--experiment", "full_route", "--planner-backend", "legacy",
                        "--architecture-profile", "baseline", "--tracker-implementation", "python")
+    if task == "single":
+        assert rollback.returncode != 0
+        assert current.returncode == 0
+        assert yaml.safe_load(current.stdout)["planner_backend"] == default_backend
+        return
     assert current.returncode == rollback.returncode == 0
     current, rollback = (yaml.safe_load(run.stdout) for run in (current, rollback))
     assert (current["architecture_profile"], current["tracking_implementation"]) == ("optimized", "cpp")
@@ -72,10 +77,17 @@ def test_optimized_features_can_be_retested_in_isolation():
     assert overrides["reachability_retime"] is False
 
 
-def test_explicit_planner_override_still_works():
-    process = dry_run("--task", "single", "--scenario", "single_map04", "--planner-backend", "continuous_mode_path")
-    assert process.returncode == 0, process.stderr
-    assert yaml.safe_load(process.stdout)["planner_backend"] == "single_continuous_mode_path"
+def test_single_method_selection_changes_only_the_method():
+    args = ("--task", "single", "--scenario", "single_map04")
+    ordinary = yaml.safe_load(dry_run(*args).stdout)
+    baseline = yaml.safe_load(dry_run(*args, "--method", "hybrid_astar_a").stdout)
+    assert ordinary == yaml.safe_load(dry_run(*args, "--method", "aos").stdout)
+    assert ordinary["planner_overrides"].pop("single_method") == "aos"
+    assert baseline["planner_overrides"].pop("single_method") == "hybrid_astar_a"
+    assert ordinary == baseline
+    assert dry_run(*args, "--planner-backend", "continuous_mode_path").returncode != 0
+    assert dry_run(*args, "--method", "legacy").returncode != 0
+    assert dry_run("--task", "multi", "--method", "aos").returncode != 0
 
 
 def test_interactive_entry_gets_the_same_optimized_defaults():

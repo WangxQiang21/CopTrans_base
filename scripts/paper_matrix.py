@@ -39,7 +39,8 @@ SINGLES = sorted(path.stem for path in (ROOT/'ros2_ws/src/ranger_mini_gz/scenari
 VERSIONS = ('v3','v4','v5')
 CONTROLS = ('baseline','sec','sccc')
 ASSEMBLY_METHODS = ("full","lazy","spatial_st")
-SINGLE_METHODS = ("hybrid_astar_a","aos")
+SINGLE_LABELS = {"hybrid_astar_a": "Hybrid A*", "aos": "AOS Planner"}
+SINGLE_METHODS = tuple(SINGLE_LABELS)
 ROUTES = ("INDOOR_S1_E","INDOOR_E_S2","INDOOR_S3_E",
           "V51_F_01","V51_F_FIELD","V51_F_RETURN",
           "V41_A_01","V41_A_02","V41_A_FIELD",
@@ -61,8 +62,10 @@ def matrix():
 
 def slots():
     for section,items in matrix().items():
-        for case in dict.fromkeys(c for c,_ in items):
+        for case_number,case in enumerate(dict.fromkeys(c for c,_ in items)):
             methods=[m for c,m in items if c==case]
+            if section in ("single","single-exe") and case_number % 2:
+                methods.reverse()
             for index in range(1 if section in ("single-exe","control") else 3):
                 offset=index%len(methods)
                 for method in methods[offset:]+methods[:offset]:
@@ -159,7 +162,8 @@ def backend(version):
 
 
 class Experiments:
-    def __init__(self, folder, reference_batch=None, *, single_budget_s=None):
+    def __init__(self, folder, reference_batch=None, *, single_budget_s=None, single_only=False):
+        self.single_only = single_only or single_budget_s is not None
         self.single_budget_s = single_budget_s
         self.folder = folder
         self.folder.mkdir(parents=True, exist_ok=True)
@@ -173,6 +177,8 @@ class Experiments:
         self.offline_inventory = None
         self.inventory = {}
         for stage, case, method, repeat in slots():
+            if self.single_only and stage not in ("single", "single-exe"):
+                continue
             if single_budget_s is not None and stage != "single":
                 continue
             if reference_batch and stage in ("single","assembly","planning"):
@@ -180,12 +186,14 @@ class Experiments:
             key = f"{stage}/{case}/{method}/{repeat:02}"
             self.inventory[key] = dict(section=stage, case=case, method=method, repeat=repeat,
                                        seed=repeat, status="pending", attempts=[])
-        pinned = {v: command(["git","rev-parse",ref]) for v,ref in zip(VERSIONS,("3bb5823c8","c79a0518d","HEAD"))}
-        provenance = {v: self.solver_artifacts(v) for v in VERSIONS}
+        versions = ("v5",) if self.single_only else VERSIONS
+        refs = dict(v3="3bb5823c8",v4="c79a0518d",v5="HEAD")
+        pinned = {v: command(["git","rev-parse",refs[v]]) for v in versions}
+        provenance = {v: self.solver_artifacts(v) for v in versions}
         body = dict(schema="thesis-v2.1/1", batch=folder.name, build=self.build, cases=matrix(),
                     slots=self.inventory, commit=command(["git","rev-parse","HEAD"]),
                     baselines=pinned, public_branches={b:command(["git","rev-parse",b])
-                                for b in ("v3-PPS","v4-JMPS","v5_MTCG")},
+                                for b in (() if self.single_only else ("v3-PPS","v4-JMPS","v5_MTCG"))},
                     four_mount_patch_sha256=file_sha(ROOT/"scripts/baseline_four_mounts.patch"),
                     release=provenance, controllers=CONTROLS,
                     reference_order=dict(single=["first certified repeat in the same method"],
@@ -197,19 +205,31 @@ class Experiments:
                                 audit="independent full trajectory audit outside solver clock",
                                 closed_loop="one Gazebo Sim 8 server, sim-time start to completion",
                                 sample_period_s=.1, nominal_control_hz=25, nominal_plant_feedback_hz=50),
-                    hybrid_astar_a=dict(xy_m=.1, yaw_deg=10, primitive_m=.2,
+                    single_labels=SINGLE_LABELS,
+                    hybrid_astar_a=dict(xy_m=.028, yaw_bins=96, primitive_m=[.32,.16,.08],
                                       curvature_fractions=[-1.,-.5,0.,.5,1.], radius_reserve=1.001,
-                                      max_arc_span_rad=.045,
-                                      gears=[1,-1], reverse_multiplier=1.15, gear_change_cost_m=.35,
-                                      heuristic="max of 2D obstacle grid distance, Euclidean and heading lower bound",
-                                      goal_connection="shared Reeds–Shepp; exact terminal; swept collision",
-                                      clock="common retime_geometry; rest before gear or wheel-angle changes"),
+                                      gears=[1,-1], reverse_multiplier=1.1, gear_change_cost_m=.42,
+                                      steering_change_cost_m=.18, heuristic_weight=5.,
+                                      heuristic="bidirectional obstacle and heading guidance",
+                                      goal_connection="signed analytic curves and continuous swept footprint",
+                                      clock="common geometry retiming and certification"),
+                    single_selection="certified time window max(0.10 s, 1% of minimum)",
                     configuration_hashes=self.freeze_inputs(),
                     code_sha256={name:file_sha(ROOT/name) for name in
                                  ("test","scripts/paper_matrix.py","scripts/paper_control_special.py",
                                   "scripts/paper_diagnostics.py")},
                     limits_policy="frozen case configuration; no geometry or acceptance changes",
                     complete_run_count=405)
+        if self.single_only:
+            stages={r["section"] for r in self.inventory.values()}
+            body.update(study="single_planner_upgrade",single_budget_s=8.,
+                        cases={s:pairs for s,pairs in matrix().items() if s in stages},
+                        complete_run_count=len(self.inventory),controllers=["baseline"],
+                        branch=command(["git","branch","--show-current"]),
+                        order=list(self.inventory),randomness="deterministic, seed is the repeat index only")
+            body["timing"].update(planning_start="native request conversion through certified search return",
+                                  cold_start=True,process_clock="external cold process including JSON IPC and diagnostics",
+                                  postprocessing="excluded independent verification and analysis")
         if single_budget_s is not None:
             body.update(study="single_budget_sensitivity", single_budget_s=single_budget_s,
                         cases={"single":matrix()["single"]}, complete_run_count=len(self.inventory))
@@ -218,11 +238,15 @@ class Experiments:
             previous = read_json(reference_batch/"progress.json")
             if source["protocol_sha256"] != previous["protocol_sha256"]:
                 raise ValueError("offline reference batch protocol mismatch")
-            if any(r["status"] in ("pending","running") and r["section"] in ("single","assembly","planning")
+            sections=("single",) if self.single_only else ("single","assembly","planning")
+            if self.single_only and (source.get("study")=="single_budget_sensitivity" or
+                    source.get("single_labels")!=SINGLE_LABELS or source["build"]!=self.build):
+                raise ValueError("single-exe requires 8 s references from the same single-planner build")
+            if any(r["status"] in ("pending","running") and r["section"] in sections
                    for r in previous["slots"].values()):
                 raise ValueError("offline reference batch has unfinished inputs")
-            if {k:v for k,v in source["configuration_hashes"].items() if not k.startswith("special/")} != {
-                    k:v for k,v in body["configuration_hashes"].items() if not k.startswith("special/")}:
+            if {k:v for k,v in source["configuration_hashes"].items() if k.split("/")[0] in sections} != {
+                    k:v for k,v in body["configuration_hashes"].items() if k.split("/")[0] in sections}:
                 raise ValueError("offline reference fixtures differ from the closed-loop fixtures")
             body["offline_reference"] = dict(batch=str(reference_batch),protocol_sha256=source["protocol_sha256"],
                                             source_build=source["build"])
@@ -277,7 +301,7 @@ class Experiments:
             cfg,scene,grid=self.inputs(case,single=True)
             req=self.single_request(cfg,scene,grid)
             checksums["single/"+case]=self.save_fixture("single",case,cfg,request=req)
-        if self.single_budget_s is not None:
+        if self.single_only:
             return checksums
         for case in ROUTES:
             cfg,scene,grid=self.inputs(case)
@@ -314,8 +338,12 @@ class Experiments:
         key=("single" if single else "planning",case)
         if key not in self.configs:
             self.configs[key]=config_for(case,single=single)
-            if single and self.single_budget_s is not None:
-                self.configs[key]["planner_overrides"]["solve_budget_s"]=self.single_budget_s
+            if single:
+                # Freeze the physical request once per map. Dispatch is per slot.
+                common=self.configs[key]["planner_overrides"]
+                common.pop("single_method",None)
+                if self.single_budget_s is not None:
+                    common["solve_budget_s"]=self.single_budget_s
         cfg=self.configs[key]
         scene=load_experiment_scene(cfg)
         map_key=(scene.name,scene.variant)
@@ -332,6 +360,11 @@ class Experiments:
                 source, source_cells=read_map(scene.source_map)
                 expected=file_sha(scene.source_map.parent/source["image"])
                 scale=source.get("runtime_scale",1.)
+                source_yaml=path/"source.yaml"
+                if not source_yaml.exists():
+                    shutil.copyfile(scene.source_map,source_yaml)
+                if file_sha(source_yaml)!=file_sha(scene.source_map):
+                    raise ValueError(f"source map metadata changed for {scene.name}")
                 if not np.array_equal(cells,source_cells) or abs(meta["resolution"]-source["resolution"]*scale)>1e-10:
                     raise ValueError(f"frozen single-car occupancy or scale differs for {scene.name}")
             else:
@@ -403,10 +436,16 @@ class Experiments:
     def evaluate_single(self, method, request, budget, folder, *, scene=None):
         result,elapsed=self.call("hybrid_astar_a" if method=="hybrid_astar_a" else "solve",request,budget,folder)
         plan=result.get("plan") or []
+        save(folder/"native-output.json.gz",result,compress=True)
+        trace=result.get("candidate_trace") or result.get("trace") or []
+        with (folder/"candidate_trace.jsonl").open("w") as stream:
+            for event in trace:
+                stream.write(json.dumps(event,allow_nan=False)+"\n")
         start=perf_counter()
         audit=native_call(self.executable,"certify",request,8.,plan=plan) if plan else {}
         audit_wall=perf_counter()-start if plan else None
         save(folder/"single.json.gz",dict(request=request,result=result,certificate=audit),compress=True)
+        save(folder/"certificate.json",audit or dict(executable=False,reason="no_returned_plan"))
         stages=result.get("stage_times",{})
         row=dict(raw_status=result.get("status"),reason=result.get("reason"),
                  actual_backend=result.get("actual_backend"),planning_s=elapsed,
@@ -417,8 +456,10 @@ class Experiments:
                  budget_s=budget,request_sha256=content_sha(request),certificate=audit.get("reason"),
                  independently_certified=audit.get("executable"),artifact=str(folder.relative_to(self.folder)))
         row["status"]=classify(result.get("status"),row["reason"])
-        if method=="hybrid_astar_a":
-            row["expansions"]=result.get("expansions")
+        row.update(planning_wall_s=result.get("wall_s"),process_wall_s=elapsed,
+                   deadline_overrun_s=result.get("deadline_overrun_s"),
+                   internal_certify_s=stages.get("internal_certify_s"),
+                   expansions=result.get("expansions"))
         if plan:
             expected="hybrid_astar_a" if method=="hybrid_astar_a" else "single_hybrid_joint_cpp"
             if row["actual_backend"]!=expected:
@@ -427,6 +468,8 @@ class Experiments:
                 row.update(status="certification_failed",reason="non_ackermann_motion")
             elif not audit.get("executable"):
                 row.update(status="certification_failed",reason=audit.get("reason","missing_audit"))
+            elif result.get("audit",{}).get("executable") is False:
+                row.update(status="certification_failed",reason="internal_certificate_rejected")
             elif budget is not None and row["solve_wall_s"]>budget:
                 row.update(status="timeout",reason="return_exceeded_planning_budget")
             else:
@@ -525,6 +568,12 @@ class Experiments:
                     continue
                 artifact=self.reference_batch/row["artifact"]/("single.json.gz" if stage=="single" else "transport.json.gz")
                 model=read_json(artifact)
+                if stage=="single" and (
+                        model["request"]!=read_json(self.folder/"fixtures"/stage/(case+".json"))["request"] or
+                        content_sha(model["request"])!=row["request_sha256"] or
+                        phase_hash(model["result"]["plan"],1)!=row["phase_sha256"] or
+                        not model["certificate"].get("executable")):
+                    raise ValueError("source reference differs from the independently certified slot")
                 reference=self.folder/"references"/case/(solver if stage=="single" else "transport")/"reference.json"
                 reference.parent.mkdir(parents=True,exist_ok=True)
                 candidate=dict(status="CERTIFIED_POLICY_COMPLIANT",reason="PAPER_FIXED_REFERENCE",
@@ -545,7 +594,7 @@ class Experiments:
             reference=self.reference(stage,case,variant)
             if not reference:
                 return dict(status="not_run",reason="no_certified_reference_in_frozen_repeat_order")
-            args=(["single",case,"--experiment","full_route"] if stage=="single-exe" else
+            args=(["single",case,"--method",variant,"--experiment","full_route"] if stage=="single-exe" else
                   ["--case",case,"--stage","transport","--transport-control",variant])
         else:
             try:
@@ -561,6 +610,8 @@ class Experiments:
         env=dict(os.environ,COPTRANS_PAPER_BATCH="1",COPTRANS_BATCH_ID=self.folder.name,
                  COPTRANS_CONTROL_REFERENCE=str(reference),COPTRANS_OPTIMIZATION_TITLE=f"论文 V2.1 · {stage}",
                  COPTRANS_OPTIMIZATION_SUMMARY=f"{case} / {variant} / {repeat:02d}")
+        if stage=="single-exe":
+            env["COPTRANS_OPTIMIZATION_TITLE"]="单车规划 · "+SINGLE_LABELS.get(variant, variant)
         if fixture:
             fixture_path=folder/"fixture.json"
             save(fixture_path,fixture)
@@ -653,7 +704,8 @@ class Experiments:
         row=dict((passed or rows)[0])
         row.update(repeats=len(rows),passed_repeats=len(passed))
         for field in ("planning_s","solve_wall_s","planned_s","switches","length_m","min_clearance_m"):
-            vals=[r[field] for r in passed if r.get(field) is not None]
+            source=rows if stage=="single" and field=="solve_wall_s" else passed
+            vals=[r[field] for r in source if r.get(field) is not None]
             if vals:
                 row[field]=median(vals)
         save(folder/"result.json",row)
@@ -667,7 +719,7 @@ class Experiments:
         parent.mkdir(exist_ok=True)
         cfg,scene,grid=self.inputs(SINGLES[0],single=True)
         real=self.single_request(cfg,scene,grid)
-        base_cfg=self.inputs("INDOOR_S1_E")[0]
+        base_cfg=None if self.single_only else self.inputs("INDOOR_S1_E")[0]
         for case in ("C-G01","C-D03"):
             if mode in ("offline","all"):
                 try:
@@ -700,6 +752,8 @@ class Experiments:
         for stage,case,method in (("single",SINGLES[0],"hybrid_astar_a"),("single",SINGLES[0],"aos"),
             ("assembly","AS02_01","full"),("planning","INDOOR_S1_E","v5"),
             ("planning","V41_C_01","v3"),("planning","V41_C_01","v4")):
+            if self.single_only and stage!="single":
+                continue
             folder=parent/stage/case/method
             folder.mkdir(parents=True,exist_ok=True)
             if not (folder/"result.json").exists():
@@ -766,14 +820,20 @@ def main():
     cli.add_argument("--method",action="append")
     cli.add_argument("--single-budget-s",type=float,
                      help="separate six-map sensitivity study, same solver time limit for both methods")
-    cli.add_argument("--preflight-mode",choices=("all","offline","closed-loop"),default="offline")
+    cli.add_argument("--preflight-mode",choices=("all","offline","closed-loop","single"),default="offline")
     cli.add_argument("--offline-reference",type=Path,
                      help="import certified references from a completed compatible offline batch")
     args=cli.parse_args()
     if args.single_budget_s is not None and (
             args.section!="single" or args.case or args.method or not 0 < args.single_budget_s <= 3600):
         cli.error("--single-budget-s requires single, both methods, all maps, and a budget in (0, 3600]")
+    if args.section in ("single","single-exe"):
+        if set(args.method or [])-set(SINGLE_METHODS):
+            cli.error("--method requires aos or hybrid_astar_a")
+        if set(args.case or [])-set(SINGLES):
+            cli.error("unknown single-vehicle case")
     if args.section=="list":
+        print("Single methods:", " / ".join(f"{label} (--method {name})" for name,label in SINGLE_LABELS.items()))
         counts=Counter(stage for stage,*_ in slots())
         for k,items in matrix().items():
             print(k,counts[k]," ".join(dict.fromkeys(c for c,_ in items)))
@@ -790,14 +850,30 @@ def main():
         if args.offline_reference and args.section not in (
                 "closed-loop","single-exe","control-b","control-g","control-d","control","preflight"):
             cli.error("--offline-reference is for closed-loop experiments")
+        single_only=args.section in ("single","single-exe") or (
+            args.section=="preflight" and args.preflight_mode=="single")
+        frozen=folder/"protocol.json"
+        if single_only and frozen.exists() and "planning" in read_json(frozen).get("cases",{}):
+            single_only=False  # allow selecting single slots in a full-matrix batch
         suite=Experiments(folder,args.offline_reference.resolve() if args.offline_reference else None,
-                          single_budget_s=args.single_budget_s)
+                          single_budget_s=args.single_budget_s,single_only=single_only)
         print("Paper results",folder,flush=True)
         if args.section in ("all","preflight"):
             suite.preflight(args.preflight_mode)
             if args.section=="preflight":
                 return
+        if args.section=="single-exe":
+            pending=[r for r in (suite.offline_inventory or suite.inventory).values()
+                     if r["section"]=="single" and selected("single-exe",r["case"],r["method"])
+                     and r["status"] in ("pending","running")]
+            if pending:
+                cli.error("complete the selected 8 s single slots before single-exe")
         suite.run(selected)
+        if suite.single_only:
+            from paper_report import Archive
+            summary=Archive(folder,history_only=True)
+            for error in summary.errors:
+                print("History warning",error,flush=True)
 
 
 if __name__=="__main__":

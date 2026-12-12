@@ -169,6 +169,11 @@ td .nowrap { white-space: nowrap; }
 .legend-chip i { display: inline-block; width: 17px; height: 6px; border-radius: 2px; background-color: var(--swatch,#536e7f); }
 .legend-chip i.planned { height: 0; border-bottom: 2px dashed #356baf; }
 .legend-chip i.measured { height: 0; border-bottom: 2px solid #24876f; }
+.legend-chip i.oblique { height: 0; border-bottom: 2px dashed #b77913; }
+.legend-chip i.spin { width: 13px; height: 13px; background: transparent; border: 2px solid #864fa4; border-radius: 50%; border-top-color: transparent; }
+.legend-chip i.reverse, .legend-chip i.measured-stop { width: 10px; height: 10px; border: 2px solid #356baf; background: transparent; }
+.legend-chip i.measured-stop { border-radius: 50%; border-color: #157b65; }
+.legend-chip i.measured-reverse { width: 6px; height: 6px; background: #157b65; }
 .legend-chip i.switch { height: 8px; width: 8px; background: #a34f17; transform: rotate(45deg); }
 .legend-chip i.a-stop { box-sizing: border-box; height: 10px; width: 10px; border: 2px solid #813b69; border-radius: 50%; background: transparent; }
 .player { display: grid; gap: 9px; padding: 12px 14px; }

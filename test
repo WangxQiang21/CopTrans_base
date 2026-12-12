@@ -13,7 +13,9 @@ if [[ ${1:-} == --paper ]]; then
     if (($#)); then shift; fi
     if [[ $stage != list ]]; then
         bash "$root/test" --version v5 --build-only
-        if [[ $stage == all || $stage == planning || $stage == offline || $stage == preflight ]]; then
+        if [[ $stage == all || $stage == planning || $stage == offline ||
+              ( $stage == preflight && " $* " != *" --preflight-mode single "* &&
+                " $* " != *" --preflight-mode=single "* ) ]]; then
             bash "$root/test" --version v3 --build-only
             bash "$root/test" --version v4 --build-only
         fi
@@ -41,7 +43,8 @@ Gazebo + RViz 联合调试
   bash test --paper list                                 列出四个论文章节的实验
   bash test --paper all                                  运行整套论文验收，每次启动一套仿真
   bash test                                            选版本、车辆数和地图，再在 RViz 手动选点
-  bash test single single_map04                         单车历史迷宫
+  bash test single single_map04                         单车 AOS Planner（默认）
+  bash test single single_map04 --method hybrid_astar_a    单车 Hybrid A*
   bash test double f_v5_1_trunk_transport --manual        双车叶片干线，手动选点
   bash test double v4_d_rocket_hard                       双车航向挑战，预设路线
   bash test multi factory_indoor_01/paper_cts             三车工厂调度加密，手动选点
@@ -178,7 +181,13 @@ if (($# == 1)); then
     case "$1" in
         single|double|multi)
             menu_map=$(select_map "$1") || exit 0
-            set -- "$1" "$menu_map" --manual ;;
+            if [[ $1 == single ]]; then
+                menu_method=$(select_item '选择单车规划算法' aos \
+                    'aos|AOS Planner' 'hybrid_astar_a|Hybrid A*') || exit 0
+                set -- single "$menu_map" --manual --method "$menu_method"
+            else
+                set -- "$1" "$menu_map" --manual
+            fi ;;
     esac
 fi
 
@@ -639,7 +648,9 @@ from pathlib import Path
 import sys
 run = Path(sys.argv[1])
 config = json.loads((run / "resolved_config.yaml").read_text())
-print(f"Configured planner {config['planner_backend']} | "
+single_method = config.get("planner_overrides", {}).get("single_method")
+planner = {"hybrid_astar_a": "Hybrid A*", "aos": "AOS Planner"}.get(single_method, config["planner_backend"])
+print(f"Configured planner {planner} | "
       f"tracker {config.get('tracking_implementation', 'python')}/{config['controller_algorithm']} | "
       f"profile {config.get('architecture_profile', 'baseline')} | "
       f"scene {config['scenario']}/{config.get('scene_variant', 'default')}")

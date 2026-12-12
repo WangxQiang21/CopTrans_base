@@ -12,7 +12,7 @@ import zlib
 
 import yaml
 
-from archive import PROJECT, extremum, first, mapping, number, read_object
+from archive import PROJECT, extremum, first, mapping, number, read_object, within
 from evaluation import KIND, MODE, assembly_evaluation, cargo_length, token, transport_evaluation
 
 
@@ -456,6 +456,32 @@ def recorded_completion_clock(result):
     return start, stop - start
 
 
+def single_events(run, warnings):
+    """Only attach events from the matched simulation, never from an earlier retry."""
+    batch = run.record.get("batch_id")
+    case = run.record.get("scenario")
+    method = mapping(run.config.get("planner_overrides")).get("single_method")
+    if not (run.record.get("kind")=="closed_loop" and run.record.get("task")=="single"
+            and isinstance(batch,str) and re.fullmatch(r"[A-Za-z0-9_-]+",batch)
+            and isinstance(case,str) and re.fullmatch(r"single_map[0-9]+",case)
+            and method in ("aos","hybrid_astar_a")):
+        return []
+    root = run.folder.parent
+    events = within(root,f"{batch}/summary/events/{case}/{method}.json")
+    progress = within(root,f"{batch}/progress.json")
+    if not events or not progress:
+        return []
+    try:
+        slot = read_object(progress)["slots"][f"single-exe/{case}/{method}/01"]
+        receipt = within(root,f"{batch}/{slot['attempts'][-1]}")
+        if receipt and read_object(receipt).get("archive")==run.folder.name:
+            return [item for item in read_data(events) if item.get("event") in ("stop","gear_reversal")
+                    and number(item.get("begin_s")) is not None]
+    except (OSError,ValueError,KeyError,TypeError,AttributeError,IndexError):
+        warnings.append("实测停车与换向记录不可读")
+    return []
+
+
 def run_detail(run, *, full=True):
     warnings = list(run.warnings)
     model, plan_rows, request, plan_path = plan(run, warnings, with_frames=full)
@@ -589,6 +615,7 @@ def run_detail(run, *, full=True):
                plan_model=model, plan_frames=shortest_display(plan_rows, []),
                actual_frames=shortest_display(actual, gaps), actual_count=len(actual),
                actual_period_s=period, gaps=gaps, actual_switches=measured_mode_changes(actual),
+               actual_single_events=single_events(run,warnings),
                sources={key: value for key, value in facts.items() if value},
                omitted=run.manifest.get("omitted_by_budget", []))
     return row
